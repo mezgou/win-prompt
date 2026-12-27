@@ -1,0 +1,304 @@
+use super::{Box2, Ink, Layout, Paint, Result, Style, Symbol, Target, Text, View};
+use crate::app::view::Block;
+use crate::app::{Command, Page};
+use crate::domain::period::Period;
+
+impl Layout {
+    pub(super) fn expanded(&mut self, view: &View, text: &mut Text) -> Result<()> {
+        self.width = 376.0;
+        self.height = if view.limits.len() == 2 { 400.0 } else { 336.0 };
+        self.radius = 36.0;
+        if view.page != Page::Summary {
+            return self.details(view, text);
+        }
+
+        self.header(view, text)?;
+        if view.limits.is_empty() {
+            self.line(
+                text,
+                "Codex is disconnected",
+                Style::Header,
+                Box2::new(26.0, 84.0, 324.0, 24.0),
+                Ink::Primary,
+            )?;
+            self.line(
+                text,
+                "No limits available",
+                Style::Body,
+                Box2::new(26.0, 114.0, 324.0, 20.0),
+                Ink::Secondary,
+            )?;
+        } else {
+            self.meters(view, text)?;
+        }
+
+        self.footer(view, text)
+    }
+
+    fn header(&mut self, view: &View, text: &mut Text) -> Result<()> {
+        let mut account = "Account details".to_string();
+        let width = if view.sample {
+            self.item(
+                Box2::new(20.0, 20.0, 117.5, 36.0),
+                Paint::Symbol(Symbol::Lockup),
+            );
+            account.push_str(" · ChatGPT");
+            if let Some(plan) = &view.plan {
+                account.push_str(&format!(" · {plan}"));
+            }
+            self.line(
+                text,
+                "Sample",
+                Style::Caption,
+                Box2::new(147.0, 20.0, 50.0, 36.0),
+                Ink::Secondary,
+            )?;
+            117.5
+        } else {
+            self.item(
+                Box2::new(26.0, 26.0, 24.0, 24.0),
+                Paint::Symbol(Symbol::Icon),
+            );
+            self.line(
+                text,
+                "WinPrompt",
+                Style::Header,
+                Box2::new(58.0, 20.0, 130.0, 36.0),
+                Ink::Primary,
+            )?;
+            account.push_str(" · Disconnected");
+            130.0
+        };
+
+        self.button(
+            Box2::new(20.0, 20.0, width, 36.0),
+            Command::Account,
+            account,
+        );
+        self.drag = Box2::new(20.0 + width, 20.0, 300.0 - width, 36.0);
+        let collapse = Box2::new(320.0, 20.0, 36.0, 36.0);
+        self.item(collapse.inset(2.0), Paint::Raised);
+        self.item(collapse.inset(10.0), Paint::Symbol(Symbol::Collapse));
+        self.button(collapse, Command::Collapse, "Collapse");
+        Ok(())
+    }
+
+    fn meters(&mut self, view: &View, text: &mut Text) -> Result<()> {
+        let single = view.limits.len() == 1;
+        let full = view.limits.iter().any(|l| l.remaining == Some(100));
+        let mut column: f32 = match (single, full) {
+            (false, false) => 138.0,
+            (false, true) => 148.0,
+            (true, false) => 144.0,
+            (true, true) => 170.0,
+        };
+
+        let mut numbers = Vec::with_capacity(2);
+        for limit in &view.limits {
+            let value = limit
+                .remaining
+                .map_or_else(|| "—".into(), |n| format!("{n}%"));
+            let style = if single { Style::Single } else { Style::Number };
+            let number = text.measure(&value, style, None)?;
+            column = column.max(36.0 + number.width);
+            numbers.push(number);
+        }
+
+        for (i, (limit, number)) in view.limits.iter().zip(numbers).enumerate() {
+            let (top, height, offset, bar, thickness) = if single {
+                (76.0, 76.0, 18.0, 164.0, 8.0)
+            } else {
+                let top = 72.0 + i as f32 * 94.0;
+                (top, 60.0, 12.0, top + 70.0, 6.0)
+            };
+            let label_y = top + offset;
+            self.label(
+                number,
+                Box2::new(26.0, top, column - 36.0, height),
+                Ink::Primary,
+                false,
+            );
+            self.line(
+                text,
+                &limit.label,
+                Style::Label,
+                Box2::new(column, label_y, 350.0 - column, 20.0),
+                Ink::Primary,
+            )?;
+            self.item(
+                Box2::new(column, label_y + 26.0, 12.0, 12.0),
+                Paint::Symbol(Symbol::Clock),
+            );
+            self.line(
+                text,
+                &limit.reset,
+                Style::Caption,
+                Box2::new(column + 17.0, label_y + 23.0, 333.0 - column, 18.0),
+                Ink::Secondary,
+            )?;
+            if let Some(remaining) = limit.remaining {
+                self.item(
+                    Box2::new(26.0, bar, 324.0, thickness),
+                    Paint::Track(remaining, view.stale),
+                );
+            }
+
+            self.targets.push(Target {
+                bounds: Box2::new(26.0, top, 324.0, bar + thickness - top),
+                command: None,
+                name: limit.description(),
+                remaining: limit.remaining,
+            });
+        }
+        Ok(())
+    }
+
+    fn footer(&mut self, view: &View, text: &mut Text) -> Result<()> {
+        let Some(usage) = &view.usage else {
+            self.line(
+                text,
+                "Local history is off",
+                Style::Header,
+                Box2::new(26.0, 212.0, 324.0, 24.0),
+                Ink::Primary,
+            )?;
+            return self.line(
+                text,
+                "Tokens and API equivalent are unavailable.",
+                Style::Body,
+                Box2::new(26.0, 242.0, 324.0, 20.0),
+                Ink::Secondary,
+            );
+        };
+
+        let y = self.height - 134.0;
+        self.item(Box2::new(26.0, y, 324.0, 38.0), Paint::Selector);
+        for period in Period::ALL {
+            let segment = Box2::new(29.0 + 106.0 * period.index() as f32, y, 106.0, 38.0);
+            let (style, ink) = if period == view.period {
+                self.item(Box2::new(segment.x, y + 3.0, 106.0, 32.0), Paint::Raised);
+                (Style::Selected, Ink::Selection)
+            } else {
+                (Style::Period, Ink::Secondary)
+            };
+
+            self.label(
+                text.measure(period.label(), style, None)?,
+                segment,
+                ink,
+                true,
+            );
+            self.button(segment, Command::Select(period), period.label());
+        }
+
+        let y = self.height - 76.0;
+        self.item(Box2::new(188.0, y, 1.0, 52.0), Paint::Divider);
+        let price = if usage.partial {
+            "API · Partial"
+        } else {
+            "API equivalent"
+        };
+        for (x, caption, value) in [
+            (26.0, "Tokens · This PC", &usage.tokens),
+            (212.0, price, &usage.cost),
+        ] {
+            self.line(
+                text,
+                caption,
+                Style::Caption,
+                Box2::new(x, y, 138.0, 18.0),
+                Ink::Secondary,
+            )?;
+            self.line(
+                text,
+                value,
+                Style::Value,
+                Box2::new(x, y + 22.0, 138.0, 30.0),
+                Ink::Primary,
+            )?;
+        }
+        let period = view.period.label();
+        self.button(
+            Box2::new(26.0, y, 162.0, 52.0),
+            Command::Tokens,
+            format!("{period}, {} tokens on this PC", usage.exact),
+        );
+        self.button(
+            Box2::new(188.0, y, 162.0, 52.0),
+            Command::Cost,
+            format!("{period}, {price} {}", usage.cost),
+        );
+        Ok(())
+    }
+
+    fn details(&mut self, view: &View, text: &mut Text) -> Result<()> {
+        self.item(
+            Box2::new(26.0, 30.0, 16.0, 16.0),
+            Paint::Symbol(Symbol::Back),
+        );
+        self.line(
+            text,
+            "Back",
+            Style::Button,
+            Box2::new(46.0, 20.0, 64.0, 36.0),
+            Ink::Secondary,
+        )?;
+        self.button(Box2::new(20.0, 20.0, 74.0, 36.0), Command::Back, "Back");
+        self.drag = Box2::new(94.0, 20.0, 256.0, 36.0);
+
+        let title = match view.page {
+            Page::Usage => format!("Usage details · {}", view.period.label()),
+            _ => "Account details".into(),
+        };
+        self.line(
+            text,
+            &title,
+            Style::Heading,
+            Box2::new(26.0, 66.0, 324.0, 28.0),
+            Ink::Primary,
+        )?;
+        let mut y = 110.0;
+        for block in &view.details {
+            let (name, height) = match block {
+                Block::Text(body) => {
+                    let label = text.measure(body, Style::Body, Some(324.0))?;
+                    let height = label.height.max(20.0);
+                    self.label(
+                        label,
+                        Box2::new(26.0, y, 324.0, height),
+                        Ink::Secondary,
+                        false,
+                    );
+                    (body.clone(), height)
+                }
+                Block::Pair(key, value) => {
+                    let right = text.measure(value, Style::Button, None)?;
+                    self.line(
+                        text,
+                        key,
+                        Style::Body,
+                        Box2::new(26.0, y, 158.0, 24.0),
+                        Ink::Secondary,
+                    )?;
+                    self.label(
+                        right.clone(),
+                        Box2::new(350.0 - right.width, y, right.width, 24.0),
+                        Ink::Primary,
+                        false,
+                    );
+                    self.item(Box2::new(26.0, y + 29.0, 324.0, 1.0), Paint::Divider);
+                    (format!("{key}, {value}"), 30.0)
+                }
+            };
+            self.targets.push(Target {
+                bounds: Box2::new(26.0, y, 324.0, height),
+                name,
+                remaining: None,
+                command: None,
+            });
+            y += height + 12.0;
+        }
+        self.height = self.height.max(y + 12.0);
+        Ok(())
+    }
+}

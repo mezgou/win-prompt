@@ -1,0 +1,231 @@
+//! Shared logical geometry for paint, input and accessibility.
+
+mod compact;
+mod expanded;
+
+use windows::core::Result;
+
+use super::text::{Label, Style, Text};
+use crate::app::Command;
+use crate::app::view::View;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(crate) struct Box2 {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+}
+
+impl Box2 {
+    pub(super) fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub(super) fn inset(self, amount: f32) -> Self {
+        Self::new(
+            self.x + amount,
+            self.y + amount,
+            self.w - 2.0 * amount,
+            self.h - 2.0 * amount,
+        )
+    }
+
+    pub(crate) fn contains(self, point: (f32, f32)) -> bool {
+        point.0 >= self.x
+            && point.0 < self.x + self.w
+            && point.1 >= self.y
+            && point.1 < self.y + self.h
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ink {
+    Primary,
+    Secondary,
+    Selection,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Symbol {
+    Lockup,
+    Blossom,
+    Icon,
+    Open,
+    Collapse,
+    Clock,
+    Back,
+}
+
+pub(super) enum Paint {
+    Text(Label, Ink),
+    Symbol(Symbol),
+    Track(u8, bool),
+    Ring(u8),
+    Divider,
+    Selector,
+    Raised,
+}
+
+pub(super) struct Element {
+    pub(super) bounds: Box2,
+    pub(super) paint: Paint,
+}
+
+pub(crate) struct Target {
+    pub(crate) bounds: Box2,
+    pub(crate) command: Option<Command>,
+    pub(crate) name: String,
+    pub(crate) remaining: Option<u8>,
+}
+
+#[derive(Default)]
+pub(crate) struct Layout {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) radius: f32,
+    pub(crate) drag: Box2,
+    pub(crate) targets: Vec<Target>,
+    pub(crate) tabs: Vec<Command>,
+    pub(super) elements: Vec<Element>,
+}
+
+impl Layout {
+    pub(crate) fn measure(view: &View, text: &mut Text) -> Result<Self> {
+        let mut layout = Layout::default();
+        if view.compact {
+            layout.compact(view, text)?;
+        } else {
+            layout.expanded(view, text)?;
+        }
+
+        layout.tabs = layout
+            .targets
+            .iter()
+            .filter_map(|target| target.command)
+            .filter(|command| !matches!(command, Command::Select(p) if *p != view.period))
+            .collect();
+        Ok(layout)
+    }
+
+    pub(crate) fn hit(&self, point: (f32, f32)) -> Option<&Target> {
+        let x = point.0.clamp(self.radius, self.width - self.radius);
+        let y = point.1.clamp(self.radius, self.height - self.radius);
+        if (x - point.0).hypot(y - point.1) > self.radius {
+            return None;
+        }
+        self.targets.iter().find(|t| t.bounds.contains(point))
+    }
+
+    fn item(&mut self, bounds: Box2, paint: Paint) {
+        self.elements.push(Element { bounds, paint });
+    }
+
+    fn button(&mut self, bounds: Box2, command: Command, name: impl Into<String>) {
+        self.targets.push(Target {
+            bounds,
+            command: Some(command),
+            name: name.into(),
+            remaining: None,
+        });
+    }
+
+    fn label(&mut self, label: Label, bounds: Box2, ink: Ink, center: bool) {
+        let x = if center {
+            bounds.x + (bounds.w - label.width) / 2.0
+        } else {
+            bounds.x
+        };
+        let y = bounds.y + (bounds.h - label.height) / 2.0;
+        self.item(
+            Box2::new(x, y, label.width, label.height),
+            Paint::Text(label, ink),
+        );
+    }
+
+    fn line(
+        &mut self,
+        text: &mut Text,
+        title: &str,
+        style: Style,
+        bounds: Box2,
+        ink: Ink,
+    ) -> Result<()> {
+        self.label(text.measure(title, style, None)?, bounds, ink, false);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::view::Sample;
+    use crate::app::{AppState, Event};
+    use crate::domain::period::Period;
+
+    fn sample(kind: Sample) -> AppState {
+        let mut state = AppState::default();
+        state.sample = Some(kind);
+        state
+    }
+
+    #[test]
+    fn standard_shapes_share_paint_and_hit_geometry() {
+        let mut text = Text::new().unwrap();
+        for (kind, width, height) in [
+            (Sample::Standard, 368.0, 400.0),
+            (Sample::Weekly, 336.0, 336.0),
+        ] {
+            let mut state = sample(kind);
+
+            let capsule = Layout::measure(&View::new(&state), &mut text).unwrap();
+            assert_eq!((capsule.width, capsule.height), (width, 60.0));
+            assert_eq!(capsule.tabs, [Command::Open]);
+            assert!(capsule.hit((0.0, 0.0)).is_none());
+            assert!(capsule.hit((1.0, 30.0)).is_some());
+
+            state.update(Event::Command(Command::Open), &[]);
+            let card = Layout::measure(&View::new(&state), &mut text).unwrap();
+            assert_eq!((card.width, card.height), (376.0, height));
+            assert_eq!(
+                card.tabs,
+                [
+                    Command::Account,
+                    Command::Collapse,
+                    Command::Select(Period::Today),
+                    Command::Tokens,
+                    Command::Cost,
+                ]
+            );
+            assert!(card.drag.contains((260.0, 32.0)));
+            assert_eq!(
+                card.hit((340.0, 36.0)).unwrap().command,
+                Some(Command::Collapse)
+            );
+            assert_eq!(
+                card.hit((176.0, height - 122.0)).unwrap().command,
+                Some(Command::Select(Period::SevenDays))
+            );
+        }
+    }
+
+    #[test]
+    fn full_amounts_leave_a_gap_and_labels_align() {
+        let mut text = Text::new().unwrap();
+        let mut state = sample(Sample::Full);
+        state.update(Event::Command(Command::Open), &[]);
+
+        let card = Layout::measure(&View::new(&state), &mut text).unwrap();
+        let labels: Vec<_> = card
+            .elements
+            .iter()
+            .filter(|e| {
+                matches!(e.paint, Paint::Text(..)) && e.bounds.y > 60.0 && e.bounds.y < 240.0
+            })
+            .map(|e| e.bounds)
+            .collect();
+
+        assert!(labels[0].x + labels[0].w + 10.0 <= labels[1].x);
+        assert_eq!(labels[1].x, labels[4].x);
+    }
+}

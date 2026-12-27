@@ -4,23 +4,26 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{LIM_SMALL, LoadIconMetric};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION,
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
     NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, MF_STRING, PostMessageW,
-    SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, MF_CHECKED, MF_SEPARATOR,
+    MF_STRING, PostMessageW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    WM_NULL,
 };
-use windows::core::{Result, w};
+use windows::core::{HSTRING, PCWSTR, Result};
 
 use super::window::{ICON, TRAY};
+use crate::app::Command;
 
-pub(super) struct Tray {
+pub(crate) struct Tray {
     data: NOTIFYICONDATAW,
+    pub(crate) registered: bool,
 }
 
 impl Tray {
-    pub(super) fn new(hwnd: HWND) -> Result<Self> {
+    pub(crate) fn new(hwnd: HWND) -> Result<Self> {
         // SAFETY: The integer ID names the embedded icon in this executable.
         // LoadIconMetric transfers the resulting current-size icon to Tray.
         let icon =
@@ -34,25 +37,39 @@ impl Tray {
             hIcon: icon,
             ..Default::default()
         };
-        let title = concat!("WinPrompt ", env!("CARGO_PKG_VERSION"));
-        for (unit, slot) in title.encode_utf16().zip(&mut data.szTip[..127]) {
-            *slot = unit;
-        }
+        data.szTip = tooltip(concat!("WinPrompt ", env!("CARGO_PKG_VERSION")));
 
-        Ok(Self { data })
+        Ok(Self {
+            data,
+            registered: false,
+        })
     }
 
-    pub(super) fn add(&mut self) -> bool {
+    pub(crate) fn add(&mut self) {
         self.data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         // SAFETY: Explorer copies the structure. Its HWND and icon stay valid
         // until removal, and the callback version is negotiated on every add.
-        unsafe {
-            Shell_NotifyIconW(NIM_ADD, &self.data).as_bool()
+        self.registered = unsafe {
+            (Shell_NotifyIconW(NIM_ADD, &self.data).as_bool()
+                || Shell_NotifyIconW(NIM_MODIFY, &self.data).as_bool())
                 && Shell_NotifyIconW(NIM_SETVERSION, &self.data).as_bool()
+        };
+    }
+
+    pub(crate) fn update(&mut self, title: &str) {
+        let tip = tooltip(title);
+        if self.registered && tip != self.data.szTip {
+            self.data.szTip = tip;
+            let info = NOTIFYICONDATAW {
+                uFlags: NIF_TIP | NIF_SHOWTIP,
+                ..self.data
+            };
+            // SAFETY: Shell reads the stack copy synchronously, including its UTF-16 buffer.
+            self.registered = unsafe { Shell_NotifyIconW(NIM_MODIFY, &info).as_bool() };
         }
     }
 
-    pub(super) fn choose_exit(&self, mut point: POINT) -> Result<bool> {
+    pub(crate) fn menu(&self, mut point: POINT, entries: &[MenuItem]) -> Result<Option<Command>> {
         let hwnd = self.data.hWnd;
 
         // SAFETY: The owned menu and host stay live through the modal loop,
@@ -64,7 +81,18 @@ impl Tray {
             let menu = DropGuard::new(CreatePopupMenu()?, |menu| {
                 let _ = DestroyMenu(menu);
             });
-            AppendMenuW(*menu, MF_STRING, 1, w!("Exit WinPrompt"))?;
+            for (index, item) in entries.iter().enumerate() {
+                if let Some((_, name, checked)) = item {
+                    let flags = if *checked {
+                        MF_STRING | MF_CHECKED
+                    } else {
+                        MF_STRING
+                    };
+                    AppendMenuW(*menu, flags, index + 1, &HSTRING::from(*name))?;
+                } else {
+                    AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null())?;
+                }
+            }
 
             let _ = SetForegroundWindow(hwnd);
             let choice = TrackPopupMenu(
@@ -78,9 +106,30 @@ impl Tray {
             );
             // Dismiss correctly on the next invocation after an outside click.
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-            Ok(choice.0 == 1)
+            let selection = (choice.0 as usize)
+                .checked_sub(1)
+                .and_then(|i| entries.get(i))
+                .copied()
+                .flatten();
+            Ok(selection.map(|entry| entry.0))
         }
     }
+}
+
+pub(crate) type MenuItem = Option<(Command, &'static str, bool)>;
+
+fn tooltip(title: &str) -> [u16; 128] {
+    let mut buffer = [0; 128];
+    let mut offset = 0;
+    for ch in title.chars() {
+        let end = offset + ch.len_utf16();
+        if end >= buffer.len() {
+            break;
+        }
+        ch.encode_utf16(&mut buffer[offset..end]);
+        offset = end;
+    }
+    buffer
 }
 
 impl Drop for Tray {
@@ -90,5 +139,18 @@ impl Drop for Tray {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.data);
             let _ = DestroyIcon(self.data.hIcon);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tip_is_terminated_and_never_splits_a_surrogate_pair() {
+        let tip = tooltip(&format!("{}🕓", "x".repeat(126)));
+
+        assert_eq!(tip[126], 0);
+        assert!(String::from_utf16(&tip).is_ok());
     }
 }

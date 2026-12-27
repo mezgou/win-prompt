@@ -1,0 +1,433 @@
+mod images;
+
+use std::f32::consts::TAU;
+
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D1_GRADIENT_STOP,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    ID2D1DeviceContext, ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+};
+use windows::core::Result;
+use windows_numerics::{Matrix3x2, Vector2};
+
+use super::layout::{Box2, Ink, Paint, Symbol};
+use super::{Frame, Theme};
+pub(super) use images::Images;
+
+fn point(x: f32, y: f32) -> Vector2 {
+    Vector2 { X: x, Y: y }
+}
+
+fn color(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
+    let channel = |shift| ((rgb >> shift) & 0xff_u32) as f32 / 255.0;
+    D2D1_COLOR_F {
+        r: channel(16),
+        g: channel(8),
+        b: channel(0),
+        a: alpha,
+    }
+}
+
+impl Box2 {
+    fn rect(self) -> D2D_RECT_F {
+        D2D_RECT_F {
+            left: self.x,
+            top: self.y,
+            right: self.x + self.w,
+            bottom: self.y + self.h,
+        }
+    }
+
+    fn rounded(self, radius: f32) -> D2D1_ROUNDED_RECT {
+        let radius = radius.min(self.h / 2.0).min(self.w / 2.0);
+        D2D1_ROUNDED_RECT {
+            rect: self.rect(),
+            radiusX: radius,
+            radiusY: radius,
+        }
+    }
+}
+
+pub(super) struct Canvas<'a> {
+    dc: &'a ID2D1RenderTarget,
+    brush: ID2D1SolidColorBrush,
+    theme: &'a Theme,
+    images: &'a mut Images,
+}
+
+impl<'a> Canvas<'a> {
+    pub(super) fn new(
+        dc: &'a ID2D1DeviceContext,
+        offset: POINT,
+        scale: f32,
+        theme: &'a Theme,
+        images: &'a mut Images,
+    ) -> Result<Self> {
+        let transform = Matrix3x2 {
+            M11: scale,
+            M22: scale,
+            M31: offset.x as f32,
+            M32: offset.y as f32,
+            ..Default::default()
+        };
+
+        // SAFETY: This surface is inside BeginDraw. Direct2D copies all values
+        // synchronously and returns an owned brush tied to the same graphics device.
+        unsafe {
+            dc.SetDpi(96.0, 96.0);
+            dc.SetTransform(&transform);
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let brush = dc.CreateSolidColorBrush(&color(theme.text, 1.0), None)?;
+            Ok(Self {
+                dc,
+                brush,
+                theme,
+                images,
+            })
+        }
+    }
+
+    fn solid(&self, rgb: u32, alpha: f32) -> &ID2D1SolidColorBrush {
+        // SAFETY: The device's brush copies the temporary color synchronously.
+        unsafe { self.brush.SetColor(&color(rgb, alpha)) };
+        &self.brush
+    }
+
+    fn gradient(&self, bounds: Box2, stops: &[(f32, u32)]) -> Result<ID2D1LinearGradientBrush> {
+        let stops: Vec<_> = stops
+            .iter()
+            .map(|&(position, rgb)| D2D1_GRADIENT_STOP {
+                position,
+                color: color(rgb, 1.0),
+            })
+            .collect();
+        let properties = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: point(bounds.x, bounds.y),
+            endPoint: point(bounds.x + bounds.w, bounds.y + bounds.h),
+        };
+
+        // SAFETY: The render target copies stops and properties. Its brush retains
+        // a reference to the created collection independent of the local value.
+        unsafe {
+            let collection = self.dc.CreateGradientStopCollection(
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            self.dc
+                .CreateLinearGradientBrush(&properties, None, &collection)
+        }
+    }
+
+    pub(super) fn paint(&mut self, frame: &Frame<'_>) -> Result<()> {
+        let layout = frame.layout;
+        let theme = self.theme;
+        let bounds = Box2::new(0.0, 0.0, layout.width, layout.height);
+        let rim = bounds.inset(0.5).rounded(layout.radius - 0.5);
+
+        // SAFETY: All drawing uses the active target on its STA. Every input
+        // geometry and brush remains valid for the duration of its draw call.
+        unsafe {
+            self.dc.Clear(Some(&color(theme.base, 1.0)));
+            if theme.contrast {
+                self.dc
+                    .DrawRoundedRectangle(&rim, self.solid(theme.text, 1.0), 1.0, None);
+            } else {
+                let edge = self.gradient(
+                    bounds,
+                    &[
+                        (0.0, 0x232326),
+                        (0.13, 0x49494b),
+                        (0.45, 0x17171a),
+                        (0.75, 0x232326),
+                        (0.9, 0x49494b),
+                        (1.0, 0x232326),
+                    ],
+                )?;
+                self.dc.DrawRoundedRectangle(&rim, &edge, 1.0, None);
+            }
+        }
+
+        for element in &layout.elements {
+            let b = element.bounds;
+            match &element.paint {
+                Paint::Text(label, ink) => {
+                    let rgb = match ink {
+                        Ink::Primary => theme.text,
+                        Ink::Secondary => theme.secondary,
+                        Ink::Selection => theme.selected,
+                    };
+                    // SAFETY: The retained text layout and brush outlive this draw.
+                    unsafe {
+                        self.dc.DrawTextLayout(
+                            point(b.x, b.y),
+                            &label.layout,
+                            self.solid(rgb, 1.0),
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        );
+                    }
+                }
+                Paint::Symbol(symbol) => self.symbol(*symbol, b)?,
+                Paint::Ring(n) => self.ring(b, *n)?,
+                Paint::Track(n, stale) => self.track(b, *n, *stale)?,
+                Paint::Raised => self.raised(b)?,
+                Paint::Divider => {
+                    self.fill(b, 0.0, theme.text, if theme.contrast { 1.0 } else { 0.10 })
+                }
+                Paint::Selector => {
+                    self.fill(b, 19.0, theme.text, if theme.contrast { 0.0 } else { 0.08 })
+                }
+            }
+        }
+
+        for target in &layout.targets {
+            let Some(command) = target.command else {
+                continue;
+            };
+            let b = target.bounds;
+            let radius = if b == bounds {
+                layout.radius
+            } else if b.h <= 38.0 {
+                18.0
+            } else {
+                8.0
+            };
+            if !theme.contrast && frame.hover == Some(command) {
+                let alpha = if frame.pressed == Some(command) {
+                    0.12
+                } else {
+                    0.055
+                };
+                self.fill(b.inset(2.0), radius, theme.text, alpha);
+            }
+            if frame.focus == Some(command) {
+                let outline = b
+                    .inset(if b == bounds { 3.0 } else { -1.0 })
+                    .rounded(radius);
+                // SAFETY: The local outline and STA-owned brush are valid for this call.
+                unsafe {
+                    self.dc
+                        .DrawRoundedRectangle(&outline, self.solid(theme.focus, 1.0), 2.0, None)
+                };
+            }
+        }
+        Ok(())
+    }
+
+    fn fill(&self, b: Box2, radius: f32, rgb: u32, alpha: f32) {
+        // SAFETY: Direct2D reads the rectangle and brush synchronously.
+        unsafe {
+            self.dc
+                .FillRoundedRectangle(&b.rounded(radius), self.solid(rgb, alpha))
+        };
+    }
+
+    fn raised(&self, b: Box2) -> Result<()> {
+        if self.theme.contrast {
+            self.fill(b, 16.0, self.theme.selection, 1.0);
+            return Ok(());
+        }
+        let wash = self.gradient(b, &[(0.0, 0x444446), (0.7, 0x2d2d30), (1.0, 0x222225)])?;
+        let edge = self.gradient(b, &[(0.0, 0x68686b), (0.65, 0x454549), (1.0, 0x505054)])?;
+
+        // SAFETY: Both brushes were created by dc. Geometry is copied during each call.
+        unsafe {
+            self.dc.FillRoundedRectangle(&b.rounded(16.0), &wash);
+            self.dc
+                .DrawRoundedRectangle(&b.inset(0.5).rounded(15.5), &edge, 1.0, None);
+        }
+        Ok(())
+    }
+
+    fn meter_color(&self, percent: u8, stale: bool) -> u32 {
+        if self.theme.contrast {
+            return self.theme.text;
+        }
+        if stale {
+            return 0xadb1bd;
+        }
+
+        match percent {
+            0..=5 => 0xff9b9b,
+            6..=20 => 0xffcf89,
+            _ => 0xe2e8f7,
+        }
+    }
+
+    fn track(&self, b: Box2, percent: u8, stale: bool) -> Result<()> {
+        let rgb = self.meter_color(percent, stale);
+        let end = Box2 {
+            w: b.w * f32::from(percent) / 100.0,
+            ..b
+        };
+        if self.theme.contrast {
+            // SAFETY: Geometry and brush are valid until DrawRoundedRectangle returns.
+            unsafe {
+                self.dc
+                    .DrawRoundedRectangle(&b.rounded(4.0), self.solid(rgb, 1.0), 1.0, None)
+            };
+            if percent > 0 {
+                self.fill(end, 4.0, rgb, 1.0);
+            }
+            return Ok(());
+        }
+
+        self.fill(b, 4.0, 0x262629, 1.0);
+        if percent == 0 {
+            return Ok(());
+        }
+        for step in (1..=5).rev() {
+            self.fill(end.inset(-(step as f32)), 10.0, rgb, 0.017);
+        }
+
+        let highlight = self.gradient(end, &[(0.0, rgb), (0.86, rgb), (1.0, 0xffffff)])?;
+        // SAFETY: The gradient and geometry are held through this call.
+        unsafe { self.dc.FillRoundedRectangle(&end.rounded(4.0), &highlight) };
+        Ok(())
+    }
+
+    fn ring(&self, b: Box2, percent: u8) -> Result<()> {
+        let center = point(b.x + 10.0, b.y + 10.0);
+        let circle = D2D1_ELLIPSE {
+            point: center,
+            radiusX: 8.3,
+            radiusY: 8.3,
+        };
+        let rgb = self.meter_color(percent, false);
+        let track = if self.theme.contrast {
+            self.theme.base
+        } else {
+            0x262629
+        };
+
+        // SAFETY: The two ellipses use stack geometry and this target's brush.
+        unsafe {
+            self.dc
+                .DrawEllipse(&circle, self.solid(track, 1.0), 2.4, None);
+            if percent == 100 {
+                self.dc
+                    .DrawEllipse(&circle, self.solid(rgb, 1.0), 2.4, None);
+            }
+        }
+        if (1..100).contains(&percent) {
+            self.arc(center, 8.3, 0.0, TAU * f32::from(percent) / 100.0, rgb, 2.4)?;
+        }
+        Ok(())
+    }
+
+    fn arc(
+        &self,
+        center: Vector2,
+        radius: f32,
+        start: f32,
+        sweep: f32,
+        rgb: u32,
+        width: f32,
+    ) -> Result<()> {
+        let at = |angle: f32| {
+            point(
+                center.X + radius * angle.sin(),
+                center.Y - radius * angle.cos(),
+            )
+        };
+        let segment = D2D1_ARC_SEGMENT {
+            point: at(start + sweep),
+            size: D2D_SIZE_F {
+                width: radius,
+                height: radius,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: if sweep > TAU / 2.0 {
+                D2D1_ARC_SIZE_LARGE
+            } else {
+                D2D1_ARC_SIZE_SMALL
+            },
+        };
+
+        // SAFETY: The geometry belongs to the target factory. Its sink is opened
+        // once and closed before drawing. Flat caps preserve the percentage.
+        unsafe {
+            let path = self.dc.GetFactory()?.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(at(start), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&segment);
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            self.dc
+                .DrawGeometry(&path, self.solid(rgb, 1.0), width, None);
+        }
+        Ok(())
+    }
+
+    fn symbol(&mut self, symbol: Symbol, b: Box2) -> Result<()> {
+        let (rgb, segments): (u32, &[[f32; 4]]) = match symbol {
+            Symbol::Collapse => (
+                self.theme.selected,
+                &[
+                    [2.2, 2.2, 6.0, 6.0],
+                    [2.5, 6.0, 6.0, 6.0],
+                    [6.0, 6.0, 6.0, 2.5],
+                    [13.8, 13.8, 10.0, 10.0],
+                    [13.5, 10.0, 10.0, 10.0],
+                    [10.0, 10.0, 10.0, 13.5],
+                ],
+            ),
+            Symbol::Open => (
+                self.theme.text,
+                &[
+                    [2.5, 2.5, 6.1, 6.1],
+                    [6.0, 2.5, 2.5, 2.5],
+                    [2.5, 2.5, 2.5, 6.0],
+                    [13.5, 13.5, 9.9, 9.9],
+                    [10.0, 13.5, 13.5, 13.5],
+                    [13.5, 13.5, 13.5, 10.0],
+                ],
+            ),
+            Symbol::Back => (
+                self.theme.secondary,
+                &[[10.0, 3.0, 5.0, 8.0], [5.0, 8.0, 10.0, 13.0]],
+            ),
+            Symbol::Clock => {
+                self.arc(
+                    point(b.x + 6.0, b.y + 6.0),
+                    4.6,
+                    -1.45,
+                    5.32,
+                    self.theme.secondary,
+                    1.1,
+                )?;
+                (
+                    self.theme.secondary,
+                    &[
+                        [1.8, 3.7, 1.8, 7.0],
+                        [1.8, 7.0, 5.0, 7.0],
+                        [8.0, 4.5, 8.0, 8.0],
+                        [8.0, 8.0, 10.2, 9.5],
+                    ],
+                )
+            }
+            Symbol::Lockup | Symbol::Blossom | Symbol::Icon => {
+                return self.images.draw(self.dc, symbol, b);
+            }
+        };
+
+        let k = b.w / 16.0;
+        for &[x, y, x2, y2] in segments {
+            let from = point(b.x + x * k, b.y + y * k);
+            let to = point(b.x + x2 * k, b.y + y2 * k);
+            // SAFETY: Coordinates are copied and the target owns the brush.
+            unsafe {
+                self.dc
+                    .DrawLine(from, to, self.solid(rgb, 1.0), 1.4 * k, None)
+            };
+        }
+        Ok(())
+    }
+}

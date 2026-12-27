@@ -1,53 +1,47 @@
-mod local;
-mod shell;
-mod window;
+pub(crate) mod accessibility;
+pub(crate) mod desktop;
+pub(crate) mod dispatcher;
+pub(crate) mod local;
+pub(crate) mod placement;
+pub(crate) mod shell;
+pub(crate) mod window;
 
-use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows::UI::ViewManagement::UISettings;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
+};
 use windows::core::{HSTRING, w};
 
-pub(crate) fn start() -> Result<(), &'static str> {
-    // Sample processes are isolated from the user's live instance and storage.
-    let sample = std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--sample");
-    let _instance = if sample {
-        None
-    } else {
-        let Some(instance) =
-            local::Instance::acquire().map_err(|_| "Could not open private WinPrompt data.")?
-        else {
-            return Ok(());
+pub(crate) struct Display {
+    pub(crate) text: f32,
+    pub(crate) contrast: bool,
+}
+
+impl Display {
+    pub(crate) fn read() -> Self {
+        let text = UISettings::new()
+            .and_then(|settings| settings.TextScaleFactor())
+            .unwrap_or(1.0) as f32;
+        let mut high = HIGHCONTRASTW {
+            cbSize: size_of::<HIGHCONTRASTW>() as u32,
+            ..Default::default()
         };
-        Some(instance)
-    };
 
-    let host = window::Host::new().map_err(|_| "Could not create the WinPrompt host.")?;
-    let mut tray = shell::Tray::new(host.hwnd).map_err(|_| "Could not load the WinPrompt icon.")?;
-    if !tray.add() {
-        return Err(
-            "The notification area is unavailable. Restart WinPrompt after Explorer starts.",
-        );
-    }
-
-    loop {
-        match host.next()? {
-            window::Event::TaskbarCreated => {
-                if !tray.add() {
-                    return Err("Could not restore the WinPrompt icon.");
-                }
-            }
-            window::Event::Menu(point) => {
-                if tray
-                    .choose_exit(point)
-                    .map_err(|_| "Could not open the tray menu.")?
-                {
-                    break;
-                }
-            }
-            window::Event::Exit => break,
+        // SAFETY: SPI_GETHIGHCONTRAST writes into this correctly sized stack buffer.
+        let _ = unsafe {
+            SystemParametersInfoW(
+                SPI_GETHIGHCONTRAST,
+                high.cbSize,
+                Some(std::ptr::from_mut(&mut high).cast()),
+                Default::default(),
+            )
+        };
+        Self {
+            text: text.max(1.0),
+            contrast: high.dwFlags.contains(HCF_HIGHCONTRASTON),
         }
     }
-    Ok(())
 }
 
 pub(crate) fn report(message: &'static str) {

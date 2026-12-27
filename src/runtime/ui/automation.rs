@@ -1,0 +1,83 @@
+use windows::Win32::Foundation::RECT;
+
+use super::Ui;
+use crate::app::view::View;
+use crate::app::{Command, Event};
+use crate::platform::accessibility::{Action, Item, Role, Tree};
+
+fn identifier(command: Option<Command>, order: usize) -> u32 {
+    match command {
+        Some(Command::Open) => 1,
+        Some(Command::Account) => 2,
+        Some(Command::Collapse) => 3,
+        Some(Command::Tokens) => 4,
+        Some(Command::Cost) => 5,
+        Some(Command::Back) => 6,
+        Some(Command::Select(period)) => 10 + period.index() as u32,
+        _ => 100 + order as u32,
+    }
+}
+
+impl Ui {
+    pub(super) fn publish(&self, view: &View, radius: i32) {
+        let scale = self.scale();
+        let x = |v: f32| self.bounds.left + (v * scale).round() as i32;
+        let y = |v: f32| self.bounds.top + (v * scale).round() as i32;
+        let mut tree = Tree {
+            bounds: self.bounds,
+            radius,
+            ..Default::default()
+        };
+
+        for (index, target) in self.layout.targets.iter().enumerate() {
+            let b = target.bounds;
+            let bounds = RECT {
+                left: x(b.x),
+                top: y(b.y),
+                right: x(b.x + b.w),
+                bottom: y(b.y + b.h),
+            };
+            let id = identifier(target.command, index);
+            if view.focus.is_some() && target.command == view.focus {
+                tree.focus = Some(id);
+            }
+
+            let role = match target.command {
+                Some(Command::Select(period)) => Role::Radio(period == view.period),
+                Some(_) => Role::Button,
+                None => target.remaining.map_or(Role::Text, Role::Range),
+            };
+            let (name, description) = if target.command == Some(Command::Open) {
+                ("Open WinPrompt".into(), view.description())
+            } else {
+                (target.name.clone(), String::new())
+            };
+            tree.items.push(Item {
+                id,
+                bounds,
+                name,
+                description,
+                role,
+            });
+        }
+        self.host.access.update(tree);
+    }
+
+    pub(super) fn automation(&mut self, action: Action) {
+        let (Action::Focus(id) | Action::Invoke(id)) = action;
+        let command = self
+            .layout
+            .targets
+            .iter()
+            .enumerate()
+            .find(|(i, target)| identifier(target.command, *i) == id)
+            .and_then(|(_, target)| target.command);
+        if let Some(command) = command {
+            let event = match action {
+                Action::Focus(_) => Event::Focus(command),
+                Action::Invoke(_) => Event::Command(command),
+            };
+            self.dispatch(event);
+        }
+    }
+}

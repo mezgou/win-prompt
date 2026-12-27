@@ -72,7 +72,7 @@ pub(crate) fn known_folder(id: &windows::core::GUID) -> io::Result<PathBuf> {
     }
 }
 
-fn require_local(path: &Path) -> io::Result<()> {
+pub(super) fn require_local(path: &Path) -> io::Result<()> {
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
@@ -94,7 +94,7 @@ fn require_local(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn check_entry(file: &File, directory: bool) -> io::Result<()> {
+pub(super) fn check_entry(file: &File, directory: bool) -> io::Result<()> {
     let metadata = file.metadata()?;
     if metadata.is_dir() != directory
         || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0

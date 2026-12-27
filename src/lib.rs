@@ -1,12 +1,16 @@
 //! Native entry point for the per-user WinPrompt process.
 
+mod app;
+mod domain;
 mod platform;
+mod render;
+mod runtime;
 
 use std::process::ExitCode;
 
 /// Run the application on the process's initial thread.
 pub fn run() -> ExitCode {
-    match platform::start() {
+    match runtime::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             platform::report(message);

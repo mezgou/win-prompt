@@ -1,32 +1,81 @@
-use std::cell::RefCell;
+mod input;
+
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::panic::catch_unwind;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, ReleaseCapture, SetCapture, SetFocus,
+};
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, LoadIconW, MSG,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, TranslateMessage, UnregisterClassW,
-    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EndMenu, HWND_NOTOPMOST,
+    HWND_TOPMOST, IDC_ARROW, IsIconic, LoadCursorW, LoadIconW, MSG, MWMO_INPUTAVAILABLE,
+    MsgWaitForMultipleObjectsEx, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+    PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
+    SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_GETOBJECT, WM_POWERBROADCAST, WM_QUIT,
+    WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMECHANGE, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_CONNECT,
+    WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
+use super::accessibility::{Accessibility, Action};
+use crate::app::Command;
+
 pub(super) const TRAY: u32 = WM_APP + 1;
+pub(crate) const DESKTOP: u32 = WM_APP + 2;
+const AUTOMATION: u32 = WM_APP + 3;
 // MAKEINTRESOURCEW(1) encodes the resource ID, never a string pointer.
 pub(super) const ICON: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
 const CLASS: PCWSTR = w!("WinPrompt.Host");
+const WIDGET: PCWSTR = w!("WinPrompt.Widget");
 const KEY_SELECT: u32 = NIN_SELECT | 1;
 
-pub(super) enum Event {
+pub(crate) enum Event {
     TaskbarCreated,
     Menu(POINT),
-    Exit,
+    Command(Command),
+    Desktop,
+    Display,
+    Clock,
+    Lock(bool),
+    Suspend(bool),
+    Pointer(Pointer, POINT),
+    Leave,
+    Cancel,
+    Key(Key),
+    Automation(Action),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pointer {
+    Down,
+    Move,
+    Up,
+}
+
+pub(crate) enum Key {
+    Tab(bool),
+    Arrow(bool),
+    Invoke,
+    Escape,
 }
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     static TASKBAR: u32 = register_taskbar();
+    static ACCESS: RefCell<Option<Accessibility>> = const { RefCell::new(None) };
+    static INTERACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
 fn register_taskbar() -> u32 {
@@ -34,37 +83,41 @@ fn register_taskbar() -> u32 {
     unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
 }
 
-pub(super) struct Host {
-    pub(super) hwnd: HWND,
+struct Window {
+    hwnd: HWND,
     instance: HINSTANCE,
+    class: PCWSTR,
 }
 
-impl Host {
-    pub(super) fn new() -> Result<Self> {
-        if TASKBAR.with(|value| *value) == 0 {
-            return Err(Error::from_thread());
-        }
+impl Window {
+    fn new(widget: bool) -> Result<Self> {
+        let (name, title, extra) = if widget {
+            (WIDGET, w!("WinPrompt"), WS_EX_NOREDIRECTIONBITMAP)
+        } else {
+            (CLASS, w!("WinPrompt host"), Default::default())
+        };
 
-        // SAFETY: The class and procedure live for the process. Both registration
-        // and destruction occur on this thread. The class uses a shared icon.
+        // SAFETY: Class names and callbacks live for the process. The class uses
+        // shared icons and cursors. Window owns the registration and HWND on this STA.
         unsafe {
             let instance = GetModuleHandleW(None)?.into();
             let class = WNDCLASSW {
-                lpfnWndProc: Some(callback),
+                lpfnWndProc: Some(if widget { widget_callback } else { callback }),
                 hInstance: instance,
                 hIcon: LoadIconW(Some(instance), ICON)?,
-                lpszClassName: CLASS,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpszClassName: name,
                 ..Default::default()
             };
             if RegisterClassW(&class) == 0 {
                 return Err(Error::from_thread());
             }
 
-            // A hidden top-level window receives shell broadcasts.
-            let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW,
-                CLASS,
-                w!("WinPrompt host"),
+            // The hidden top-level window receives shell broadcasts.
+            match CreateWindowExW(
+                WS_EX_TOOLWINDOW | extra,
+                name,
+                title,
                 WS_POPUP,
                 0,
                 0,
@@ -74,34 +127,179 @@ impl Host {
                 None,
                 Some(instance),
                 None,
-            );
-            match hwnd {
-                Ok(hwnd) => Ok(Self { hwnd, instance }),
+            ) {
+                Ok(hwnd) => Ok(Self {
+                    hwnd,
+                    instance,
+                    class: name,
+                }),
                 Err(error) => {
-                    let _ = UnregisterClassW(CLASS, Some(instance));
+                    let _ = UnregisterClassW(name, Some(instance));
                     Err(error)
                 }
             }
         }
     }
+}
 
-    pub(super) fn next(&self) -> std::result::Result<Event, &'static str> {
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: These resources were acquired by this thread, in reverse order.
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+            let _ = UnregisterClassW(self.class, Some(self.instance));
+        }
+    }
+}
+
+pub(crate) struct Host {
+    widget: Window,
+    host: Window,
+    pub(crate) access: Accessibility,
+    placement: Option<(RECT, i32, bool)>,
+}
+
+impl Host {
+    pub(crate) fn new() -> Result<Self> {
+        if TASKBAR.with(|value| *value) == 0 {
+            return Err(Error::from_thread());
+        }
+
+        let host = Window::new(false)?;
+        let widget = Window::new(true)?;
+        // SAFETY: The host receives session changes until it unregisters in Drop.
+        unsafe { WTSRegisterSessionNotification(host.hwnd, NOTIFY_FOR_THIS_SESSION)? };
+        let access = Accessibility::new(widget.hwnd, AUTOMATION);
+        ACCESS.set(Some(access.clone()));
+        Ok(Self {
+            widget,
+            host,
+            access,
+            placement: None,
+        })
+    }
+
+    pub(crate) fn hwnd(&self) -> HWND {
+        self.host.hwnd
+    }
+
+    pub(crate) fn widget(&self) -> HWND {
+        self.widget.hwnd
+    }
+
+    pub(crate) fn hide(&mut self) {
+        if self.placement.take().is_some() {
+            self.capture(false);
+            INTERACTIVE.set(false);
+            // SAFETY: We own this HWND and hide without activating another window.
+            unsafe {
+                let _ = ShowWindow(self.widget(), SW_HIDE);
+            }
+            self.access.update(Default::default());
+        }
+    }
+
+    pub(crate) fn place(
+        &mut self,
+        bounds: RECT,
+        radius: i32,
+        topmost: bool,
+        interactive: bool,
+        activate: bool,
+    ) -> Result<()> {
+        INTERACTIVE.set(interactive);
+        let hwnd = self.widget();
+        let size = |b: RECT| (b.right - b.left, b.bottom - b.top);
+        let (width, height) = size(bounds);
+        let changed = self.placement != Some((bounds, radius, topmost));
+        let shape_changed = self
+            .placement
+            .is_none_or(|(b, r, _)| size(b) != size(bounds) || r != radius);
+        let stack_changed = self.placement.is_none_or(|(_, _, last)| last != topmost);
+
+        // SAFETY: All changes address the live widget on its owning STA. Windows
+        // takes ownership of a successful window region. On failure it is still ours.
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                if !activate {
+                    return Ok(());
+                }
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            if shape_changed {
+                let region =
+                    CreateRoundRectRgn(0, 0, width + 1, height + 1, 2 * radius, 2 * radius);
+                if region.is_invalid() {
+                    return Err(Error::from_thread());
+                }
+                if SetWindowRgn(hwnd, Some(region), false) == 0 {
+                    let error = Error::from_thread();
+                    let _ = DeleteObject(region.into());
+                    return Err(error);
+                }
+            }
+
+            if changed || activate {
+                let z = if topmost {
+                    HWND_TOPMOST
+                } else {
+                    HWND_NOTOPMOST
+                };
+                let mut flags = SWP_SHOWWINDOW | SWP_NOACTIVATE;
+                if !stack_changed {
+                    flags |= SWP_NOZORDER;
+                }
+                SetWindowPos(hwnd, Some(z), bounds.left, bounds.top, width, height, flags)?;
+                self.placement = Some((bounds, radius, topmost));
+            }
+            if activate && interactive && SetForegroundWindow(hwnd).as_bool() {
+                let _ = SetFocus(Some(hwnd));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn capture(&self, enable: bool) {
+        // SAFETY: Mouse capture is taken for this STA's widget, never released
+        // on behalf of some other window or a modal menu.
+        unsafe {
+            if enable {
+                SetCapture(self.widget());
+            } else if GetCapture() == self.widget() {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    pub(crate) fn next(&self) -> std::result::Result<Event, &'static str> {
+        let mut message = MSG::default();
         loop {
             if let Some(event) = EVENTS.with_borrow_mut(VecDeque::pop_front) {
                 return Ok(event);
             }
 
-            let mut message = MSG::default();
             // SAFETY: This UI thread dispatches its own initialized, unfiltered
-            // message. No borrow of the event queue spans a reentrant callback.
+            // messages. No borrow of the event queue spans a reentrant callback.
             unsafe {
-                match GetMessageW(&mut message, None, 0, 0).0 {
-                    -1 => return Err("Windows could not deliver messages."),
-                    0 if message.wParam.0 != 0 => return Err("WinPrompt stopped unexpectedly."),
-                    0 => return Ok(Event::Exit),
-                    _ => {
-                        let _ = TranslateMessage(&message);
-                        DispatchMessageW(&message);
+                if PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    if message.message == WM_QUIT {
+                        return if message.wParam.0 == 0 {
+                            Ok(Event::Command(Command::Exit))
+                        } else {
+                            Err("WinPrompt stopped unexpectedly.")
+                        };
+                    }
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                } else if EVENTS.with_borrow(VecDeque::is_empty) {
+                    let result = MsgWaitForMultipleObjectsEx(
+                        None,
+                        u32::MAX,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    );
+                    if result == windows::Win32::Foundation::WAIT_FAILED {
+                        return Err("Windows could not deliver messages.");
                     }
                 }
             }
@@ -111,38 +309,97 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        // SAFETY: These resources were acquired by this thread, in reverse order.
+        ACCESS.set(None);
+        self.access.disconnect();
+        // SAFETY: The registered host is still alive until after this destructor.
         unsafe {
-            let _ = DestroyWindow(self.hwnd);
-            let _ = UnregisterClassW(CLASS, Some(self.instance));
+            let _ = WTSUnRegisterSessionNotification(self.hwnd());
         }
     }
+}
+
+fn post(event: Event) -> LRESULT {
+    EVENTS.with_borrow_mut(|events| {
+        if matches!(event, Event::Pointer(Pointer::Move, _))
+            && matches!(events.back(), Some(Event::Pointer(Pointer::Move, _)))
+        {
+            events.pop_back();
+        }
+        events.push_back(event);
+    });
+    LRESULT(0)
+}
+
+fn fail(_: Box<dyn std::any::Any + Send>) -> LRESULT {
+    // SAFETY: Ask only the current UI message pump to fail closed.
+    unsafe { PostQuitMessage(1) };
+    LRESULT(0)
 }
 
 extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     catch_unwind(|| {
         let event = match msg {
-            WM_CLOSE => Event::Exit,
-            WM_ENDSESSION if wp.0 != 0 => Event::Exit,
-            TRAY => match (lp.0 & 0xffff) as u32 {
-                NIN_SELECT | KEY_SELECT | WM_CONTEXTMENU => Event::Menu(POINT {
-                    x: wp.0 as i16 as i32,
-                    y: (wp.0 >> 16) as i16 as i32,
-                }),
+            WM_CLOSE => Event::Command(Command::Exit),
+            WM_ENDSESSION if wp.0 != 0 => Event::Command(Command::Exit),
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED => Event::Display,
+            WM_TIMECHANGE => Event::Clock,
+            WM_WTSSESSION_CHANGE => match wp.0 as u32 {
+                WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
+                    Event::Lock(true)
+                }
+                WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => Event::Lock(false),
                 _ => return LRESULT(0),
             },
+            WM_POWERBROADCAST => match wp.0 as u32 {
+                PBT_APMSUSPEND => Event::Suspend(true),
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => Event::Suspend(false),
+                _ => return LRESULT(1),
+            },
+            TRAY => match (lp.0 & 0xffff) as u32 {
+                NIN_SELECT | KEY_SELECT => Event::Command(Command::Open),
+                WM_CONTEXTMENU => Event::Menu(input::unpack(wp.0)),
+                _ => return LRESULT(0),
+            },
+            DESKTOP => Event::Desktop,
             _ if TASKBAR.with(|value| msg == *value) => Event::TaskbarCreated,
             _ => {
                 // SAFETY: Forward unmodified parameters synchronously to Windows.
                 return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             }
         };
-        EVENTS.with_borrow_mut(|events| events.push_back(event));
-        LRESULT(0)
+        if matches!(event, Event::Lock(true) | Event::Suspend(true)) {
+            // SAFETY: Only dismiss this thread's active modal menu, if any.
+            let _ = unsafe { EndMenu() };
+        }
+        post(event)
     })
-    .unwrap_or_else(|_| {
-        // SAFETY: Ask only the current UI message pump to fail closed.
-        unsafe { PostQuitMessage(1) };
-        LRESULT(0)
+    .unwrap_or_else(fail)
+}
+
+extern "system" fn widget_callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    catch_unwind(|| {
+        match msg {
+            WM_CLOSE => return post(Event::Command(Command::Exit)),
+            WM_DPICHANGED => return post(Event::Display),
+            WM_GETOBJECT | AUTOMATION => {
+                if let Some(access) = ACCESS.with_borrow(Clone::clone) {
+                    if msg == WM_GETOBJECT {
+                        if let Some(result) = access.get_object(wp, lp) {
+                            return result;
+                        }
+                    } else if let Some(action) = access.action(wp, lp) {
+                        return post(Event::Automation(action));
+                    }
+                }
+            }
+            _ => {
+                if let Some(result) = input::translate(hwnd, msg, wp, lp) {
+                    return result;
+                }
+            }
+        }
+        // SAFETY: Forward unmodified parameters synchronously to Windows.
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
     })
+    .unwrap_or_else(fail)
 }
