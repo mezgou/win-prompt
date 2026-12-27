@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>A lightweight, native Windows 11 widget for Codex.</strong><br />
-  Check your remaining quota and reset times at a glance.<br />
-  Track token usage on this PC and see what it would cost at API rates.
+  <strong>A lightweight, native Windows 11 widget for Codex</strong><br />
+  Check your remaining quota and reset times at a glance<br />
+  Track token usage on this PC and see what it would cost at API rates
 </p>
