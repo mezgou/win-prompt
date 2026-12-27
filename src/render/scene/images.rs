@@ -1,14 +1,20 @@
+use std::mem::DropGuard;
+
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, ID2D1Bitmap, ID2D1DeviceContext5, ID2D1RenderTarget,
     ID2D1SvgDocument,
 };
-use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
+    WICConvertBitmapSource,
+};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::Win32::UI::WindowsAndMessaging::{HICON, LoadIconW};
+use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::core::{Interface, PCWSTR, Result};
 use windows_numerics::Matrix3x2;
 
@@ -19,6 +25,7 @@ pub(in crate::render) struct Images {
     lockup: Option<ID2D1SvgDocument>,
     blossom: Option<ID2D1SvgDocument>,
     icon: Option<ID2D1Bitmap>,
+    icon_pixels: i32,
 }
 
 impl Images {
@@ -64,16 +71,16 @@ impl Images {
     }
 
     fn icon(&mut self, dc: &ID2D1RenderTarget, b: Box2) -> Result<()> {
-        // SAFETY: LoadIconW returns a shared resource. WIC copies the pixels into
-        // a device bitmap before either local COM reference leaves this scope.
+        let mut matrix = Matrix3x2::default();
+        // SAFETY: The target owns the active transform. Direct2D copies the converted
+        // pixels into a bitmap on this device before releasing the WIC source.
         unsafe {
-            if self.icon.is_none() {
-                let resource = PCWSTR(std::ptr::without_provenance(1));
-                let icon: HICON = LoadIconW(Some(GetModuleHandleW(None)?.into()), resource)?;
-                let factory: IWICImagingFactory =
-                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-                let wic = factory.CreateBitmapFromHICON(icon)?;
-                self.icon = Some(dc.CreateBitmapFromWicBitmap(&wic, None)?);
+            dc.GetTransform(&mut matrix);
+            let pixels = (b.w * matrix.M11).round().clamp(1.0, 256.0) as i32;
+            if self.icon_pixels != pixels {
+                let source = application_icon(pixels)?;
+                self.icon = Some(dc.CreateBitmapFromWicBitmap(&source, None)?);
+                self.icon_pixels = pixels;
             }
             dc.DrawBitmap(
                 self.icon.as_ref(),
@@ -84,5 +91,55 @@ impl Images {
             );
         }
         Ok(())
+    }
+}
+
+fn application_icon(pixels: i32) -> Result<IWICBitmapSource> {
+    let resource = PCWSTR(std::ptr::without_provenance(1));
+    // SAFETY: The resource ID belongs to this module. The unique icon stays live
+    // until WIC has copied it. Release it once even on conversion failure.
+    unsafe {
+        let handle = LoadIconWithScaleDown(
+            Some(GetModuleHandleW(None)?.into()),
+            resource,
+            pixels,
+            pixels,
+        )?;
+        let icon = DropGuard::new(handle, |icon| {
+            let _ = DestroyIcon(icon);
+        });
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let wic = factory.CreateBitmapFromHICON(*icon)?;
+
+        // CreateBitmapFromHICON can return straight BGRA. Direct2D needs
+        // premultiplied channels for our alpha surface.
+        WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &wic)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::dispatcher::Dispatcher;
+
+    #[test]
+    fn embedded_icon_is_premultiplied_at_the_requested_physical_size() {
+        let _dispatcher = Dispatcher::new().unwrap();
+        for size in [24, 30, 36, 48] {
+            let bitmap = application_icon(size).unwrap();
+            let mut width = 0;
+            let mut height = 0;
+
+            // SAFETY: The live WIC source copies dimensions into local outputs.
+            unsafe {
+                bitmap.GetSize(&mut width, &mut height).unwrap();
+                assert_eq!(
+                    bitmap.GetPixelFormat().unwrap(),
+                    GUID_WICPixelFormat32bppPBGRA
+                );
+            }
+            assert_eq!((width, height), (size as u32, size as u32));
+        }
     }
 }

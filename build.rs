@@ -18,10 +18,11 @@ fn main() {
         format!("APP_VERSION={major},{minor},{patch},0"),
         format!("APP_VERSION_TEXT=\"{version}\""),
     ];
-    embed_resource::compile_for("resources/windows/WinPrompt.rc", ["win-prompt"], defines)
+    // The test executable exercises the real native icon loader and DPI context.
+    embed_resource::compile_for_everything("resources/windows/WinPrompt.rc", defines)
         .manifest_required()
         .expect("Windows resources require the Windows SDK");
 
     // The resource script already supplies the complete application manifest.
-    println!("cargo::rustc-link-arg-bin=win-prompt=/MANIFEST:NO");
+    println!("cargo::rustc-link-arg=/MANIFEST:NO");
 }
