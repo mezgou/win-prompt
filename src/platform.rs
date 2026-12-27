@@ -4,12 +4,15 @@ pub(crate) mod dispatcher;
 pub(crate) mod local;
 pub(crate) mod placement;
 pub(crate) mod shell;
+pub(crate) mod signal;
+pub(crate) mod startup;
 pub(crate) mod window;
 
 use windows::UI::ViewManagement::UISettings;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
+    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
+    SPI_GETHIGHCONTRAST, SystemParametersInfoW,
 };
 use windows::core::{HSTRING, w};
 
@@ -53,5 +56,17 @@ pub(crate) fn report(message: &'static str) {
             w!("WinPrompt"),
             MB_ICONERROR | MB_OK,
         );
+    }
+}
+
+pub(crate) fn confirm(message: &'static str) -> bool {
+    // SAFETY: Both strings outlive the modal call. A failure is never affirmative.
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(message),
+            w!("WinPrompt"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
     }
 }

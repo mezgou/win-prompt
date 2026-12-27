@@ -1,11 +1,19 @@
 #![forbid(unsafe_code)]
 
+pub(crate) mod preferences;
 pub(crate) mod presentation;
 pub(crate) mod view;
 
 use presentation::{Anchor, Desktop, Form, Presentation, presentation};
 
 use crate::domain::period::Period;
+use preferences::{Operation, Outcome, Persistence};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub(crate) home: [u8; 32],
+    pub(crate) cli: [u8; 32],
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Preferences {
@@ -14,6 +22,10 @@ pub(crate) struct Preferences {
     pub(crate) locked: bool,
     pub(crate) anchor: Anchor,
     pub(crate) period: Period,
+    pub(crate) startup: bool,
+    pub(crate) account: Option<Binding>,
+    pub(crate) history: Option<[u8; 32]>,
+    pub(crate) pending_cleanup: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +42,9 @@ pub(crate) enum Command {
     Quiet,
     Lock,
     Reset,
+    Startup,
+    RetryPreferences,
+    RecoverPreferences,
     Exit,
 }
 
@@ -42,6 +57,8 @@ pub(crate) enum Page {
 }
 
 pub(crate) enum Event {
+    Accepted(Operation),
+    Completed(Outcome),
     Desktop {
         observation: Desktop,
         external_change: bool,
@@ -66,6 +83,7 @@ pub(crate) enum Effect {
 #[derive(Default)]
 pub(crate) struct AppState {
     pub(crate) prefs: Preferences,
+    pub(crate) persistence: Persistence,
     pub(crate) desktop: Desktop,
     visit: bool,
     held: Option<Presentation>,
@@ -77,6 +95,17 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn new(sample: Option<view::Sample>, hidden: bool) -> Self {
+        Self {
+            sample,
+            prefs: Preferences {
+                tray_only: hidden,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn presentation(&self) -> Presentation {
         presentation(self)
     }
@@ -113,6 +142,11 @@ impl AppState {
         use Command::*;
 
         match event {
+            Event::Accepted(operation) => self.persistence.accepted(operation),
+            Event::Completed(outcome) => self.persistence.result(outcome, &mut self.prefs),
+            Event::Command(Startup) => self.persistence.toggle_startup(),
+            Event::Command(RetryPreferences) => self.persistence.retry(),
+            Event::Command(RecoverPreferences) => self.persistence.recover(&mut self.prefs),
             Event::Desktop {
                 observation,
                 external_change,

@@ -5,6 +5,7 @@ mod domain;
 mod platform;
 mod render;
 mod runtime;
+mod storage;
 
 use std::process::ExitCode;
 

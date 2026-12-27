@@ -3,11 +3,14 @@ mod automation;
 use windows::Win32::Foundation::{E_FAIL, POINT, RECT};
 use windows::core::Result;
 
+use super::workers::Workers;
+use crate::app::preferences::{Problem, ReadError};
 use crate::app::presentation::Form;
 use crate::app::view::{Sample, View};
 use crate::app::{AppState, Command, Effect, Event};
 use crate::platform::Display;
 use crate::platform::desktop::DesktopObserver;
+use crate::platform::local::Directory;
 use crate::platform::placement::{Drag, Monitor};
 use crate::platform::shell::{MenuItem, Tray};
 use crate::platform::window::{self, DESKTOP, Host, Key, Pointer};
@@ -41,9 +44,7 @@ impl Ui {
         tray.add();
 
         let observer = DesktopObserver::new(host.hwnd(), DESKTOP)?;
-        let mut state = AppState::default();
-        state.sample = sample;
-        state.prefs.tray_only = hidden;
+        let state = AppState::new(sample, hidden);
         let monitor = Monitor::resolve(&state.prefs.anchor).ok_or(E_FAIL)?;
         Ok(Self {
             observer,
@@ -66,9 +67,32 @@ impl Ui {
         })
     }
 
-    pub(super) fn run(&mut self) -> std::result::Result<(), &'static str> {
+    pub(super) fn run(
+        &mut self,
+        directory: Option<Directory>,
+    ) -> std::result::Result<(), &'static str> {
+        let mut workers = directory
+            .map(Workers::start)
+            .transpose()
+            .map_err(|_| "Could not start the local worker.")?;
+        let mut exiting = false;
         self.resample();
         loop {
+            if let Some(workers) = &mut workers {
+                self.service(workers);
+                if exiting {
+                    if self.state.settled() && workers.shutdown() {
+                        return Ok(());
+                    }
+                    self.host.next(Some(workers.signal()), None)?;
+                    continue;
+                }
+                if self.state.persistence.loading() {
+                    let event = self.host.next(Some(workers.signal()), None)?;
+                    exiting = self.handle(event) == Effect::Exit;
+                    continue;
+                }
+            }
             if !self.tray.registered
                 && !self.state.desktop.suppressed()
                 && self.state.presentation().form == Form::Hidden
@@ -85,21 +109,57 @@ impl Ui {
                     .update("WinPrompt · Could not draw widget. Open to retry.");
             }
 
-            let event = self.host.next()?;
+            let event = self
+                .host
+                .next(workers.as_ref().map(Workers::signal), None)?;
             if self.handle(event) == Effect::Exit {
                 self.host.hide();
-                return Ok(());
+                if workers.is_none() {
+                    return Ok(());
+                }
+                exiting = true;
             }
         }
     }
 
+    fn service(&mut self, workers: &mut Workers) {
+        for event in workers.drain() {
+            let loading = self.state.persistence.loading();
+            self.dispatch(event);
+            if loading {
+                self.resolve_monitor();
+                self.resample();
+            }
+        }
+
+        if let Some(pending) = self.state.pending()
+            && let Some(event) = workers.submit(pending)
+        {
+            self.dispatch(event);
+        }
+    }
+
     fn dispatch(&mut self, event: Event) -> Effect {
+        let previous = self.state.persistence.problem;
         let effect = self.state.update(event, &self.layout.tabs);
+        if self.state.persistence.problem != previous {
+            self.status_tip();
+        }
         if effect == Effect::Activate {
             self.activate = true;
             self.retry();
         }
         effect
+    }
+
+    fn status_tip(&mut self) {
+        if let Some(problem) = self.state.persistence.problem {
+            self.tray.update(problem.label());
+        } else if let Some(view) = &self.view {
+            self.tray.update(&view.description());
+        } else {
+            self.tray.update("WinPrompt");
+        }
     }
 
     fn retry(&mut self) {
@@ -112,6 +172,7 @@ impl Ui {
         use window::Event as Input;
 
         match event {
+            Input::Wake => {}
             Input::TaskbarCreated => {
                 self.tray.add();
                 self.observer.explorer_restarted();
@@ -184,8 +245,28 @@ impl Ui {
         use Command::*;
 
         let prefs = &self.state.prefs;
-        vec![
-            Some((Open, "Open WinPrompt", false)),
+        let mut items = vec![Some((Open, "Open WinPrompt", false))];
+        if self.state.sample.is_none() && self.state.persistence.loading() {
+            items.push(Some((Exit, "Exit WinPrompt", false)));
+            return items;
+        }
+        if let Some(problem) = self.state.persistence.problem {
+            match problem {
+                Problem::Read(ReadError::Invalid | ReadError::Newer) => items.push(Some((
+                    RecoverPreferences,
+                    "Reset unreadable settings…",
+                    false,
+                ))),
+                Problem::Read(ReadError::Unreadable) => {
+                    items.push(Some((RetryPreferences, "Retry loading settings", false)))
+                }
+                Problem::Write => {
+                    items.push(Some((RetryPreferences, "Retry saving settings", false)))
+                }
+                Problem::Startup | Problem::Worker => {}
+            }
+        }
+        items.extend([
             None,
             Some((Hybrid, "Hybrid", !prefs.tray_only)),
             Some((TrayOnly, "Tray only", prefs.tray_only)),
@@ -194,8 +275,14 @@ impl Ui {
             Some((Lock, "Lock position", prefs.locked)),
             Some((Reset, "Reset position", false)),
             None,
-            Some((Exit, "Exit WinPrompt", false)),
-        ]
+        ]);
+        if self.state.persistence.writable()
+            && let Some(enabled) = self.state.persistence.registered
+        {
+            items.push(Some((Startup, "Start with Windows", enabled)));
+        }
+        items.push(Some((Exit, "Exit WinPrompt", false)));
+        items
     }
 
     fn menu(&mut self, mut point: POINT) -> Effect {
@@ -212,8 +299,15 @@ impl Ui {
         self.resample();
         match selection {
             Ok(Some(command)) => {
+                if command == Command::RecoverPreferences
+                    && !crate::platform::confirm(
+                        "Replace the saved settings with defaults? Account and history access will be off. This cannot be undone.",
+                    )
+                {
+                    return Effect::None;
+                }
                 let result = self.dispatch(Event::Command(command));
-                if command == Command::Reset {
+                if matches!(command, Command::Reset | Command::RecoverPreferences) {
                     self.resolve_monitor();
                     self.resample();
                 }
@@ -310,7 +404,11 @@ impl Ui {
         let view = View::new(&self.state);
         let changed = self.view.as_ref() != Some(&view);
         if changed {
-            self.tray.update(&view.description());
+            if let Some(problem) = self.state.persistence.problem {
+                self.tray.update(problem.label());
+            } else {
+                self.tray.update(&view.description());
+            }
             self.layout = Layout::measure(&view, &mut self.text)?;
             self.paint = true;
         }

@@ -1,14 +1,17 @@
-//! Hold the directory against renames and an exclusive lock against other instances.
+//! Keep a private local directory and its exclusive instance lock alive through worker shutdown.
 
+mod files;
+mod key;
 mod permissions;
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::mem::DropGuard;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::Arc;
 
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -19,7 +22,17 @@ use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::core::PCWSTR;
 
-pub(crate) struct Instance {
+const SETTINGS: &str = "settings.json";
+const SETTINGS_LIMIT: usize = 64 * 1024;
+
+pub(crate) struct Instance(Directory);
+
+#[derive(Clone)]
+pub(crate) struct Directory(Arc<Lease>);
+
+struct Lease {
+    path: PathBuf,
+    id: files::FileId,
     _directory: File,
     _lock: File,
 }
@@ -30,16 +43,12 @@ impl Instance {
         Self::at(&path)
     }
 
-    fn at(path: &Path) -> io::Result<Option<Self>> {
+    pub(crate) fn at(path: &Path) -> io::Result<Option<Self>> {
         require_local(path)?;
         permissions::create_private(path)?;
-        let directory = OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(path)?;
-        check_entry(&directory, true)?;
+        let directory = open_directory(path)?;
         permissions::verify(&directory)?;
+        let id = files::identity(&directory)?;
 
         let lock = OpenOptions::new()
             .read(true)
@@ -49,16 +58,55 @@ impl Instance {
             .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(path.join("instance.lock"))?;
-        check_entry(&lock, false)?;
+        files::verify(&lock)?;
 
         match lock.try_lock() {
-            Ok(()) => Ok(Some(Self {
-                _directory: directory,
-                _lock: lock,
-            })),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error),
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(error),
         }
+
+        let lease = Lease {
+            path: path.into(),
+            id,
+            _directory: directory,
+            _lock: lock,
+        };
+        Ok(Some(Self(Directory(Arc::new(lease)))))
+    }
+
+    pub(crate) fn directory(&self) -> Directory {
+        self.0.clone()
+    }
+}
+
+impl Directory {
+    fn root(&self) -> io::Result<&Path> {
+        let path = &self.0.path;
+        require_local(path)?;
+        let current = open_directory(path)?;
+        if files::identity(&current)? != self.0.id {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+
+        permissions::verify(&current)?;
+        Ok(path)
+    }
+
+    /// Missing settings are distinct from an unreadable or oversized document.
+    pub(crate) fn read_settings(&self) -> io::Result<Option<Vec<u8>>> {
+        files::open(&self.root()?.join(SETTINGS))?
+            .map(|file| files::read(&file, SETTINGS_LIMIT))
+            .transpose()
+    }
+
+    /// The caller validates the schema and consent changes before committing.
+    pub(crate) fn write_settings(&self, data: &[u8]) -> io::Result<()> {
+        if data.len() > SETTINGS_LIMIT {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+
+        files::publish(self.root()?, SETTINGS, true, |file| file.write_all(data))
     }
 }
 
@@ -70,6 +118,17 @@ pub(crate) fn known_folder(id: &windows::core::GUID) -> io::Result<PathBuf> {
         let path = DropGuard::new(path, |p| CoTaskMemFree(Some(p.0.cast())));
         Ok(OsString::from_wide(path.as_wide()).into())
     }
+}
+
+fn open_directory(path: &Path) -> io::Result<File> {
+    let directory = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    check_entry(&directory, true)?;
+
+    Ok(directory)
 }
 
 pub(super) fn require_local(path: &Path) -> io::Result<()> {
@@ -86,7 +145,21 @@ pub(super) fn require_local(path: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
 
-    for parent in path.ancestors().skip(1) {
+    for component in path.components().skip(2) {
+        let Component::Normal(name) = component else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let bytes = name.as_encoded_bytes();
+        if bytes.contains(&0) || bytes.contains(&b':') || matches!(bytes.last(), Some(b' ' | b'.'))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    }
+
+    // Visit ancestors from the drive down so probing a descendant cannot follow
+    // an already redirected parent (including a junction to a network location).
+    let parents: Vec<_> = path.ancestors().skip(1).collect();
+    for parent in parents.into_iter().rev() {
         if parent.symlink_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -105,32 +178,4 @@ pub(super) fn check_entry(file: &File, directory: bool) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exclusive_instance_lock_survives_a_stale_lock_file() {
-        let path = std::env::temp_dir().join(format!("WinPrompt-lock-{}", std::process::id()));
-        assert!(!path.exists());
-
-        let first = Instance::at(&path).unwrap().unwrap();
-        assert!(Instance::at(&path).unwrap().is_none());
-        drop(first);
-
-        assert!(Instance::at(&path).unwrap().is_some());
-        std::fs::remove_file(path.join("instance.lock")).unwrap();
-        std::fs::remove_dir(path).unwrap();
-    }
-
-    #[test]
-    fn rejects_network_device_and_relative_locations_before_opening() {
-        for path in [
-            r"\\example\share\path",
-            r"\\?\C:\path",
-            "relative",
-            "C:path",
-        ] {
-            assert!(require_local(Path::new(path)).is_err());
-        }
-    }
-}
+mod tests;

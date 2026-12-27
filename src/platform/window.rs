@@ -3,6 +3,7 @@ mod input;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::panic::catch_unwind;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
@@ -30,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, PCWSTR, Result, w};
 
 use super::accessibility::{Accessibility, Action};
+use super::signal::{Signal, millis};
 use crate::app::Command;
 
 pub(super) const TRAY: u32 = WM_APP + 1;
@@ -42,6 +44,7 @@ const WIDGET: PCWSTR = w!("WinPrompt.Widget");
 const KEY_SELECT: u32 = NIN_SELECT | 1;
 
 pub(crate) enum Event {
+    Wake,
     TaskbarCreated,
     Menu(POINT),
     Command(Command),
@@ -271,11 +274,21 @@ impl Host {
         }
     }
 
-    pub(crate) fn next(&self) -> std::result::Result<Event, &'static str> {
+    pub(crate) fn next(
+        &self,
+        signal: Option<&Signal>,
+        timeout: Option<Duration>,
+    ) -> std::result::Result<Event, &'static str> {
         let mut message = MSG::default();
+        let handles = signal.map(|event| [event.raw()]);
+        let start = Instant::now();
+        let mut dispatched = 0;
         loop {
             if let Some(event) = EVENTS.with_borrow_mut(VecDeque::pop_front) {
                 return Ok(event);
+            }
+            if dispatched >= 32 {
+                return Ok(Event::Wake);
             }
 
             // SAFETY: This UI thread dispatches its own initialized, unfiltered
@@ -291,15 +304,23 @@ impl Host {
                     }
                     let _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
+                    dispatched += 1;
                 } else if EVENTS.with_borrow(VecDeque::is_empty) {
+                    use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+
+                    // The event owner lives through this wait. Recalculate the
+                    // relative deadline after dispatching unrelated messages.
                     let result = MsgWaitForMultipleObjectsEx(
-                        None,
-                        u32::MAX,
+                        handles.as_ref().map(|h| h.as_slice()),
+                        millis(timeout.map(|limit| limit.saturating_sub(start.elapsed()))),
                         QS_ALLINPUT,
                         MWMO_INPUTAVAILABLE,
                     );
-                    if result == windows::Win32::Foundation::WAIT_FAILED {
+                    if result == WAIT_FAILED {
                         return Err("Windows could not deliver messages.");
+                    }
+                    if result == WAIT_TIMEOUT || (handles.is_some() && result == WAIT_OBJECT_0) {
+                        return Ok(Event::Wake);
                     }
                 }
             }

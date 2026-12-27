@@ -1,0 +1,180 @@
+//! Validate private files and keep mutations tied to the checked file handles.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
+use std::mem::{DropGuard, offset_of};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::Path;
+use std::ptr;
+
+use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_READ, FileDispositionInfo, FileIdInfo,
+    FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    SetFileInformationByHandle,
+};
+use windows::core::HSTRING;
+
+use super::{check_entry, key, permissions};
+
+pub(super) type FileId = [u8; 24];
+
+pub(super) fn handle(file: &File) -> HANDLE {
+    HANDLE(file.as_raw_handle())
+}
+
+pub(super) fn identity(file: &File) -> io::Result<FileId> {
+    let mut info = FILE_ID_INFO::default();
+
+    // SAFETY: The borrowed handle and correctly sized FileIdInfo buffer live through the call.
+    unsafe {
+        GetFileInformationByHandleEx(
+            handle(file),
+            FileIdInfo,
+            ptr::from_mut(&mut info).cast(),
+            size_of_val(&info) as u32,
+        )?;
+    }
+
+    let mut id = [0; 24];
+    id[..8].copy_from_slice(&info.VolumeSerialNumber.to_le_bytes());
+    id[8..].copy_from_slice(&info.FileId.Identifier);
+    Ok(id)
+}
+
+pub(super) fn verify(file: &File) -> io::Result<()> {
+    check_entry(file, false)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+
+    // SAFETY: The handle is borrowed from file and info is an initialized output buffer.
+    unsafe { GetFileInformationByHandle(handle(file), &mut info)? };
+    if info.nNumberOfLinks != 1 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+
+    permissions::verify(file)
+}
+
+pub(super) fn open(path: &Path) -> io::Result<Option<File>> {
+    checked(path, GENERIC_READ.0, FILE_SHARE_READ.0)
+}
+
+fn checked(path: &Path, access: u32, share: u32) -> io::Result<Option<File>> {
+    let result = OpenOptions::new()
+        .access_mode(access)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path);
+
+    match result {
+        Ok(file) => {
+            verify(&file)?;
+            Ok(Some(file))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn read(mut file: &File, limit: usize) -> io::Result<Vec<u8>> {
+    let len = file.metadata()?.len();
+    if len > limit as u64 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+
+    let mut data = vec![0; len as usize];
+    file.read_exact(&mut data)?;
+    Ok(data)
+}
+
+pub(super) fn publish<T>(
+    path: &Path,
+    name: &str,
+    replace: bool,
+    write: impl FnOnce(&mut File) -> io::Result<T>,
+) -> io::Result<T> {
+    let destination = path.join(name);
+    let previous = if replace {
+        open(&destination)?.as_ref().map(identity).transpose()?
+    } else {
+        None
+    };
+
+    let mut nonce = [0; 16];
+    key::random(&mut nonce)?;
+    let temp = path.join(format!(".{:032x}.tmp", u128::from_le_bytes(nonce)));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(temp)?;
+    let mut file = DropGuard::new(file, |file| {
+        let _ = delete_on_close(&file, true);
+    });
+
+    // A killed worker must not leave a second copy of the user's data while writing.
+    verify(&file)?;
+    delete_on_close(&file, true)?;
+    let value = write(&mut file)?;
+    file.sync_all()?;
+
+    if let Some(expected) = previous {
+        let current = open(&destination)?.ok_or(io::ErrorKind::NotFound)?;
+        if identity(&current)? != expected {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+    }
+
+    delete_on_close(&file, false)?;
+    rename(&file, &destination, previous.is_some())?;
+    drop(DropGuard::dismiss(file));
+    Ok(value)
+}
+
+fn rename(file: &File, destination: &Path, replace: bool) -> io::Result<()> {
+    let name = HSTRING::from(destination.as_os_str());
+    if name.len() >= 32_768 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    // FILE_RENAME_INFO ends in a flexible UTF-16 array. Reserve its header,
+    // a terminating zero and the full absolute destination on the same volume.
+    const _: () = assert!(align_of::<usize>() >= align_of::<FILE_RENAME_INFO>());
+    let length = size_of_val(&name[..]);
+    let bytes = size_of::<FILE_RENAME_INFO>() + length;
+    let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+
+    // SAFETY: The zeroed, aligned buffer extends past the filename and its NUL.
+    // The source handle has DELETE access. All storage outlives the synchronous rename.
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace;
+        (*info).FileNameLength = length as u32;
+        let target = info
+            .cast::<u8>()
+            .add(offset_of!(FILE_RENAME_INFO, FileName));
+        ptr::copy_nonoverlapping(name.as_ptr(), target.cast(), name.len());
+        SetFileInformationByHandle(handle(file), FileRenameInfo, info.cast(), bytes as u32)?;
+    }
+    Ok(())
+}
+
+fn delete_on_close(file: &File, delete: bool) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
+
+    // SAFETY: The handle has DELETE access. The disposition applies only to
+    // this object and the correctly sized buffer outlives the synchronous call.
+    unsafe {
+        SetFileInformationByHandle(
+            handle(file),
+            FileDispositionInfo,
+            ptr::from_ref(&info).cast(),
+            size_of_val(&info) as u32,
+        )?;
+    }
+    Ok(())
+}

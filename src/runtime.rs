@@ -1,4 +1,6 @@
+mod mailbox;
 mod ui;
+mod workers;
 
 use std::env;
 
@@ -15,7 +17,7 @@ pub(crate) fn run() -> Result<(), &'static str> {
         .then(|| Sample::from_name(args.next().as_deref().and_then(|v| v.to_str())));
 
     // Samples never acquire a live data directory, even if a real instance exists.
-    let _instance = if sample.is_some() {
+    let instance = if sample.is_some() {
         None
     } else {
         let Some(instance) =
@@ -28,5 +30,6 @@ pub(crate) fn run() -> Result<(), &'static str> {
 
     let hidden = sample.is_some() && args.next().is_some_and(|s| s == "tray-only");
     let mut ui = ui::Ui::new(sample, hidden).map_err(|_| "Could not create the WinPrompt host.")?;
-    ui.run()
+    let directory = instance.as_ref().map(Instance::directory);
+    ui.run(directory)
 }
