@@ -33,6 +33,8 @@ pub(super) struct Ui {
     hover: Option<Command>,
     pressed: Option<Command>,
     paint: bool,
+    scrolled: bool,
+    available_height: f32,
     activate: bool,
     drawing_failed: bool,
 }
@@ -62,6 +64,8 @@ impl Ui {
             hover: None,
             pressed: None,
             paint: true,
+            scrolled: false,
+            available_height: 0.0,
             activate: false,
             drawing_failed: false,
         })
@@ -199,11 +203,28 @@ impl Ui {
                 return self.dispatch(Event::Command(command));
             }
             Input::Pointer(action, point) => self.pointer(action, point),
+            Input::Wheel(delta) => self.scroll(-f32::from(delta) * 0.5),
+            Input::Pan(pixels) => self.scroll(pixels as f32 / self.scale()),
             Input::Leave => self.hover(None),
             Input::Cancel => self.cancel(),
             Input::Automation(action) => self.automation(action),
             Input::Key(key) => {
                 let event = match key {
+                    Key::Page(forward) | Key::Edge(forward) => {
+                        let amount = if matches!(key, Key::Edge(_)) {
+                            f32::MAX
+                        } else {
+                            (self.layout.height - 98.0).max(16.0)
+                        };
+                        self.scroll(if forward { amount } else { -amount });
+                        return Effect::None;
+                    }
+                    Key::Arrow(forward)
+                        if !matches!(self.state.focus, Some(Command::Select(_))) =>
+                    {
+                        self.scroll(if forward { 32.0 } else { -32.0 });
+                        return Effect::None;
+                    }
                     Key::Tab(forward) => Event::Tab(forward),
                     Key::Arrow(forward) => Event::Arrow(forward),
                     Key::Escape => Event::Escape,
@@ -332,6 +353,30 @@ impl Ui {
         }
     }
 
+    fn scroll(&mut self, amount: f32) {
+        if self.drag.is_none() && self.layout.scroll(amount) {
+            self.hover = None;
+            self.pressed = None;
+            self.paint = true;
+            self.scrolled = true;
+            if let Some(focus) = self.state.focus
+                && self
+                    .layout
+                    .targets
+                    .iter()
+                    .find(|t| t.command == Some(focus))
+                    .is_some_and(|t| {
+                        self.layout
+                            .visible(t.bounds)
+                            .is_none_or(|b| b.h + 0.5 < t.bounds.h)
+                    })
+                && let Some(&first) = self.layout.tabs.first()
+            {
+                self.dispatch(Event::Focus(first));
+            }
+        }
+    }
+
     fn cancel(&mut self) {
         if self.drag.take().is_some() {
             self.dispatch(Event::Hold(false));
@@ -402,14 +447,32 @@ impl Ui {
         }
 
         let view = View::new(&self.state);
-        let changed = self.view.as_ref() != Some(&view);
+        let work = self.monitor.work;
+        let height = (work.bottom - work.top) as f32 / self.scale();
+        let changed = self.view.as_ref() != Some(&view) || self.available_height != height;
         if changed {
             if let Some(problem) = self.state.persistence.problem {
                 self.tray.update(problem.label());
             } else {
                 self.tray.update(&view.description());
             }
+            let previous = self.view.as_ref();
+            let same =
+                previous.is_some_and(|last| last.page == view.page && last.compact == view.compact);
+            let reveal = !same || previous.is_some_and(|last| last.focus != view.focus);
+            let offset = if same { self.layout.offset() } else { 0.0 };
             self.layout = Layout::measure(&view, &mut self.text)?;
+            self.available_height = height;
+            let limit = if view.page == crate::app::Page::Summary {
+                height
+            } else {
+                height.min(480.0)
+            };
+            self.layout.fit(limit, offset);
+            if reveal && let Some(focus) = view.focus {
+                self.layout.show(focus);
+            }
+            self.host.scrolling(self.layout.scrollable());
             self.paint = true;
         }
 
@@ -451,8 +514,9 @@ impl Ui {
         self.host
             .place(bounds, radius, policy.topmost, policy.interactive, activate)?;
         self.bounds = bounds;
-        if changed || moved || activate {
+        if changed || moved || activate || self.scrolled {
             self.publish(&view, radius);
+            self.scrolled = false;
             self.view = Some(view);
         }
         Ok(())

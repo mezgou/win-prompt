@@ -1,3 +1,4 @@
+mod gestures;
 mod input;
 
 use std::cell::{Cell, RefCell};
@@ -22,8 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
     SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
     SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_GETOBJECT, WM_POWERBROADCAST, WM_QUIT,
-    WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMECHANGE, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_GESTURE, WM_GETOBJECT, WM_POWERBROADCAST,
+    WM_QUIT, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMECHANGE, WM_WTSSESSION_CHANGE, WNDCLASSW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_CONNECT,
     WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
     WTS_SESSION_UNLOCK,
@@ -54,6 +55,8 @@ pub(crate) enum Event {
     Lock(bool),
     Suspend(bool),
     Pointer(Pointer, POINT),
+    Wheel(i16),
+    Pan(i32),
     Leave,
     Cancel,
     Key(Key),
@@ -71,6 +74,8 @@ pub(crate) enum Key {
     Tab(bool),
     Arrow(bool),
     Invoke,
+    Page(bool),
+    Edge(bool),
     Escape,
 }
 
@@ -160,6 +165,7 @@ pub(crate) struct Host {
     host: Window,
     pub(crate) access: Accessibility,
     placement: Option<(RECT, i32, bool)>,
+    scrolling: Option<bool>,
 }
 
 impl Host {
@@ -179,6 +185,7 @@ impl Host {
             host,
             access,
             placement: None,
+            scrolling: None,
         })
     }
 
@@ -188,6 +195,13 @@ impl Host {
 
     pub(crate) fn widget(&self) -> HWND {
         self.widget.hwnd
+    }
+
+    pub(crate) fn scrolling(&mut self, enabled: bool) {
+        if self.scrolling != Some(enabled) {
+            gestures::configure(self.widget(), enabled);
+            self.scrolling = Some(enabled);
+        }
     }
 
     pub(crate) fn hide(&mut self) {
@@ -402,6 +416,11 @@ extern "system" fn widget_callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         match msg {
             WM_CLOSE => return post(Event::Command(Command::Exit)),
             WM_DPICHANGED => return post(Event::Display),
+            WM_GESTURE => {
+                if let Some(result) = gestures::pan(hwnd, lp) {
+                    return result;
+                }
+            }
             WM_GETOBJECT | AUTOMATION => {
                 if let Some(access) = ACCESS.with_borrow(Clone::clone) {
                     if msg == WM_GETOBJECT {

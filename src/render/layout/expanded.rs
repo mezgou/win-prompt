@@ -272,22 +272,31 @@ impl Layout {
                     (body.clone(), height)
                 }
                 Block::Pair(key, value) => {
-                    let right = text.measure(value, Style::Button, None)?;
-                    self.line(
-                        text,
-                        key,
-                        Style::Body,
-                        Box2::new(26.0, y, 158.0, 24.0),
-                        Ink::Secondary,
-                    )?;
+                    let left = text.measure(key, Style::Body, Some(324.0))?;
+                    let right = text.measure(value, Style::Button, Some(324.0))?;
+                    let separate = left.width + right.width + 12.0 > 324.0;
+                    let above = left.height.max(24.0);
+                    let (x, top) = if separate {
+                        (26.0, above + 3.0)
+                    } else {
+                        (350.0 - right.width, 0.0)
+                    };
+                    let height = right.height.max(24.0);
                     self.label(
-                        right.clone(),
-                        Box2::new(350.0 - right.width, y, right.width, 24.0),
+                        left,
+                        Box2::new(26.0, y, 324.0, above),
+                        Ink::Secondary,
+                        false,
+                    );
+                    self.label(
+                        right,
+                        Box2::new(x, y + top, 350.0 - x, height),
                         Ink::Primary,
                         false,
                     );
-                    self.item(Box2::new(26.0, y + 29.0, 324.0, 1.0), Paint::Divider);
-                    (format!("{key}, {value}"), 30.0)
+                    let total = above.max(top + height) + 6.0;
+                    self.item(Box2::new(26.0, y + total - 1.0, 324.0, 1.0), Paint::Divider);
+                    (format!("{key}, {value}"), total)
                 }
             };
             self.targets.push(Target {

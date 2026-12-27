@@ -1,6 +1,7 @@
 mod images;
 
 use std::f32::consts::TAU;
+use std::mem::DropGuard;
 
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -8,10 +9,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_GRADIENT_STOP,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_DRAW_TEXT_OPTIONS_NONE,
-    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    ID2D1DeviceContext, ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext, ID2D1LinearGradientBrush,
+    ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -154,8 +156,30 @@ impl<'a> Canvas<'a> {
             }
         }
 
+        // Header elements precede the scrollable body. Balance the clip even
+        // when a device fails inside an icon or progress indicator.
+        let mut guard = None;
         for element in &layout.elements {
-            let b = element.bounds;
+            let mut b = element.bounds;
+            if let Some(clip) = layout.clip()
+                && b.y >= clip.y
+            {
+                if guard.is_none() {
+                    // SAFETY: The clip is copied by this live drawing context.
+                    unsafe {
+                        self.dc
+                            .PushAxisAlignedClip(&clip.rect(), D2D1_ANTIALIAS_MODE_ALIASED)
+                    };
+                    guard = Some(DropGuard::new(self.dc, |dc| {
+                        // SAFETY: This guard owns exactly one matching PushAxisAlignedClip.
+                        unsafe { dc.PopAxisAlignedClip() };
+                    }));
+                }
+                if layout.visible(b).is_none() {
+                    continue;
+                }
+                b.y -= layout.offset();
+            }
             match &element.paint {
                 Paint::Text(label, ink) => {
                     let rgb = match ink {
@@ -186,11 +210,26 @@ impl<'a> Canvas<'a> {
             }
         }
 
+        drop(guard);
+        if let Some(thumb) = layout.thumb() {
+            self.fill(
+                thumb,
+                1.5,
+                theme.text,
+                if theme.contrast { 1.0 } else { 0.5 },
+            );
+        }
+
         for target in &layout.targets {
             let Some(command) = target.command else {
                 continue;
             };
-            let b = target.bounds;
+            let Some(b) = layout.visible(target.bounds) else {
+                continue;
+            };
+            if b.h < 6.0 {
+                continue;
+            }
             let radius = if b == bounds {
                 layout.radius
             } else if b.h <= 38.0 {

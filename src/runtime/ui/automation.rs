@@ -30,7 +30,9 @@ impl Ui {
         };
 
         for (index, target) in self.layout.targets.iter().enumerate() {
-            let b = target.bounds;
+            let Some(b) = self.layout.visible(target.bounds) else {
+                continue;
+            };
             let bounds = RECT {
                 left: x(b.x),
                 top: y(b.y),

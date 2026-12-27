@@ -2,6 +2,7 @@
 
 mod compact;
 mod expanded;
+mod viewport;
 
 use windows::core::Result;
 
@@ -88,6 +89,7 @@ pub(crate) struct Layout {
     pub(crate) targets: Vec<Target>,
     pub(crate) tabs: Vec<Command>,
     pub(super) elements: Vec<Element>,
+    viewport: viewport::Viewport,
 }
 
 impl Layout {
@@ -114,7 +116,9 @@ impl Layout {
         if (x - point.0).hypot(y - point.1) > self.radius {
             return None;
         }
-        self.targets.iter().find(|t| t.bounds.contains(point))
+        self.targets
+            .iter()
+            .find(|t| self.visible(t.bounds).is_some_and(|b| b.contains(point)))
     }
 
     fn item(&mut self, bounds: Box2, paint: Paint) {

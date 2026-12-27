@@ -1,0 +1,165 @@
+//! The header never scrolls. Visible bounds are shared by hit testing and UIA.
+
+use super::{Box2, Layout};
+use crate::app::Command;
+
+const TOP: f32 = 60.0;
+const BOTTOM: f32 = 16.0;
+
+#[derive(Default)]
+pub(super) struct Viewport {
+    pub(super) offset: f32,
+    pub(super) range: f32,
+}
+
+impl Layout {
+    pub(crate) fn fit(&mut self, max_height: f32, offset: f32) {
+        let total = self.height;
+        self.height = total.min(max_height.max(TOP + BOTTOM + 1.0));
+        self.viewport.range = (total - self.height).max(0.0);
+        self.viewport.offset = offset.clamp(0.0, self.viewport.range);
+    }
+
+    pub(crate) fn scroll(&mut self, amount: f32) -> bool {
+        let next = (self.viewport.offset + amount).clamp(0.0, self.viewport.range);
+        if next == self.viewport.offset {
+            return false;
+        }
+        self.viewport.offset = next;
+        true
+    }
+
+    pub(crate) fn scrollable(&self) -> bool {
+        self.viewport.range > 0.0
+    }
+
+    pub(crate) fn offset(&self) -> f32 {
+        self.viewport.offset
+    }
+
+    pub(crate) fn show(&mut self, command: Command) {
+        let Some(target) = self
+            .targets
+            .iter()
+            .find(|item| item.command == Some(command))
+        else {
+            return;
+        };
+        let row = target.bounds;
+        if row.y < TOP {
+            return;
+        }
+
+        let start = row.y - self.offset() - TOP - 4.0;
+        let end = row.y + row.h - self.offset() - self.height + BOTTOM + 4.0;
+        if start < 0.0 {
+            self.scroll(start);
+        } else if end > 0.0 {
+            self.scroll(start.min(end));
+        }
+    }
+
+    pub(crate) fn visible(&self, mut bounds: Box2) -> Option<Box2> {
+        if self.viewport.range == 0.0 || bounds.y < TOP {
+            return Some(bounds);
+        }
+        bounds.y -= self.offset();
+        let bottom = (bounds.y + bounds.h).min(self.height - BOTTOM);
+        bounds.y = bounds.y.max(TOP);
+        bounds.h = bottom - bounds.y;
+        (bounds.h > 0.0).then_some(bounds)
+    }
+
+    pub(in crate::render) fn clip(&self) -> Option<Box2> {
+        (self.viewport.range > 0.0)
+            .then(|| Box2::new(0.0, TOP, self.width, self.height - TOP - BOTTOM))
+    }
+
+    pub(in crate::render) fn thumb(&self) -> Option<Box2> {
+        let clip = self.clip()?;
+        let height = (clip.h * clip.h / (clip.h + self.viewport.range))
+            .max(16.0)
+            .min(clip.h);
+        let y = clip.y + (clip.h - height) * self.offset() / self.viewport.range;
+        Some(Box2::new(self.width - 12.0, y, 3.0, height))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::view::{Block, Sample, View};
+    use crate::app::{AppState, Event};
+    use crate::render::Text;
+
+    fn check_targets(layout: &Layout) {
+        for target in &layout.targets {
+            let Some(b) = layout.visible(target.bounds) else {
+                continue;
+            };
+            assert!(b.y >= 0.0 && b.y + b.h <= layout.height && b.h > 0.0);
+            assert!(b.x >= 0.0 && b.x + b.w <= layout.width);
+            let mid = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+            assert_eq!(layout.hit(mid).unwrap().name, target.name);
+        }
+    }
+
+    #[test]
+    fn short_work_area_keeps_header_and_focused_footer_reachable() {
+        let mut state = AppState::new(Some(Sample::Standard), false);
+        state.update(Event::Command(Command::Open), &[]);
+        let mut text = Text::new().unwrap();
+        let mut layout = Layout::measure(&View::new(&state), &mut text).unwrap();
+        layout.fit(234.0, 0.0);
+        assert!(layout.scrollable());
+        let footer = layout
+            .targets
+            .iter()
+            .find(|t| t.command == Some(Command::Cost))
+            .unwrap()
+            .bounds;
+        assert!(layout.visible(footer).is_none());
+        check_targets(&layout);
+
+        layout.show(Command::Cost);
+        assert_eq!(layout.visible(footer).unwrap().h, footer.h);
+        assert_eq!(
+            layout.hit((330.0, 33.0)).unwrap().command,
+            Some(Command::Collapse)
+        );
+        check_targets(&layout);
+
+        layout.scroll(f32::MAX);
+        assert!(!layout.scroll(1.0));
+        assert_eq!(layout.offset(), 166.0);
+        check_targets(&layout);
+        assert!(layout.scroll(-f32::MAX));
+        assert!(!layout.scroll(-1.0));
+    }
+
+    #[test]
+    fn long_details_can_scroll_to_the_end_without_scrolling_back_away() {
+        let mut state = AppState::new(Some(Sample::Weekly), false);
+        state.update(Event::Command(Command::Cost), &[]);
+        let mut view = View::new(&state);
+        for i in 0..28 {
+            view.details
+                .push(Block::Text(format!("Synthetic observation {i}")));
+        }
+        let mut text = Text::new().unwrap();
+        let mut layout = Layout::measure(&view, &mut text).unwrap();
+        layout.fit(400.0, 0.0);
+
+        assert_eq!(layout.thumb().unwrap().y, 60.0);
+        while layout.scroll(31.5) {
+            check_targets(&layout);
+            assert_eq!(
+                layout.hit((51.0, 34.0)).unwrap().command,
+                Some(Command::Back)
+            );
+        }
+        let last = layout.targets.last().unwrap().bounds;
+        assert_eq!(layout.visible(last).unwrap().h, last.h);
+        assert!((layout.thumb().unwrap().y + layout.thumb().unwrap().h - 384.0).abs() < 0.01);
+    }
+}

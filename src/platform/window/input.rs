@@ -3,11 +3,12 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_APPS, VK_DOWN,
-    VK_ESCAPE, VK_F10, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MA_ACTIVATE, MA_NOACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SYSKEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSKEYDOWN,
 };
 
 use super::{Event, INTERACTIVE, Key, Pointer, post};
@@ -32,6 +33,7 @@ pub(super) fn translate(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<
         WM_CONTEXTMENU => Event::Menu(unpack(lp.0 as usize)),
         WM_CANCELMODE | WM_CAPTURECHANGED => Event::Cancel,
         WM_MOUSELEAVE => Event::Leave,
+        WM_MOUSEWHEEL => Event::Wheel((wp.0 >> 16) as i16),
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE => {
             let action = match msg {
                 WM_LBUTTONDOWN => Pointer::Down,
@@ -64,6 +66,10 @@ pub(super) fn translate(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<
                 VK_TAB => Event::Key(Key::Tab(!shift)),
                 VK_RETURN | VK_SPACE if lp.0 & (1 << 30) == 0 => Event::Key(Key::Invoke),
                 VK_ESCAPE => Event::Key(Key::Escape),
+                VK_PRIOR => Event::Key(Key::Page(false)),
+                VK_NEXT => Event::Key(Key::Page(true)),
+                VK_HOME => Event::Key(Key::Edge(false)),
+                VK_END => Event::Key(Key::Edge(true)),
                 VK_DOWN | VK_RIGHT => Event::Key(Key::Arrow(true)),
                 VK_UP | VK_LEFT => Event::Key(Key::Arrow(false)),
                 VK_F10 if shift => Event::Menu(POINT { x: -1, y: -1 }),
