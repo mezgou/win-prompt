@@ -127,3 +127,54 @@ fn rejects_a_different_destination_even_if_it_has_private_permissions() {
     assert_eq!(fs::read(root.join("moved")).unwrap(), b"first");
     assert_eq!(fs::read_dir(root).unwrap().count(), 3);
 }
+
+#[test]
+fn abrupt_exit_during_publication() {
+    const CHILD: &str = "WINPROMPT_TEST_CRASH_ROOT";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let path = PathBuf::from(path);
+        assert!(path.starts_with(std::env::temp_dir()));
+        assert_eq!(path.file_name().unwrap(), "private");
+        let _instance = Instance::at(&path).unwrap().unwrap();
+        let _: io::Result<()> = files::publish(&path, SETTINGS, true, |file| {
+            file.write_all(b"partial-synthetic")?;
+            file.sync_all()?;
+            std::process::exit(19);
+        });
+        panic!("child publication did not run");
+    }
+
+    let fixture = Fixture::new();
+    fixture.directory().write_settings(b"first").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(CHILD, fixture.path())
+        .args([
+            "--exact",
+            "platform::local::tests::abrupt_exit_during_publication",
+        ])
+        .status()
+        .unwrap();
+
+    assert_eq!(status.code(), Some(19));
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+    assert_eq!(
+        fixture.directory().read_settings().unwrap().unwrap(),
+        b"first"
+    );
+}
+
+#[test]
+fn settings_follow_long_unicode_profiles() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("漢Ж".repeat(90)).join("Δ".repeat(48));
+    fs::create_dir_all(&path).unwrap();
+
+    let directory = Instance::at(&path.join("private"))
+        .unwrap()
+        .unwrap()
+        .directory();
+    directory.write_settings(b"first").unwrap();
+    directory.write_settings(b"second").unwrap();
+
+    assert_eq!(directory.read_settings().unwrap().unwrap(), b"second");
+}

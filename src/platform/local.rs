@@ -20,7 +20,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 
 const SETTINGS: &str = "settings.json";
 const SETTINGS_LIMIT: usize = 64 * 1024;
@@ -118,6 +118,14 @@ pub(crate) fn known_folder(id: &windows::core::GUID) -> io::Result<PathBuf> {
         let path = DropGuard::new(path, |p| CoTaskMemFree(Some(p.0.cast())));
         Ok(OsString::from_wide(path.as_wide()).into())
     }
+}
+
+// Called only for validated absolute DOS paths. Explicit extended-length syntax
+// avoids depending on machine-wide long-path policy for native API calls.
+fn native_path(path: &Path) -> HSTRING {
+    let mut name = OsString::from(r"\\?\");
+    name.push(path.components().collect::<PathBuf>());
+    HSTRING::from(name.as_os_str())
 }
 
 fn open_directory(path: &Path) -> io::Result<File> {

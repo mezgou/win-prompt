@@ -22,10 +22,10 @@ use windows::Win32::Security::{
 use windows::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::{HSTRING, w};
+use windows::core::w;
 
 pub(super) fn create_private(path: &Path) -> io::Result<()> {
-    let path = HSTRING::from(path.as_os_str());
+    let path = super::native_path(path);
 
     // SAFETY: The OS allocates a self-relative security descriptor. The guard keeps
     // it alive through CreateDirectoryW, which copies it and does not retain path.

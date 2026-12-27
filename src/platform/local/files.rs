@@ -15,7 +15,6 @@ use windows::Win32::Storage::FileSystem::{
     FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     SetFileInformationByHandle,
 };
-use windows::core::HSTRING;
 
 use super::{check_entry, key, permissions};
 
@@ -136,7 +135,7 @@ pub(super) fn publish<T>(
 }
 
 fn rename(file: &File, destination: &Path, replace: bool) -> io::Result<()> {
-    let name = HSTRING::from(destination.as_os_str());
+    let name = super::native_path(destination);
     if name.len() >= 32_768 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
