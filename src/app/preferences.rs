@@ -1,7 +1,9 @@
 //! Track the last acknowledged settings separately from tentative UI choices.
 //! Every accepted write is immutable until its matching result arrives.
 
+use super::connection::{Connection, Location};
 use super::{AppState, Preferences};
+use crate::domain::account::Failure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReadError {
@@ -36,12 +38,14 @@ pub(crate) enum Operation {
     Read,
     Save(Box<Preferences>),
     Startup(bool),
+    Inspect(u64),
 }
 
 pub(crate) enum Outcome {
     Read(Result<Preferences, ReadError>, Option<bool>),
     Saved(bool),
     Startup(Option<bool>),
+    Location(Result<Location, Failure>),
     Failed,
 }
 
@@ -56,6 +60,10 @@ pub(crate) struct Persistence {
 }
 
 impl Persistence {
+    pub(super) fn persisted(&self) -> Option<&Preferences> {
+        self.acknowledged.as_ref()
+    }
+
     pub(crate) fn loading(&self) -> bool {
         self.acknowledged.is_none() && self.problem.is_none()
     }
@@ -93,9 +101,20 @@ impl Persistence {
         self.problem = None;
     }
 
-    pub(super) fn result(&mut self, outcome: Outcome, prefs: &mut Preferences) {
+    pub(super) fn result(
+        &mut self,
+        outcome: Outcome,
+        prefs: &mut Preferences,
+        source: &mut Connection,
+    ) {
         let operation = self.sending.take();
         match (operation, outcome) {
+            (Some(Operation::Inspect(id)), Outcome::Location(result)) => {
+                if source.inspect_id == Some(id) {
+                    source.inspect_id = None;
+                    source.preview = Some(result);
+                }
+            }
             (Some(Operation::Read), Outcome::Read(result, registered)) => {
                 self.registered = registered;
                 match result {
@@ -166,6 +185,9 @@ impl AppState {
         }
         if writes.force || writes.acknowledged.as_ref() != Some(&self.prefs) {
             return Some(Operation::Save(Box::new(self.prefs.clone())));
+        }
+        if let Some(id) = self.connection.inspect_id {
+            return Some(Operation::Inspect(id));
         }
         None
     }

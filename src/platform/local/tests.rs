@@ -178,3 +178,20 @@ fn settings_follow_long_unicode_profiles() {
 
     assert_eq!(directory.read_settings().unwrap().unwrap(), b"second");
 }
+
+#[test]
+fn consent_identity_changes_on_rename_or_directory_replacement() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let moved = fixture.0.join("moved");
+    fs::create_dir(&path).unwrap();
+
+    let original = scope_id(&path).unwrap();
+    assert_eq!(scope_id(&path).unwrap(), original);
+    assert_eq!(scope_id(&fixture.0.join("PRIVATE")).unwrap(), original);
+
+    fs::rename(&path, &moved).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_ne!(scope_id(&moved).unwrap(), original);
+    assert_ne!(scope_id(&path).unwrap(), original);
+}

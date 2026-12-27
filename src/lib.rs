@@ -1,6 +1,7 @@
 //! Native entry point for the per-user WinPrompt process.
 
 mod app;
+mod codex;
 mod domain;
 mod platform;
 mod render;

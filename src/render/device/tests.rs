@@ -41,35 +41,123 @@ fn draw_reference_states() {
                 _ => Default::default(),
             };
             let view = View::new(&state);
-            let layout = Layout::measure(&view, &mut text).unwrap();
-            let scale = 2.0;
-            let size = (
-                (scale * layout.width) as i32,
-                (scale * layout.height) as i32,
-            );
-            let frame = Frame {
-                layout: &layout,
-                size,
-                scale,
-                hover: None,
-                pressed: None,
-                focus: None,
-            };
-
-            let pixels = draw(&device, &frame).unwrap();
-            assert!(pixels.iter().filter(|v| **v > 170).count() > 900);
-            let path = folder.join(format!("{name}-{form}.png"));
-            let file = BufWriter::new(File::create(path).unwrap());
-            let mut encoder = png::Encoder::new(file, size.0 as u32, size.1 as u32);
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .unwrap()
-                .write_image_data(&pixels)
-                .unwrap();
+            render_view(&device, &mut text, folder, &format!("{name}-{form}"), view);
         }
     }
+}
+
+fn render_view(device: &ID2D1Device, text: &mut Text, folder: &Path, name: &str, view: View) {
+    let mut layout = Layout::measure(&view, text).unwrap();
+    layout.fit(480.0, 0.0);
+    let scale = 2.0;
+    let size = (
+        (scale * layout.width) as i32,
+        (scale * layout.height) as i32,
+    );
+    let frame = Frame {
+        layout: &layout,
+        size,
+        scale,
+        hover: None,
+        pressed: None,
+        focus: None,
+    };
+
+    let pixels = draw(device, &frame).unwrap();
+    assert!(pixels.iter().filter(|v| **v > 170).count() > 900);
+    let path = folder.join(format!("{name}.png"));
+    let file = BufWriter::new(File::create(path).unwrap());
+    let mut encoder = png::Encoder::new(file, size.0 as u32, size.1 as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&pixels)
+        .unwrap();
+}
+
+#[test]
+#[ignore = "writes synthetic consent and account images to target/review"]
+fn draw_account_states() {
+    use crate::app::connection::Location;
+    use crate::app::preferences::{Operation, Outcome};
+    use crate::app::{Binding, Preferences};
+    use crate::domain::account::{
+        AccountKind, AccountSnapshot, Bucket, Identity, Limits, Slot, Window,
+    };
+
+    let _dispatcher = Dispatcher::new().unwrap();
+    let (_gpu, device) = graphics().unwrap();
+    let mut text = Text::new().unwrap();
+    let folder = Path::new("target/review");
+    create_dir_all(folder).unwrap();
+    let mut capture = |name: &str, state: &AppState| {
+        render_view(&device, &mut text, folder, name, View::new(state))
+    };
+    let mut state = AppState::default();
+    let binding = Binding {
+        home: [4; 32],
+        cli: [5; 32],
+    };
+    state.update(Event::Accepted(Operation::Read), &[]);
+    state.update(
+        Event::Completed(Outcome::Read(Ok(Preferences::default()), Some(false))),
+        &[],
+    );
+    state.update(Event::Command(Command::Open), &[]);
+    capture("first-run", &state);
+
+    state.update(Event::Command(Command::Connect), &[]);
+    state.update(Event::Accepted(state.pending().unwrap()), &[]);
+    let location = Location {
+        path: r"C:\Users\Example\.codex".into(),
+        binding,
+    };
+    state.update(Event::Completed(Outcome::Location(Ok(location))), &[]);
+    capture("connect", &state);
+    state.update(Event::Command(Command::Grant), &[]);
+    state.update(Event::Accepted(state.pending().unwrap()), &[]);
+    state.update(Event::Completed(Outcome::Saved(true)), &[]);
+    let request = state.connection.account.due(state.clock.now).unwrap();
+    state.update(Event::Started(request), &[]);
+    let window = |slot, remaining, duration_mins, resets_at| Window {
+        slot,
+        remaining: Some(remaining),
+        duration_mins: Some(duration_mins),
+        resets_at: Some(resets_at),
+    };
+    let bucket = Bucket {
+        id: "codex".into(),
+        name: Some("Codex".into()),
+        windows: vec![
+            window(Slot::Primary, 100, 300, 9780),
+            window(Slot::Secondary, 38, 10_080, 302_400),
+        ],
+        ..Default::default()
+    };
+    let data = AccountSnapshot {
+        kind: AccountKind::ChatGpt,
+        plan: Some("Example team plan with a long display name".into()),
+        identity: Identity::default(),
+        limits: Ok(Limits {
+            buckets: vec![
+                bucket,
+                Bucket {
+                    id: "Alternative".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }),
+        activity: None,
+    };
+    state.update(Event::Observed(request, Ok(data)), &[]);
+    capture("account-details", &state);
+    state.update(Event::Escape, &[]);
+    capture("account-summary", &state);
+    state.update(Event::Escape, &[]);
+    capture("account-compact", &state);
 }
 
 fn draw(device: &ID2D1Device, frame: &Frame<'_>) -> Result<Vec<u8>> {

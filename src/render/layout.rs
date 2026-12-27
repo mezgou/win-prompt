@@ -101,16 +101,29 @@ impl Layout {
             layout.expanded(view, text)?;
         }
 
+        let buckets = || {
+            layout.targets.iter().filter_map(|t| match t.command {
+                Some(Command::Bucket(i)) => Some(i),
+                _ => None,
+            })
+        };
+        let stop = buckets()
+            .find(|&i| view.bucket.as_ref().is_some_and(|(active, _)| i == *active))
+            .or_else(|| buckets().next());
         layout.tabs = layout
             .targets
             .iter()
             .filter_map(|target| target.command)
             .filter(|command| !matches!(command, Command::Select(p) if *p != view.period))
+            .filter(|command| !matches!(command, Command::Bucket(i) if Some(*i) != stop))
             .collect();
         Ok(layout)
     }
 
     pub(crate) fn hit(&self, point: (f32, f32)) -> Option<&Target> {
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return None;
+        }
         let x = point.0.clamp(self.radius, self.width - self.radius);
         let y = point.1.clamp(self.radius, self.height - self.radius);
         if (x - point.0).hypot(y - point.1) > self.radius {

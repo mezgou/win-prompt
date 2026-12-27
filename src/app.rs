@@ -1,13 +1,18 @@
 #![forbid(unsafe_code)]
 
+pub(crate) mod connection;
 pub(crate) mod preferences;
 pub(crate) mod presentation;
+pub(crate) mod schedule;
 pub(crate) mod view;
 
 use presentation::{Anchor, Desktop, Form, Presentation, presentation};
 
+use crate::domain::account::{AccountSnapshot, Action, Failure};
 use crate::domain::period::Period;
+use connection::{Clock, Connection};
 use preferences::{Operation, Outcome, Persistence};
+use schedule::Request;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Binding {
@@ -32,6 +37,16 @@ pub(crate) struct Preferences {
 pub(crate) enum Command {
     Open,
     Account,
+    Connect,
+    Grant,
+    Disconnect,
+    SignIn,
+    CancelSignIn,
+    Refresh,
+    Activity,
+    Bucket(usize),
+    BucketPage(usize),
+    ActivityPage(usize),
     Collapse,
     Back,
     Select(Period),
@@ -53,10 +68,15 @@ pub(crate) enum Page {
     #[default]
     Summary,
     Account,
+    Consent,
+    Activity,
     Usage,
 }
 
 pub(crate) enum Event {
+    Tick,
+    Started(Request),
+    Observed(Request, Result<AccountSnapshot, Failure>),
     Accepted(Operation),
     Completed(Outcome),
     Desktop {
@@ -84,6 +104,8 @@ pub(crate) enum Effect {
 pub(crate) struct AppState {
     pub(crate) prefs: Preferences,
     pub(crate) persistence: Persistence,
+    pub(crate) connection: Connection,
+    pub(crate) clock: Clock,
     pub(crate) desktop: Desktop,
     visit: bool,
     held: Option<Presentation>,
@@ -111,6 +133,7 @@ impl AppState {
     }
 
     fn end_visit(&mut self) {
+        self.connection.dismiss();
         self.visit = false;
         self.page = Page::Summary;
         self.focus = None;
@@ -127,6 +150,8 @@ impl AppState {
         self.opener = Some(command);
         self.page = match command {
             Command::Account => Page::Account,
+            Command::Connect => Page::Consent,
+            Command::Activity => Page::Activity,
             Command::Tokens | Command::Cost => Page::Usage,
             _ => Page::Summary,
         };
@@ -138,12 +163,58 @@ impl AppState {
         Effect::Activate
     }
 
+    #[cfg(test)]
     pub(crate) fn update(&mut self, event: Event, tabs: &[Command]) -> Effect {
+        self.update_at(event, tabs, self.clock.clone())
+    }
+
+    pub(crate) fn update_at(&mut self, event: Event, tabs: &[Command], clock: Clock) -> Effect {
+        self.clock = clock;
+        let effect = self.apply(event, tabs);
+        self.synchronize_account();
+        effect
+    }
+
+    fn apply(&mut self, event: Event, tabs: &[Command]) -> Effect {
         use Command::*;
 
         match event {
+            Event::Started(request) => self.connection.account.started(request, self.clock.now),
+            Event::Observed(request, result) => self.observed(request, result),
+            Event::Command(Connect) if self.may_connect() => {
+                self.connection.inspect(self.page);
+                return self.open(Connect);
+            }
+            Event::Command(Grant) if self.page == Page::Consent && self.may_connect() => {
+                self.grant()
+            }
+            Event::Command(Disconnect) => self.disconnect(),
+            Event::Command(SignIn) => self
+                .connection
+                .account
+                .manual(Action::SignIn, self.clock.now),
+            Event::Command(CancelSignIn) if self.connection.signing_in() => {
+                self.connection.account.cancel()
+            }
+            Event::Command(Refresh) => self
+                .connection
+                .account
+                .manual(Action::Refresh, self.clock.now),
+            Event::Command(Activity) if self.connection.chatgpt() => {
+                self.connection.activity_page = 0;
+                self.connection
+                    .account
+                    .manual(Action::Activity, self.clock.now);
+                return self.open(Activity);
+            }
+            Event::Command(Bucket(index)) => self.connection.select(index),
+            Event::Command(BucketPage(page)) => self.browse_limits(page),
+            Event::Command(ActivityPage(page)) => self.browse_activity(page),
             Event::Accepted(operation) => self.persistence.accepted(operation),
-            Event::Completed(outcome) => self.persistence.result(outcome, &mut self.prefs),
+            Event::Completed(outcome) => {
+                self.persistence
+                    .result(outcome, &mut self.prefs, &mut self.connection)
+            }
             Event::Command(Startup) => self.persistence.toggle_startup(),
             Event::Command(RetryPreferences) => self.persistence.retry(),
             Event::Command(RecoverPreferences) => self.persistence.recover(&mut self.prefs),
@@ -165,12 +236,35 @@ impl AppState {
             }
             Event::Hold(hold) => self.held = hold.then(|| self.presentation()),
             Event::Focus(command) if self.visit => self.focus = Some(command),
+            Event::Focus(command)
+                if tabs.contains(&command) && self.presentation().form != Form::Hidden =>
+            {
+                let effect = self.open(Open);
+                if command != Open {
+                    self.focus = Some(command);
+                }
+                return effect;
+            }
             Event::Moved(anchor) if !self.prefs.locked => self.prefs.anchor = anchor,
             Event::Command(Exit) => return Effect::Exit,
             Event::Command(command @ (Open | Account | Tokens | Cost)) => {
                 return self.open(command);
             }
+            Event::Command(Back) | Event::Escape
+                if self.page == Page::Activity
+                    || (self.page == Page::Consent && self.connection.from_account) =>
+            {
+                self.focus = Some(if self.page == Page::Activity {
+                    Activity
+                } else {
+                    Connect
+                });
+                self.page = Page::Account;
+                self.opener = Some(Account);
+                self.connection.dismiss();
+            }
             Event::Command(Back) | Event::Escape if self.page != Page::Summary => {
+                self.connection.dismiss();
                 self.page = Page::Summary;
                 self.focus = self.opener.take();
             }
@@ -209,6 +303,13 @@ impl AppState {
                     let i = adjacent(period.index(), Period::ALL.len(), forward);
                     self.prefs.period = Period::ALL[i];
                     self.focus = Some(Select(self.prefs.period));
+                } else if let Some(Bucket(i)) = self.focus
+                    && let Some(limits) = self.connection.limits()
+                    && i < limits.buckets.len()
+                {
+                    let next = adjacent(i, limits.buckets.len(), forward);
+                    self.connection.select(next);
+                    self.focus = Some(Bucket(next));
                 }
             }
             _ => {}

@@ -97,6 +97,10 @@ impl Text {
         }
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.cache.clear();
+    }
+
     pub(super) fn measure(&mut self, text: &str, style: Style, wrap: Option<f32>) -> Result<Label> {
         if let Some(entry) = self
             .cache
@@ -203,5 +207,7 @@ mod tests {
             text.measure(&n.to_string(), Style::Body, None).unwrap();
         }
         assert_eq!(text.cache.len(), 128);
+        text.clear();
+        assert!(text.cache.is_empty());
     }
 }

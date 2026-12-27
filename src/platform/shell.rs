@@ -58,8 +58,11 @@ impl Tray {
 
     pub(crate) fn update(&mut self, title: &str) {
         let tip = tooltip(title);
-        if self.registered && tip != self.data.szTip {
+        if tip != self.data.szTip {
             self.data.szTip = tip;
+            if !self.registered {
+                return;
+            }
             let info = NOTIFYICONDATAW {
                 uFlags: NIF_TIP | NIF_SHOWTIP,
                 ..self.data

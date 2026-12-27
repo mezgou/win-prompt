@@ -1,4 +1,6 @@
 mod mailbox;
+mod sources;
+mod sync;
 mod ui;
 mod workers;
 

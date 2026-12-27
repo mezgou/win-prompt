@@ -1,5 +1,8 @@
 //! English copy shared by drawing, tooltips and accessibility.
 
+mod account;
+mod allowance;
+
 use super::{AppState, Command, Page};
 use crate::domain::period::Period;
 
@@ -66,6 +69,15 @@ pub(crate) struct Usage {
 pub(crate) enum Block {
     Text(String),
     Pair(String, String),
+    Button(Command, String),
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Notice {
+    pub(crate) title: String,
+    pub(crate) compact: String,
+    pub(crate) body: String,
+    pub(crate) action: Option<(Command, &'static str)>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -73,11 +85,16 @@ pub(crate) struct View {
     pub(crate) compact: bool,
     pub(crate) sample: bool,
     pub(crate) stale: bool,
+    pub(crate) chatgpt: bool,
+    pub(crate) notice: Notice,
+    pub(crate) bucket: Option<(usize, String)>,
+    pub(crate) restriction: Option<String>,
     pub(crate) plan: Option<String>,
     pub(crate) limits: Vec<Limit>,
     pub(crate) period: Period,
     pub(crate) usage: Option<Usage>,
     pub(crate) page: Page,
+    pub(crate) page_index: usize,
     pub(crate) details: Vec<Block>,
     pub(crate) focus: Option<Command>,
 }
@@ -89,22 +106,31 @@ impl View {
             compact: state.presentation().form == super::Form::Compact,
             sample: state.sample.is_some(),
             stale: false,
+            chatgpt: state.sample.is_some(),
+            notice: Notice::default(),
+            bucket: None,
+            restriction: None,
             plan: None,
             limits: Vec::new(),
             period,
             usage: None,
             page: state.page,
+            page_index: match state.page {
+                Page::Activity => state.connection.activity_page,
+                Page::Account => state.connection.bucket_page,
+                _ => 0,
+            },
             details: Vec::new(),
             focus: state.focus,
         };
         if let Some(sample) = state.sample {
             view.populate_sample(sample);
-        } else if state.page == Page::Account {
-            view.details
-                .push(Block::Text("Codex is disconnected.".into()));
-        } else if state.page == Page::Usage {
-            view.details
-                .push(Block::Text("Local history is off.".into()));
+        } else {
+            view.account(state);
+            if state.page == Page::Usage {
+                view.details
+                    .push(Block::Text("Local history is off.".into()));
+            }
         }
         view
     }
@@ -183,6 +209,21 @@ impl View {
         ));
     }
 
+    // Exclude changing reset times, private paths and identity fields from announcements.
+    pub(crate) fn announcement(&self) -> Option<String> {
+        if self.sample {
+            None
+        } else if let Some(message) = &self.restriction {
+            Some(message.clone())
+        } else if self.stale {
+            Some("Limits may be out of date".into())
+        } else if self.limits.is_empty() {
+            Some(self.notice.title.clone())
+        } else {
+            Some("Limits available".into())
+        }
+    }
+
     pub(crate) fn description(&self) -> String {
         let mut parts = vec![
             if self.sample {
@@ -192,6 +233,17 @@ impl View {
             }
             .into(),
         ];
+        if let Some((_, name)) = &self.bucket {
+            parts.push(format!("Limits · {name}"));
+        }
+        if let Some(status) = &self.restriction {
+            parts.push(status.clone());
+        }
+        if self.limits.is_empty() {
+            parts.push(self.notice.title.clone());
+        } else if self.stale {
+            parts.push("Limits · Stale".into());
+        }
         parts.extend(self.limits.iter().map(Limit::description));
         if let Some(usage) = &self.usage {
             let cost = if usage.partial {

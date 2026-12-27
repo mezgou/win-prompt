@@ -1,13 +1,20 @@
 mod automation;
 
+use std::time::{Duration, Instant};
+
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use windows::Win32::Foundation::{E_FAIL, POINT, RECT};
 use windows::core::Result;
 
 use super::workers::Workers;
+use crate::app::connection::Clock;
 use crate::app::preferences::{Problem, ReadError};
 use crate::app::presentation::Form;
+use crate::app::schedule::Now;
 use crate::app::view::{Sample, View};
 use crate::app::{AppState, Command, Effect, Event};
+use crate::domain::account::Failure;
 use crate::platform::Display;
 use crate::platform::desktop::DesktopObserver;
 use crate::platform::local::Directory;
@@ -23,12 +30,16 @@ pub(super) struct Ui {
     tray: Tray,
     host: Host,
     state: AppState,
+    start: Instant,
+    zone: TimeZone,
     monitor: Monitor,
     display: Display,
     bounds: RECT,
     layout: Layout,
     text: Text,
     view: Option<View>,
+    refresh_view: bool,
+    next_label: Option<i64>,
     drag: Option<Drag>,
     hover: Option<Command>,
     pressed: Option<Command>,
@@ -54,12 +65,16 @@ impl Ui {
             tray,
             host,
             state,
+            start: Instant::now(),
+            zone: system_zone(),
             monitor,
             display: Display::read(),
             bounds: RECT::default(),
             layout: Layout::default(),
             text: Text::new()?,
             view: None,
+            refresh_view: true,
+            next_label: None,
             drag: None,
             hover: None,
             pressed: None,
@@ -83,7 +98,7 @@ impl Ui {
         self.resample();
         loop {
             if let Some(workers) = &mut workers {
-                self.service(workers);
+                self.service(workers, exiting);
                 if exiting {
                     if self.state.settled() && workers.shutdown() {
                         return Ok(());
@@ -113,9 +128,10 @@ impl Ui {
                     .update("WinPrompt · Could not draw widget. Open to retry.");
             }
 
+            let timeout = workers.as_ref().and_then(|workers| self.deadline(workers));
             let event = self
                 .host
-                .next(workers.as_ref().map(Workers::signal), None)?;
+                .next(workers.as_ref().map(Workers::signal), timeout)?;
             if self.handle(event) == Effect::Exit {
                 self.host.hide();
                 if workers.is_none() {
@@ -126,7 +142,7 @@ impl Ui {
         }
     }
 
-    fn service(&mut self, workers: &mut Workers) {
+    fn service(&mut self, workers: &mut Workers, exiting: bool) {
         for event in workers.drain() {
             let loading = self.state.persistence.loading();
             self.dispatch(event);
@@ -141,11 +157,67 @@ impl Ui {
         {
             self.dispatch(event);
         }
+
+        if exiting {
+            workers.cancel_unless(None);
+            return;
+        }
+
+        self.dispatch(Event::Tick);
+        let account = &self.state.connection.account;
+        workers.cancel_unless(account.active());
+        if workers.idle()
+            && let Some(binding) = self.state.connection.bound
+            && let Some(request) = account.due(self.state.clock.now)
+        {
+            let clock = self.state.clock.clone();
+            let started = workers.begin(request, binding);
+            self.refresh_view = true;
+            self.state
+                .update_at(Event::Started(request), &self.layout.tabs, clock);
+            if !started {
+                self.dispatch(Event::Observed(request, Err(Failure::Transport)));
+            }
+        }
+    }
+
+    fn deadline(&self, workers: &Workers) -> Option<Duration> {
+        let next = if workers.idle() {
+            self.state.connection.account.next(self.state.clock.now)
+        } else {
+            None
+        };
+        let delay = next.into_iter().chain(self.state.label_tick()).min()?;
+        Some(
+            delay.saturating_sub(
+                self.start
+                    .elapsed()
+                    .saturating_sub(self.state.clock.now.elapsed),
+            ),
+        )
     }
 
     fn dispatch(&mut self, event: Event) -> Effect {
+        let before = self.state.page;
         let previous = self.state.persistence.problem;
-        let effect = self.state.update(event, &self.layout.tabs);
+        let forget = matches!(
+            event,
+            Event::Observed(..) | Event::Command(Command::Disconnect)
+        );
+        self.refresh_view |= !matches!(event, Event::Tick | Event::Accepted(_) | Event::Moved(_));
+        let clock = Clock {
+            now: Now {
+                unix: Timestamp::now().as_second(),
+                elapsed: self.start.elapsed(),
+            },
+            zone: self.zone.clone(),
+        };
+        self.refresh_view |= clock.now.unix < self.state.clock.now.unix
+            || self.next_label.is_some_and(|at| clock.now.unix >= at);
+        let effect = self.state.update_at(event, &self.layout.tabs, clock);
+        if forget || before != self.state.page {
+            self.text.clear();
+        }
         if self.state.persistence.problem != previous {
             self.status_tip();
         }
@@ -183,19 +255,32 @@ impl Ui {
                 self.resample();
             }
             Input::Display => {
+                self.zone = system_zone();
                 self.display = Display::read();
                 self.resolve_monitor();
                 self.retry();
                 self.resample();
             }
-            Input::Desktop | Input::Clock => self.resample(),
-            Input::Lock(locked) => {
-                self.state.desktop.locked = locked;
+            Input::Desktop => self.resample(),
+            Input::Clock => {
+                self.zone = system_zone();
                 self.resample();
             }
+            Input::Lock(locked) => {
+                if !locked {
+                    self.zone = system_zone();
+                }
+                let mut next = self.state.desktop;
+                next.locked = locked;
+                self.observe(next);
+            }
             Input::Suspend(suspended) => {
-                self.state.desktop.suspended = suspended;
-                self.resample();
+                if !suspended {
+                    self.zone = system_zone();
+                }
+                let mut next = self.state.desktop;
+                next.suspended = suspended;
+                self.observe(next);
             }
             Input::Menu(point) => return self.menu(point),
             Input::Command(command) => {
@@ -220,7 +305,10 @@ impl Ui {
                         return Effect::None;
                     }
                     Key::Arrow(forward)
-                        if !matches!(self.state.focus, Some(Command::Select(_))) =>
+                        if !matches!(
+                            self.state.focus,
+                            Some(Command::Select(_) | Command::Bucket(_))
+                        ) =>
                     {
                         self.scroll(if forward { 32.0 } else { -32.0 });
                         return Effect::None;
@@ -240,8 +328,11 @@ impl Ui {
     }
 
     fn resample(&mut self) {
+        self.observe(self.state.desktop);
+    }
+
+    fn observe(&mut self, mut observation: crate::app::presentation::Desktop) {
         let current = self.observer.resample(self.monitor.bounds);
-        let mut observation = self.state.desktop;
         observation.desktop = current.desktop;
         observation.fullscreen = current.fullscreen;
         observation.presenting = current.presenting;
@@ -270,6 +361,20 @@ impl Ui {
         if self.state.sample.is_none() && self.state.persistence.loading() {
             items.push(Some((Exit, "Exit WinPrompt", false)));
             return items;
+        }
+        let connection = &self.state.connection;
+        if self.state.prefs.account.is_some() {
+            items.push(Some((Refresh, "Refresh", false)));
+            items.push(None);
+            if connection.signing_in() {
+                items.push(Some((CancelSignIn, "Cancel sign-in", false)));
+            } else if connection.signed_out() {
+                items.push(Some((SignIn, "Sign in with ChatGPT…", false)));
+            }
+            items.push(Some((Disconnect, "Disconnect from Codex", false)));
+        } else if self.state.may_connect() {
+            items.push(None);
+            items.push(Some((Connect, "Connect to Codex…", false)));
         }
         if let Some(problem) = self.state.persistence.problem {
             match problem {
@@ -320,6 +425,13 @@ impl Ui {
         self.resample();
         match selection {
             Ok(Some(command)) => {
+                if command == Command::SignIn
+                    && !crate::platform::confirm(
+                        "Open ChatGPT sign-in in your browser? Signing in also updates other clients using this Codex folder.",
+                    )
+                {
+                    return Effect::None;
+                }
                 if command == Command::RecoverPreferences
                     && !crate::platform::confirm(
                         "Replace the saved settings with defaults? Account and history access will be off. This cannot be undone.",
@@ -441,15 +553,32 @@ impl Ui {
         let policy = self.state.presentation();
         if policy.form == Form::Hidden || self.drawing_failed {
             self.host.hide();
-            self.view = None;
+            if self.view.take().is_some() {
+                self.layout = Layout::default();
+                self.text.clear();
+            }
+            self.next_label = None;
             self.hover = None;
+            if self.refresh_view && !self.drawing_failed {
+                self.status_tip();
+            }
+            self.refresh_view = false;
             return Ok(());
         }
 
-        let view = View::new(&self.state);
+        let refresh = std::mem::take(&mut self.refresh_view) || self.view.is_none();
+        let projection = refresh.then(|| View::new(&self.state));
+        if refresh {
+            let now = self.state.clock.now.unix;
+            self.next_label = self.state.label_tick().map(|delay| {
+                now.saturating_add(i64::try_from(delay.as_secs()).unwrap_or(i64::MAX))
+            });
+        }
+        let view = projection.as_ref().or(self.view.as_ref()).ok_or(E_FAIL)?;
         let work = self.monitor.work;
         let height = (work.bottom - work.top) as f32 / self.scale();
-        let changed = self.view.as_ref() != Some(&view) || self.available_height != height;
+        let changed =
+            (refresh && self.view.as_ref() != Some(view)) || self.available_height != height;
         if changed {
             if let Some(problem) = self.state.persistence.problem {
                 self.tray.update(problem.label());
@@ -457,11 +586,14 @@ impl Ui {
                 self.tray.update(&view.description());
             }
             let previous = self.view.as_ref();
-            let same =
-                previous.is_some_and(|last| last.page == view.page && last.compact == view.compact);
+            let same = previous.is_some_and(|last| {
+                last.page == view.page
+                    && last.compact == view.compact
+                    && last.page_index == view.page_index
+            });
             let reveal = !same || previous.is_some_and(|last| last.focus != view.focus);
             let offset = if same { self.layout.offset() } else { 0.0 };
-            self.layout = Layout::measure(&view, &mut self.text)?;
+            self.layout = Layout::measure(view, &mut self.text)?;
             self.available_height = height;
             let limit = if view.page == crate::app::Page::Summary {
                 height
@@ -515,10 +647,16 @@ impl Ui {
             .place(bounds, radius, policy.topmost, policy.interactive, activate)?;
         self.bounds = bounds;
         if changed || moved || activate || self.scrolled {
-            self.publish(&view, radius);
+            self.publish(view, radius);
             self.scrolled = false;
-            self.view = Some(view);
+            if projection.is_some() {
+                self.view = projection;
+            }
         }
         Ok(())
     }
+}
+
+fn system_zone() -> TimeZone {
+    TimeZone::try_system_with_tz_env(None).unwrap_or_else(|_| TimeZone::unknown())
 }

@@ -13,31 +13,76 @@ impl Layout {
         }
 
         self.header(view, text)?;
-        if view.limits.is_empty() {
-            self.line(
+        let mut y = 72.0;
+        if let Some((_, bucket)) = &view.bucket {
+            y += self.note(
                 text,
-                "Codex is disconnected",
-                Style::Header,
-                Box2::new(26.0, 84.0, 324.0, 24.0),
-                Ink::Primary,
-            )?;
-            self.line(
-                text,
-                "No limits available",
+                &format!("Limits · {bucket}"),
+                y,
                 Style::Body,
-                Box2::new(26.0, 114.0, 324.0, 20.0),
                 Ink::Secondary,
-            )?;
+            )? + 7.0;
+        }
+        if let Some(status) = &view.restriction {
+            y += self.note(text, status, y, Style::Label, Ink::Primary)? + 8.0;
+        }
+
+        self.height += y - 72.0;
+        if view.limits.is_empty() {
+            y += self.note(text, &view.notice.title, y, Style::Header, Ink::Primary)? + 6.0;
+            if !view.notice.body.is_empty() {
+                y += self.note(text, &view.notice.body, y, Style::Body, Ink::Secondary)? + 12.0;
+            }
+            if let Some((command, label)) = view.notice.action {
+                y += self.action(text, command, label, y, true)?;
+            }
+            self.height = self.height.max(y + 154.0);
         } else {
-            self.meters(view, text)?;
+            self.meters(view, text, y - 72.0)?;
         }
 
         self.footer(view, text)
     }
 
+    fn note(&mut self, text: &mut Text, body: &str, y: f32, style: Style, ink: Ink) -> Result<f32> {
+        let label = text.measure(body, style, Some(324.0))?;
+        let height = label.height.max(20.0);
+        let bounds = Box2::new(26.0, y, 324.0, height);
+        self.label(label, bounds, ink, false);
+        self.targets.push(Target {
+            bounds,
+            command: None,
+            name: body.into(),
+            remaining: None,
+        });
+        Ok(height)
+    }
+
+    fn action(
+        &mut self,
+        text: &mut Text,
+        command: Command,
+        name: &str,
+        y: f32,
+        selected: bool,
+    ) -> Result<f32> {
+        let label = text.measure(name, Style::Button, Some(292.0))?;
+        let height = (label.height + 16.0).max(38.0);
+        let bounds = Box2::new(26.0, y, 324.0, height);
+        let (paint, ink) = if selected {
+            (Paint::Raised, Ink::Selection)
+        } else {
+            (Paint::Selector, Ink::Secondary)
+        };
+        self.item(bounds, paint);
+        self.label(label, bounds, ink, true);
+        self.button(bounds, command, name);
+        Ok(height)
+    }
+
     fn header(&mut self, view: &View, text: &mut Text) -> Result<()> {
         let mut account = "Account details".to_string();
-        let width = if view.sample {
+        let width = if view.chatgpt {
             self.item(
                 Box2::new(20.0, 20.0, 117.5, 36.0),
                 Paint::Symbol(Symbol::Lockup),
@@ -46,13 +91,15 @@ impl Layout {
             if let Some(plan) = &view.plan {
                 account.push_str(&format!(" · {plan}"));
             }
-            self.line(
-                text,
-                "Sample",
-                Style::Caption,
-                Box2::new(147.0, 20.0, 50.0, 36.0),
-                Ink::Secondary,
-            )?;
+            if view.sample {
+                self.line(
+                    text,
+                    "Sample",
+                    Style::Caption,
+                    Box2::new(147.0, 20.0, 50.0, 36.0),
+                    Ink::Secondary,
+                )?;
+            }
             117.5
         } else {
             self.item(
@@ -66,7 +113,8 @@ impl Layout {
                 Box2::new(58.0, 20.0, 130.0, 36.0),
                 Ink::Primary,
             )?;
-            account.push_str(" · Disconnected");
+            account.push_str(" · ");
+            account.push_str(&view.notice.title);
             130.0
         };
 
@@ -83,7 +131,7 @@ impl Layout {
         Ok(())
     }
 
-    fn meters(&mut self, view: &View, text: &mut Text) -> Result<()> {
+    fn meters(&mut self, view: &View, text: &mut Text, mut shift: f32) -> Result<()> {
         let single = view.limits.len() == 1;
         let full = view.limits.iter().any(|l| l.remaining == Some(100));
         let mut column: f32 = match (single, full) {
@@ -111,7 +159,19 @@ impl Layout {
                 let top = 72.0 + i as f32 * 94.0;
                 (top, 60.0, 12.0, top + 70.0, 6.0)
             };
-            let label_y = top + offset;
+            let top = top + shift;
+            let mut bar = bar + shift;
+            let wide = text.measure(&limit.label, Style::Label, None)?.width > 350.0 - column
+                || text.measure(&limit.reset, Style::Caption, None)?.width > 333.0 - column;
+            let (description, label_y) = if wide {
+                let more = height + 5.0 - offset;
+                shift += more;
+                self.height += more;
+                bar += more;
+                (26.0, top + height + 5.0)
+            } else {
+                (column, top + offset)
+            };
             self.label(
                 number,
                 Box2::new(26.0, top, column - 36.0, height),
@@ -122,18 +182,23 @@ impl Layout {
                 text,
                 &limit.label,
                 Style::Label,
-                Box2::new(column, label_y, 350.0 - column, 20.0),
+                Box2::new(description, label_y, 350.0 - description, 20.0),
                 Ink::Primary,
             )?;
             self.item(
-                Box2::new(column, label_y + 26.0, 12.0, 12.0),
+                Box2::new(description, label_y + 26.0, 12.0, 12.0),
                 Paint::Symbol(Symbol::Clock),
             );
             self.line(
                 text,
                 &limit.reset,
                 Style::Caption,
-                Box2::new(column + 17.0, label_y + 23.0, 333.0 - column, 18.0),
+                Box2::new(
+                    description + 17.0,
+                    label_y + 23.0,
+                    333.0 - description,
+                    18.0,
+                ),
                 Ink::Secondary,
             )?;
             if let Some(remaining) = limit.remaining {
@@ -159,14 +224,14 @@ impl Layout {
                 text,
                 "Local history is off",
                 Style::Header,
-                Box2::new(26.0, 212.0, 324.0, 24.0),
+                Box2::new(26.0, self.height - 124.0, 324.0, 24.0),
                 Ink::Primary,
             )?;
             return self.line(
                 text,
                 "Tokens and API equivalent are unavailable.",
                 Style::Body,
-                Box2::new(26.0, 242.0, 324.0, 20.0),
+                Box2::new(26.0, self.height - 94.0, 324.0, 20.0),
                 Ink::Secondary,
             );
         };
@@ -248,6 +313,8 @@ impl Layout {
 
         let title = match view.page {
             Page::Usage => format!("Usage details · {}", view.period.label()),
+            Page::Consent => "Connect to Codex".into(),
+            Page::Activity => "Account activity".into(),
             _ => "Account details".into(),
         };
         self.line(
@@ -260,6 +327,16 @@ impl Layout {
         let mut y = 110.0;
         for block in &view.details {
             let (name, height) = match block {
+                Block::Button(command, label) => {
+                    let selected = match command {
+                        Command::Bucket(i) => {
+                            view.bucket.as_ref().is_some_and(|(active, _)| i == active)
+                        }
+                        _ => true,
+                    };
+                    y += self.action(text, *command, label, y, selected)? + 8.0;
+                    continue;
+                }
                 Block::Text(body) => {
                     let label = text.measure(body, Style::Body, Some(324.0))?;
                     let height = label.height.max(20.0);

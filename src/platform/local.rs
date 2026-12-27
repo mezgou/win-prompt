@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
@@ -137,6 +137,45 @@ fn open_directory(path: &Path) -> io::Result<File> {
     check_entry(&directory, true)?;
 
     Ok(directory)
+}
+
+/// Bind consent to both the physical directory and its current normalized name.
+/// Reopen and compare before consuming any history, including after a rename.
+pub(crate) fn scope_id(path: &Path) -> io::Result<[u8; 32]> {
+    require_local(path)?;
+    let directory = open_directory(path)?;
+    let id = files::identity(&directory)?;
+
+    let mut name = vec![0; 260];
+    let length = loop {
+        // SAFETY: The directory is open, the exclusive output slice carries its capacity,
+        // and a short buffer returns the required length including the terminator.
+        let size = unsafe {
+            GetFinalPathNameByHandleW(files::handle(&directory), &mut name, VOLUME_NAME_DOS)
+        } as usize;
+        if size == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if size < name.len() {
+            break size;
+        }
+        if size > 32_768 || size == name.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        name.resize(size, 0);
+    };
+
+    let path = name[..length]
+        .strip_prefix(&br"\\?\".map(u16::from))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    require_local(Path::new(&OsString::from_wide(path)))?;
+
+    let mut context = blake3::Hasher::new_derive_key("WinPrompt history consent root v1");
+    context.update(&id);
+    for unit in path {
+        context.update(&unit.to_le_bytes());
+    }
+    Ok(*context.finalize().as_bytes())
 }
 
 pub(super) fn require_local(path: &Path) -> io::Result<()> {

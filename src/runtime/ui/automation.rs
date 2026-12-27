@@ -14,7 +14,17 @@ fn identifier(command: Option<Command>, order: usize) -> u32 {
         Some(Command::Cost) => 5,
         Some(Command::Back) => 6,
         Some(Command::Select(period)) => 10 + period.index() as u32,
-        _ => 100 + order as u32,
+        Some(Command::Connect) => 20,
+        Some(Command::Grant) => 21,
+        Some(Command::SignIn) => 22,
+        Some(Command::Disconnect) => 23,
+        Some(Command::Refresh) => 24,
+        Some(Command::CancelSignIn) => 25,
+        Some(Command::Activity) => 26,
+        Some(Command::BucketPage(page)) => 1_000 + page as u32,
+        Some(Command::ActivityPage(page)) => 3_000 + page as u32,
+        Some(Command::Bucket(index)) => 10_000 + index as u32,
+        _ => 100_000 + order as u32,
     }
 }
 
@@ -26,6 +36,7 @@ impl Ui {
         let mut tree = Tree {
             bounds: self.bounds,
             radius,
+            status: view.announcement(),
             ..Default::default()
         };
 
@@ -46,6 +57,9 @@ impl Ui {
 
             let role = match target.command {
                 Some(Command::Select(period)) => Role::Radio(period == view.period),
+                Some(Command::Bucket(i)) => {
+                    Role::Radio(view.bucket.as_ref().is_some_and(|(active, _)| i == *active))
+                }
                 Some(_) => Role::Button,
                 None => target.remaining.map_or(Role::Text, Role::Range),
             };
@@ -66,6 +80,9 @@ impl Ui {
     }
 
     pub(super) fn automation(&mut self, action: Action) {
+        if self.view.is_none() {
+            return;
+        }
         let (Action::Focus(id) | Action::Invoke(id)) = action;
         let command = self
             .layout
