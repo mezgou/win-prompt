@@ -1,5 +1,6 @@
 # Directories
 docs/
+/target/
 
 # Local agent instructions
 /AGENTS.md
