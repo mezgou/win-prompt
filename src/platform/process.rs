@@ -12,7 +12,7 @@ use std::process::Command;
 
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData, FOLDERID_System,
@@ -93,7 +93,8 @@ pub(crate) fn hold_directory(path: &Path) -> io::Result<Vec<File>> {
     let mut handles = Vec::with_capacity(directories.len());
     for dir in directories.into_iter().rev() {
         let handle = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES.0)
+            // Metadata access alone does not participate in delete sharing.
+            .access_mode(FILE_READ_ATTRIBUTES.0 | FILE_TRAVERSE.0)
             .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(dir)?;
@@ -195,6 +196,26 @@ pub(crate) fn fixture(path: &Path, home: &Path, scenario: &str) -> io::Result<La
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_lease_blocks_replacement_until_the_burst_ends() {
+        let root = std::env::temp_dir().join(format!("WinPrompt-lease-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = std::mem::DropGuard::new(&root, |root| {
+            let _ = std::fs::remove_dir_all(root);
+        });
+        let parent = root.join("parent");
+        let home = parent.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+
+        let guard = hold_directory(&home).unwrap();
+        assert!(std::fs::rename(&home, parent.join("other")).is_err());
+        assert!(std::fs::rename(&parent, root.join("moved")).is_err());
+
+        drop(guard);
+        std::fs::rename(&home, parent.join("other")).unwrap();
+        std::fs::rename(&parent, root.join("moved")).unwrap();
+    }
 
     #[test]
     fn only_a_direct_named_release_is_eligible_for_signature_validation() {
