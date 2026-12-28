@@ -20,6 +20,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use super::backdrop::Glass;
 use super::layout::{Box2, Ink, Paint, Symbol};
+use super::text::{Label, Unit};
 use super::{Frame, Theme};
 pub(super) use images::Images;
 
@@ -190,6 +191,51 @@ impl<'a> Canvas<'a> {
         self.gradient_brush(bounds, &reflections)
     }
 
+    // Keep device brushes out of retained DirectWrite layouts. Both sides
+    // draw the same shaped text through complementary, pixel-aligned clips.
+    fn text(&self, label: &Label, bounds: Box2, rgb: u32) {
+        let draw = |color, clip: Option<D2D_RECT_F>| {
+            let brush = self.solid(color, 1.0);
+            // SAFETY: The layout and brush outlive DrawTextLayout. The target
+            // copies the optional clip and each push has one matching pop.
+            unsafe {
+                if let Some(rect) = &clip {
+                    self.dc
+                        .PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_ALIASED);
+                }
+                self.dc.DrawTextLayout(
+                    point(bounds.x, bounds.y),
+                    &label.layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                if clip.is_some() {
+                    self.dc.PopAxisAlignedClip();
+                }
+            }
+        };
+        let Some(unit) = label.unit.filter(|_| !self.theme.contrast) else {
+            draw(rgb, None);
+            return;
+        };
+
+        const UNIT: u32 = 0xdcdee5;
+        let mut row = bounds.inset(-2.0).rect();
+        let (edge, left, right) = match unit {
+            Unit::Percent { left } => (bounds.x + left, rgb, UNIT),
+            Unit::Approximation { right, bottom } => {
+                if label.lines > 1 {
+                    let top = bounds.y + bottom;
+                    draw(rgb, Some(D2D_RECT_F { top, ..row }));
+                    row.bottom = top;
+                }
+                (bounds.x + right, UNIT, rgb)
+            }
+        };
+        draw(left, Some(D2D_RECT_F { right: edge, ..row }));
+        draw(right, Some(D2D_RECT_F { left: edge, ..row }));
+    }
+
     pub(super) fn paint(&mut self, frame: &Frame<'_>) -> Result<()> {
         let theme = self.theme;
         let shape = frame.motion.shape(frame.layout);
@@ -291,15 +337,7 @@ impl<'a> Canvas<'a> {
                         Ink::Secondary => theme.secondary,
                         Ink::Selection => theme.selected,
                     };
-                    // SAFETY: The retained text layout and brush outlive this draw.
-                    unsafe {
-                        self.dc.DrawTextLayout(
-                            point(b.x, b.y),
-                            &label.layout,
-                            self.solid(rgb, 1.0),
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        );
-                    }
+                    self.text(label, b, rgb);
                 }
                 Paint::Symbol(symbol) => self.symbol(*symbol, b)?,
                 Paint::Ring(n) => self.ring(b, *n)?,

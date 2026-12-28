@@ -7,9 +7,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_CLUSTER_METRICS, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG_WEIGHT,
     DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS,
-    DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextLayout, IDWriteTextLayout4, IDWriteTypography,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
+    IDWriteTextLayout4, IDWriteTypography,
 };
 use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 
@@ -54,12 +55,56 @@ impl Style {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Unit {
+    Percent { left: f32 },
+    Approximation { right: f32, bottom: f32 },
+}
+
+impl Unit {
+    fn measure(
+        layout: &IDWriteTextLayout,
+        index: usize,
+        metrics: &DWRITE_TEXT_METRICS,
+    ) -> Result<Self> {
+        let mut edge = 0.0;
+        // SAFETY: Each unit is one UTF-16 code unit within this exact layout.
+        // The shaped edge and metrics are copied to local storage.
+        unsafe {
+            layout.HitTestTextPosition(
+                index as u32,
+                index == 0,
+                &mut edge,
+                &mut 0.0,
+                &mut DWRITE_HIT_TEST_METRICS::default(),
+            )?;
+        }
+        if index != 0 {
+            return Ok(Self::Percent { left: edge });
+        }
+
+        // The smaller sign's own hit box does not span the whole line.
+        let mut bottom = metrics.height;
+        if metrics.lineCount > 1 {
+            let mut lines = vec![DWRITE_LINE_METRICS::default(); metrics.lineCount as usize];
+            // SAFETY: The buffer has one slot per line in this immutable layout.
+            unsafe { layout.GetLineMetrics(Some(&mut lines), &mut 0)? };
+            bottom = lines[0].height;
+        }
+        Ok(Self::Approximation {
+            right: edge,
+            bottom,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Label {
     pub(super) layout: IDWriteTextLayout,
     pub(super) width: f32,
     pub(super) height: f32,
     pub(super) lines: u32,
+    pub(super) unit: Option<Unit>,
 }
 
 struct Entry {
@@ -304,6 +349,9 @@ impl Text {
         let mut metrics = DWRITE_TEXT_METRICS::default();
         // SAFETY: DirectWrite writes metrics to one correctly sized output value.
         unsafe { layout.GetMetrics(&mut metrics)? };
+        let unit = unit
+            .map(|(index, _)| Unit::measure(&layout, index, &metrics))
+            .transpose()?;
         Ok(Label {
             layout,
             width: if style == Style::Action {
@@ -313,6 +361,7 @@ impl Text {
             },
             height: metrics.height,
             lines: metrics.lineCount,
+            unit,
         })
     }
 }
@@ -350,6 +399,36 @@ mod tests {
         assert_eq!(text.cache.len(), 128);
         text.clear();
         assert!(text.cache.is_empty());
+    }
+
+    #[test]
+    fn unit_boundaries_follow_the_shaped_first_line() {
+        let mut text = Text::new().unwrap();
+        for scale in [1.0, 1.25, 1.5, 2.0, 2.25] {
+            text.set_scale(scale);
+            let digits = text.measure("100", Style::Single, None).unwrap();
+            let percent = text.measure("100%", Style::Single, None).unwrap();
+            let value = text.measure("≈ $89.23", Style::Value, None).unwrap();
+            let amount = text
+                .measure("≈ $89.23 456.78", Style::Value, Some(value.width + 2.0))
+                .unwrap();
+
+            let Some(Unit::Percent { left }) = percent.unit else {
+                panic!("missing percent")
+            };
+            assert!((digits.width - left).abs() < 0.01);
+            assert!(percent.width > left + 10.0 * scale);
+            let Some(Unit::Approximation { right, bottom }) = amount.unit else {
+                panic!("missing sign")
+            };
+            assert!(right > 0.0 && right < value.width / 2.0);
+            assert!(
+                (bottom - value.height).abs() < 0.01,
+                "line {bottom}, value {} at {scale}",
+                value.height
+            );
+            assert!(amount.height > bottom);
+        }
     }
 
     #[test]
