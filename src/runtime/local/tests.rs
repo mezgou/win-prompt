@@ -859,3 +859,81 @@ fn an_append_to_backfill_cannot_block_a_second_active_file() {
     drop(history);
     assert_eq!(total(&mut files.open()).tokens, 4098 * 14_600 + 1);
 }
+
+fn advance_hold(history: &mut History, wall: Timestamp) -> Timestamp {
+    let elapsed = Duration::from_secs(10);
+    history.clock_check.as_mut().unwrap().since = Instant::now() - elapsed;
+    let recheck = Timestamp::from_millisecond(wall.as_millisecond() + 10_000).unwrap();
+    assert_eq!(history.delay(recheck), Some(Duration::ZERO));
+    history.step(recheck, || false).unwrap();
+    recheck
+}
+
+#[test]
+fn a_long_absence_rechecks_once_without_input_or_a_calendar_change() {
+    let files = Files::new();
+    fs::write(&files.file, record(1)).unwrap();
+    assert_eq!(total(&mut files.open()).tokens, 14_600);
+
+    let open =
+        |when| History::open(&files.home, &files.database, [2; 32], when, TimeZone::UTC).unwrap();
+    let count = |sql| {
+        rusqlite::Connection::open(&files.database)
+            .unwrap()
+            .query_row(sql, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+
+    for day in [40, 41, 42] {
+        let when = Timestamp::from_millisecond(now().as_millisecond() + day * 86_400_000).unwrap();
+        let mut history = open(when);
+        let held = settle_at(&mut history, when);
+        assert!(history.delay(when).is_some());
+        assert!(held.iter().all(UsageSnapshot::partial_history));
+        assert_eq!(count("SELECT count(*) FROM fact"), 1);
+        if day < 42 {
+            continue;
+        }
+
+        let later = advance_hold(&mut history, when);
+        let settled = settle_at(&mut history, later);
+
+        assert_eq!(history.delay(later), None);
+        assert!(settled.iter().all(|period| !period.partial_history()));
+        assert_eq!(count("SELECT count(*) FROM fact"), 0);
+        assert_eq!(count("SELECT count(*) FROM source"), 1);
+        assert_eq!(count("SELECT reconciled FROM meta"), later.as_millisecond());
+        drop(history);
+        let mut reopened = open(later);
+        assert_eq!(settle_at(&mut reopened, later), settled);
+        assert_eq!(reopened.delay(later), None);
+    }
+}
+
+#[test]
+fn an_unstable_clock_rearms_the_hold_and_keeps_old_evidence() {
+    let files = Files::new();
+    fs::write(&files.file, record(1)).unwrap();
+    assert_eq!(total(&mut files.open()).tokens, 14_600);
+    fs::remove_file(&files.file).unwrap();
+
+    let forward = "2027-03-01T00:00:00Z".parse().unwrap();
+    let mut history = History::open(
+        &files.home,
+        &files.database,
+        [2; 32],
+        forward,
+        TimeZone::UTC,
+    )
+    .unwrap();
+    settle_at(&mut history, forward);
+
+    let changed = "2027-03-01T00:10:00Z".parse().unwrap();
+    let later = advance_hold(&mut history, changed);
+    settle_at(&mut history, later);
+    assert!(history.delay(later).is_some());
+
+    history.set_calendar(now(), TimeZone::UTC).unwrap();
+    assert_eq!(total(&mut history).tokens, 14_600);
+    assert_eq!(history.delay(now()), None);
+}

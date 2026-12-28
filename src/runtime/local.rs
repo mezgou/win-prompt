@@ -24,6 +24,7 @@ use crate::usage::{Keys, catalog};
 pub(crate) use crate::domain::usage::HistoryError;
 
 const CLOCK_JUMP_MS: i64 = 48 * 60 * 60 * 1000;
+const CLOCK_RECHECK: Duration = Duration::from_secs(5);
 
 /// Continue indexing against the last trusted retention horizon while the clock is uncertain.
 struct ClockHold {
@@ -39,6 +40,10 @@ impl ClockHold {
             candidate_ms,
             since: Instant::now(),
         }
+    }
+
+    fn delay(&self) -> Duration {
+        CLOCK_RECHECK.saturating_sub(self.since.elapsed())
     }
 
     fn confirms(&self, now_ms: i64) -> bool {
@@ -157,22 +162,30 @@ impl History {
     }
 
     /// A record becomes eligible one millisecond after its own timestamp.
-    /// No pending work means a single wall-clock deadline or an indefinite wait.
+    /// After a large clock jump, also wake once to recheck the retention horizon.
     pub(crate) fn delay(&self, now: Timestamp) -> Option<Duration> {
         if self.busy() {
             return Some(Duration::ZERO);
         }
 
-        let next = self.future_ms?.saturating_add(1);
-        let wait_ms = next.saturating_sub(now.as_millisecond()).max(0);
-        Some(Duration::from_millis(wait_ms as u64))
+        let future = self.future_ms.map(|at| {
+            let next = at.saturating_add(1);
+            let wait_ms = next.saturating_sub(now.as_millisecond()).max(0);
+            Duration::from_millis(wait_ms as u64)
+        });
+
+        future
+            .into_iter()
+            .chain(self.clock_check.as_ref().map(ClockHold::delay))
+            .min()
     }
 
     pub(crate) fn snapshot(&self) -> [UsageSnapshot; 3] {
+        let pending = self.busy() || self.clock_check.is_some();
         if self.queue.gaps.is_empty() {
             return self
                 .summaries
-                .snapshot(&self.calendar, &self.prices, self.busy());
+                .snapshot(&self.calendar, &self.prices, pending);
         }
 
         let mut summaries = self.summaries.clone();
@@ -180,7 +193,7 @@ impl History {
             summaries.gap(&self.calendar, *gap, None);
         }
 
-        summaries.snapshot(&self.calendar, &self.prices, self.busy())
+        summaries.snapshot(&self.calendar, &self.prices, pending)
     }
 
     /// Service controls between calls. Stop stepping while locked, suspended or disabled.
@@ -194,7 +207,12 @@ impl History {
         }
 
         let cutoff = now.as_millisecond();
-        if cutoff < self.calendar.cutoff_ms
+        let recheck = self
+            .clock_check
+            .as_ref()
+            .is_some_and(|hold| hold.delay().is_zero());
+        if recheck
+            || cutoff < self.calendar.cutoff_ms
             || self.calendar.zone.to_datetime(now).date() != self.calendar.end
         {
             self.set_calendar(now, self.calendar.zone.clone())?;
