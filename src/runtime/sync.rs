@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use crate::codex::{self, Budget, Pipes, Transport};
-use crate::domain::account::{AccountSnapshot, Action, Failure};
+use crate::domain::account::{AccountRead, Action, Failure};
 use crate::platform::process::{self, Cli, Invocation, Launch, Process, Stamp};
 
 const REFRESH: Duration = Duration::from_secs(20);
@@ -21,12 +21,14 @@ thread_local! {
 }
 
 /// Only call after a persisted connection to this exact CLI and local home.
+/// Startup failures have no RPC evidence. Once attached, return the whole
+/// burst outcome even when the last account check fails.
 pub(crate) fn run(
     exe: &Path,
     home: &Path,
     action: Action,
     cancelled: Arc<AtomicBool>,
-) -> Result<AccountSnapshot, Failure> {
+) -> Result<AccountRead, Failure> {
     let duration = if action == Action::SignIn {
         SIGN_IN
     } else {
@@ -57,14 +59,20 @@ pub(crate) fn run(
     drop(cli);
 
     let mut connection = Connection::attach(&budget, launch)?;
-    let snapshot = codex::read(&mut connection.pipes, home, action, |url| {
+    let mut read = codex::read(&mut connection.pipes, home, action, |url| {
         budget.remaining()?;
         let launched = process::open_browser(url, Arc::clone(&budget.cancelled), budget.deadline)
             .map_err(|_| Failure::SignInFailed)?;
         wait_for_browser(&budget, launched)
-    })?;
-    budget.remaining()?;
-    Ok(snapshot)
+    });
+
+    // Revoke late data without losing an earlier retry interval.
+    if read.result.is_ok()
+        && let Err(error) = budget.remaining()
+    {
+        read.result = Err(error);
+    }
+    Ok(read)
 }
 
 fn probe(budget: &Budget, launch: Launch) -> Result<(), Failure> {

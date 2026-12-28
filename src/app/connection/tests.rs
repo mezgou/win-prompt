@@ -2,7 +2,7 @@ use super::*;
 use crate::app::preferences::{Operation, Outcome};
 use crate::app::view::{Block, View};
 use crate::app::{Event, Preferences};
-use crate::domain::account::{Credits, Identity, Slot, Window};
+use crate::domain::account::{AccountSnapshot, Credits, Identity, Slot, Window};
 
 const BINDING: Binding = Binding {
     home: [1; 32],
@@ -118,7 +118,7 @@ fn disconnect_invalidates_in_flight_data_even_if_a_previous_save_succeeds() {
     state.update(Event::Accepted(state.pending().unwrap()), &[]);
     state.update(Event::Command(Command::Disconnect), &[]);
     state.update(Event::Completed(Outcome::Saved(true)), &[]);
-    state.update(Event::Observed(request, Ok(snapshot("A"))), &[]);
+    state.update(Event::Observed(request, Ok(snapshot("A")).into()), &[]);
 
     assert!(state.connection.account.snapshot().is_none());
     assert_eq!(state.connection.bound, None);
@@ -130,7 +130,7 @@ fn disconnect_invalidates_in_flight_data_even_if_a_previous_save_succeeds() {
 fn selected_limit_follows_only_the_confirmed_owner_and_bucket() {
     let mut state = loaded(Some(BINDING));
     let first = begin(&mut state);
-    state.update(Event::Observed(first, Ok(snapshot("A"))), &[]);
+    state.update(Event::Observed(first, Ok(snapshot("A")).into()), &[]);
     let view = View::new(&state);
     assert_eq!(view.limits.len(), 1);
     assert_eq!(view.limits[0].remaining, Some(74));
@@ -155,7 +155,10 @@ fn selected_limit_follows_only_the_confirmed_owner_and_bucket() {
             },
         );
         let request = begin(&mut state);
-        state.update(Event::Observed(request, Ok(snapshot(workspace))), &[]);
+        state.update(
+            Event::Observed(request, Ok(snapshot(workspace)).into()),
+            &[],
+        );
         assert_eq!(View::new(&state).limits[0].remaining, Some(expected));
     }
 }
@@ -167,7 +170,7 @@ fn sign_in_is_explicit_and_never_resurrected_by_a_late_browser_reply() {
     let mut reply = snapshot("A");
     reply.kind = AccountKind::SignedOut;
     reply.limits = Err(Failure::UnsupportedProvider);
-    state.update(Event::Observed(first, Ok(reply)), &[]);
+    state.update(Event::Observed(first, Ok(reply).into()), &[]);
 
     assert_eq!(state.connection.account.next(state.clock.now), None);
     assert!(state.connection.signed_out());
@@ -177,7 +180,7 @@ fn sign_in_is_explicit_and_never_resurrected_by_a_late_browser_reply() {
     assert!(state.connection.signing_in());
 
     state.update(Event::Command(Command::CancelSignIn), &[]);
-    state.update(Event::Observed(login, Ok(snapshot("A"))), &[]);
+    state.update(Event::Observed(login, Ok(snapshot("A")).into()), &[]);
     assert!(state.connection.signed_out());
     assert!(View::new(&state).limits.is_empty());
 }
@@ -186,7 +189,10 @@ fn sign_in_is_explicit_and_never_resurrected_by_a_late_browser_reply() {
 fn changed_home_revokes_the_binding_and_never_schedules_a_retry() {
     let mut state = loaded(Some(BINDING));
     let request = begin(&mut state);
-    state.update(Event::Observed(request, Err(Failure::HomeChanged)), &[]);
+    state.update(
+        Event::Observed(request, Err(Failure::HomeChanged).into()),
+        &[],
+    );
 
     assert!(state.connection.home_changed);
     assert!(state.connection.bound.is_none());
@@ -208,7 +214,7 @@ fn credit_only_is_distinct_from_no_limits_and_unlimited_is_not_a_percentage() {
         available: Some(true),
     });
     let first = begin(&mut state);
-    state.update(Event::Observed(first, Ok(data)), &[]);
+    state.update(Event::Observed(first, Ok(data).into()), &[]);
 
     let view = View::new(&state);
     assert_eq!(view.notice.title, "Credits remaining");
@@ -251,7 +257,7 @@ fn only_known_service_restrictions_are_announced_as_limits() {
         let bucket = &mut data.limits.as_mut().unwrap().buckets[0];
         bucket.reached_type = Some(reason.into());
         bucket.windows[0].remaining = Some(0);
-        state.update(Event::Observed(request, Ok(data)), &[]);
+        state.update(Event::Observed(request, Ok(data).into()), &[]);
 
         let view = View::new(&state);
         assert_eq!(view.restriction.as_deref(), expected);
@@ -278,7 +284,7 @@ fn long_account_lists_project_one_page_without_losing_any_service_dates() {
         daily: Some((0..36_600).map(|i| (format!("date-{i}"), i)).collect()),
         ..Default::default()
     }));
-    state.update(Event::Observed(first, Ok(data)), &[]);
+    state.update(Event::Observed(first, Ok(data).into()), &[]);
     state.update(Event::Command(Command::Account), &[]);
     let count = |view: &View| {
         view.details

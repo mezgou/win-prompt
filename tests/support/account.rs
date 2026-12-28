@@ -111,6 +111,7 @@ fn complete_request(exe: &Path, home: &Path) {
     let result = codex::read(&mut connection.pipes, home, Action::Refresh, |_| {
         panic!("refresh attempted an interactive handoff")
     })
+    .result
     .unwrap();
 
     let limits = result.limits.unwrap();
@@ -127,7 +128,7 @@ fn interrupted_login(exe: &Path, home: &Path) {
     });
     drop(connection);
 
-    assert_eq!(result, Err(Failure::Cancelled));
+    assert_eq!(result.result, Err(Failure::Cancelled));
     assert_eq!(std::fs::read(home.join("cancelled")).unwrap(), b"ack");
 }
 
@@ -162,7 +163,7 @@ fn interrupted_browser_handoff(exe: &Path, home: &Path) {
         });
         drop(connection);
 
-        assert_eq!(result, Err(expected));
+        assert_eq!(result.result, Err(expected));
         assert_eq!(std::fs::read(marker).unwrap(), b"ack");
         assert!(browser.send(true).is_err());
     }
@@ -250,7 +251,10 @@ fn installed_cli_signed_out() {
     let exe = process::installed_cli().expect("supported Codex installation required");
 
     let start = Instant::now();
-    let result = run(&exe, &home, Action::Refresh, Arc::default()).unwrap();
+    let result = run(&exe, &home, Action::Refresh, Arc::default())
+        .unwrap()
+        .result
+        .unwrap();
 
     assert_eq!(result.kind, AccountKind::SignedOut);
     assert!(result.limits.is_err());
@@ -261,7 +265,7 @@ fn installed_cli_signed_out() {
     );
 }
 
-fn checked_read(exe: &Path, home: &Path, mode: &str) -> (Result<AccountSnapshot, Failure>, u128) {
+fn checked_read(exe: &Path, home: &Path, mode: &str) -> (AccountRead, u128) {
     let limit = budget(REFRESH);
     let mut connection = connect(exe, home, mode, &limit);
     let witness = Witness::new(connection.process.as_ref().unwrap());
@@ -288,11 +292,11 @@ fn synthetic_profile_and_server_boundaries() {
         assert!(start.elapsed() < GRACE + Duration::from_secs(3));
 
         assert_eq!(
-            checked_read(exe, home, "wrong-home").0,
+            checked_read(exe, home, "wrong-home").0.result,
             Err(Failure::HomeChanged)
         );
         assert_eq!(
-            checked_read(exe, home, "gateway").0,
+            checked_read(exe, home, "gateway").0.result,
             Err(Failure::UnsupportedProvider)
         );
         verify_observations(exe, home);
@@ -403,7 +407,7 @@ fn interrupt_storm(exe: &Path, home: &Path) {
 
     let result = codex::read(&mut counted, home, Action::Refresh, |_| unreachable!());
 
-    assert_eq!(result, Err(Failure::Cancelled));
+    assert_eq!(result.result, Err(Failure::Cancelled));
     assert_eq!(counted.frames, 128);
     drop(connection);
     assert!(start.elapsed() < GRACE);
@@ -419,7 +423,7 @@ fn account_refresh_resources() {
     with_peer("account-load", |exe, home| {
         resources::measure(|| {
             let (response, child_ticks) = checked_read(exe, home, "burst");
-            let limits = response.unwrap().limits.unwrap();
+            let limits = response.result.unwrap().limits.unwrap();
             assert_eq!(limits.buckets[0].windows[0].remaining, Some(74));
 
             child_ticks

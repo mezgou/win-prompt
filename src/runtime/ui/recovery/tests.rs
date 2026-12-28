@@ -144,7 +144,7 @@ fn tray_connection_waits_for_a_verified_folder_and_an_acknowledged_write() {
     let check = state.connection.account.due(state.clock.now).unwrap();
     assert_eq!(check.action, Action::Refresh);
     state.update(Event::Started(check), &[]);
-    state.update(Event::Observed(check, Err(Failure::Transport)), &[]);
+    state.update(Event::Observed(check, Err(Failure::Transport).into()), &[]);
     assert_eq!(state.connection.account.next(state.clock.now), None);
 }
 
@@ -396,7 +396,7 @@ fn recovery_does_not_schedule_hidden_reads_or_automatic_sign_in() {
         limits: Err(Failure::UnsupportedProvider),
         activity: None,
     };
-    state.update(Event::Observed(request, Ok(signed_out)), &[]);
+    state.update(Event::Observed(request, Ok(signed_out).into()), &[]);
     assert!(state.connection.signed_out());
     assert!(tip(&state).contains("Sign in"));
     assert_eq!(state.connection.account.next(state.clock.now), None);

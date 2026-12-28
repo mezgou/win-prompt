@@ -184,7 +184,7 @@ impl Ui {
             self.state
                 .update_at(Event::Started(request), &self.layout.tabs, clock);
             if !started {
-                self.dispatch(Event::Observed(request, Err(Failure::Transport)));
+                self.dispatch(Event::Observed(request, Err(Failure::Transport).into()));
             }
         }
     }

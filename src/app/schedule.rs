@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use crate::domain::account::{AccountKind, AccountSnapshot, Action, Cap, Failure, Limits};
+use crate::domain::account::{
+    AccountKind, AccountRead, AccountSnapshot, Action, Cap, Failure, Limits,
+};
 
 const REVEAL_AGE: Duration = Duration::from_secs(120);
 const IDLE: Duration = Duration::from_secs(15 * 60);
@@ -257,7 +259,7 @@ impl Account {
     pub(crate) fn finish(
         &mut self,
         request: Request,
-        result: Result<AccountSnapshot, Failure>,
+        read: impl Into<AccountRead>,
         now: Now,
     ) -> bool {
         if self.active != Some(request) {
@@ -271,7 +273,9 @@ impl Account {
         self.stale = false;
         self.retry.expire_server(now);
 
-        match result.and_then(verified) {
+        let read = read.into();
+        self.retry.defer(read.retry_after, now);
+        match read.result.and_then(verified) {
             Ok(snapshot) => self.observe(snapshot, now),
             Err(error) => self.failed(request.action, error),
         }
@@ -339,14 +343,7 @@ impl Account {
     }
 
     fn update_activity(&mut self, fresh: &AccountSnapshot, now: Now) {
-        self.activity_success = match fresh.activity.as_ref() {
-            Some(Ok(_)) => Some(now.unix),
-            Some(Err(error)) => {
-                self.retry.honor(*error, now);
-                None
-            }
-            None => None,
-        };
+        self.activity_success = matches!(fresh.activity, Some(Ok(_))).then_some(now.unix);
     }
 
     fn failed(&mut self, action: Action, error: Failure) {
@@ -449,7 +446,7 @@ fn next_reset(limits: &Limits, covered: Option<i64>, unix: i64) -> Option<i64> {
 fn transient(error: Failure) -> bool {
     matches!(
         error,
-        Failure::Service { .. } | Failure::Transport | Failure::TimedOut
+        Failure::Service | Failure::Transport | Failure::TimedOut
     )
 }
 
@@ -482,23 +479,15 @@ impl Retry {
         self.server = self.server.filter(|deadline| *deadline > now.elapsed);
     }
 
-    fn honor(&mut self, failure: Failure, now: Now) {
-        if let Failure::Service {
-            retry_after: Some(delay),
-        } = failure
-        {
+    fn defer(&mut self, delay: Option<Duration>, now: Now) {
+        if let Some(delay) = delay {
             self.server = self.server.max(Some(now.elapsed.saturating_add(delay)));
         }
     }
 
     fn record(&mut self, failure: Option<Failure>, paused: Option<Suppression>, id: u64, now: Now) {
         self.local = None;
-        let Some(error) = failure else {
-            self.failures = 0;
-            return;
-        };
-        self.honor(error, now);
-        if paused.is_some() {
+        if failure.is_none() || paused.is_some() {
             self.failures = 0;
             return;
         }

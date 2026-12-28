@@ -326,9 +326,10 @@ fn manual_refresh_bypasses_local_delay_but_cannot_shorten_a_server_floor() {
     let explicit = start(&mut account, at(2));
     account.finish(
         explicit,
-        Err(Failure::Service {
+        AccountRead {
+            result: Err(Failure::Service),
             retry_after: Some(Duration::from_secs(600)),
-        }),
+        },
         at(3),
     );
 
@@ -351,17 +352,14 @@ fn stale_limits_require_a_freshly_confirmed_user_and_workspace() {
     let mut account = observed(timed(300));
     let mut failed = snapshot();
     failed.plan = Some("different plan".into());
-    failed.limits = Err(Failure::Service { retry_after: None });
+    failed.limits = Err(Failure::Service);
     account.manual(Action::Refresh, at(5));
     let request = start(&mut account, at(5));
     account.finish(request, Ok(failed.clone()), at(6));
 
     assert!(account.stale());
     assert_eq!(account.last_success(), Some(0));
-    assert_eq!(
-        account.failure(),
-        Some(Failure::Service { retry_after: None })
-    );
+    assert_eq!(account.failure(), Some(Failure::Service));
     let shown = account.snapshot().unwrap();
     assert_eq!(shown.plan, failed.plan);
     assert_eq!(
@@ -594,11 +592,16 @@ fn an_activity_retry_floor_also_governs_tray_and_reveal_reads() {
     account.manual(Action::Activity, at(1));
     let detail = start(&mut account, at(1));
     let mut response = snapshot();
-    response.activity = Some(Err(Failure::Service {
-        retry_after: Some(Duration::from_secs(300)),
-    }));
+    response.activity = Some(Err(Failure::Service));
 
-    account.finish(detail, Ok(response), at(2));
+    account.finish(
+        detail,
+        AccountRead {
+            result: Ok(response),
+            retry_after: Some(Duration::from_secs(300)),
+        },
+        at(2),
+    );
     account.visible(false, at(3));
     account.manual(Action::Refresh, at(4));
 
@@ -622,9 +625,10 @@ fn a_failed_login_never_schedules_a_delayed_browser_launch() {
 
     account.finish(
         login,
-        Err(Failure::Service {
+        AccountRead {
+            result: Err(Failure::Service),
             retry_after: Some(Duration::from_secs(30)),
-        }),
+        },
         at(2),
     );
     account.manual(Action::SignIn, at(3));
@@ -681,9 +685,10 @@ fn extreme_reset_timestamps_and_retry_durations_never_wrap() {
     let request = start(&mut account, rewind);
     account.finish(
         request,
-        Err(Failure::Service {
+        AccountRead {
+            result: Err(Failure::Service),
             retry_after: Some(Duration::MAX),
-        }),
+        },
         rewind,
     );
 
@@ -729,4 +734,50 @@ fn explicit_refresh_can_override_the_cancelled_background_read_delay() {
     assert!(!account.finish(interrupted, Ok(snapshot()), at(3)));
     assert!(account.finish(current, Ok(snapshot()), at(3)));
     assert_eq!(account.retry_deadline(), None);
+}
+
+#[test]
+fn retry_floors_belong_only_to_the_active_burst() {
+    let mut account = connected();
+    let first = start(&mut account, at(0));
+    account.disconnect();
+    account.connect(at(1));
+    let current = start(&mut account, at(2));
+    let delayed = AccountRead {
+        result: Err(Failure::IdentityChanged),
+        retry_after: Some(Duration::MAX),
+    };
+
+    assert!(!account.finish(first, delayed, at(3)));
+    assert_eq!(account.retry_deadline(), None);
+    assert_eq!(account.active(), Some(current));
+    assert!(account.finish(current, Ok(snapshot()), at(4)));
+    assert_eq!(account.next(at(4)), Some(IDLE));
+}
+
+#[test]
+fn discarded_service_fields_cannot_drop_the_server_delay() {
+    for changed in [Failure::IdentityChanged, Failure::HomeChanged] {
+        let mut account = observed(timed(90));
+        account.manual(Action::Activity, at(1));
+        let active = start(&mut account, at(1));
+        let mut snapshot = snapshot();
+        snapshot.limits = Err(changed);
+        snapshot.activity = Some(Err(Failure::Service));
+        let delayed = AccountRead {
+            result: Ok(snapshot),
+            retry_after: Some(Duration::from_secs(600)),
+        };
+
+        assert!(account.finish(active, delayed, at(2)));
+
+        assert_eq!(account.snapshot(), None);
+        assert_eq!(account.failure(), Some(changed));
+        assert_eq!(account.retry_deadline(), Some(at(602).elapsed));
+        account.disconnect();
+        account.connect(at(3));
+        account.manual(Action::Refresh, at(4));
+        assert_eq!(account.due(at(601)), None);
+        assert_eq!(start(&mut account, at(602)).action, Action::Refresh);
+    }
 }

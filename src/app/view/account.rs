@@ -40,7 +40,7 @@ fn failure(error: Failure) -> &'static str {
         Failure::SignInFailed => "Couldn’t sign in",
         Failure::HomeChanged => "Confirm your Codex folder",
         Failure::IdentityChanged => "Account unavailable",
-        Failure::Transport | Failure::Service { .. } => "Couldn’t update limits",
+        Failure::Transport | Failure::Service => "Couldn’t update limits",
     }
 }
 

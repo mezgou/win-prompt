@@ -78,7 +78,7 @@ fn late_source_failures_cannot_queue_writes_after_the_worker_closes() {
         assert!(
             workers
                 .out
-                .complete(Reply::Account(request, Err(Failure::HomeChanged)))
+                .complete(Reply::Account(request, Err(Failure::HomeChanged).into()))
         );
         assert!(
             workers

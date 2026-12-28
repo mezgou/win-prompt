@@ -7,7 +7,7 @@ use jiff::tz::TimeZone;
 use super::preferences::Problem;
 use super::schedule::{Account, Now, Request, Suppression};
 use super::{AppState, Binding, Command, Page};
-use crate::domain::account::{AccountKind, AccountSnapshot, Action, Bucket, Failure, Limits};
+use crate::domain::account::{AccountKind, AccountRead, Action, Bucket, Failure, Limits};
 
 #[derive(Clone)]
 pub(crate) struct Clock {
@@ -207,14 +207,14 @@ impl AppState {
         }
     }
 
-    pub(super) fn observed(&mut self, request: Request, result: Result<AccountSnapshot, Failure>) {
+    pub(super) fn observed(&mut self, request: Request, read: AccountRead) {
         let connection = &mut self.connection;
         let same = connection
             .account
             .snapshot()
-            .zip(result.as_ref().ok())
+            .zip(read.result.as_ref().ok())
             .is_some_and(|(previous, next)| previous.identity.same_scope(&next.identity));
-        if !connection.account.finish(request, result, self.clock.now) {
+        if !connection.account.finish(request, read, self.clock.now) {
             return;
         }
 

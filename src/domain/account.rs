@@ -23,7 +23,7 @@ pub(crate) enum Failure {
     Cancelled,
     SignInFailed,
     IdentityChanged,
-    Service { retry_after: Option<Duration> },
+    Service,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,6 +44,23 @@ impl Identity {
     /// Unknown ownership never authorizes retaining old observations.
     pub(crate) fn same_scope(&self, other: &Self) -> bool {
         self.user.is_some() && self.workspace.is_some() && self == other
+    }
+}
+
+/// A server delay applies to the whole burst even if ownership changed and
+/// all service data had to be discarded.
+#[derive(Debug)]
+pub(crate) struct AccountRead {
+    pub(crate) result: Result<AccountSnapshot, Failure>,
+    pub(crate) retry_after: Option<Duration>,
+}
+
+impl From<Result<AccountSnapshot, Failure>> for AccountRead {
+    fn from(result: Result<AccountSnapshot, Failure>) -> Self {
+        Self {
+            result,
+            retry_after: None,
+        }
     }
 }
 

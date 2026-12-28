@@ -13,7 +13,7 @@ use super::sync;
 use crate::app::Binding;
 use crate::app::connection::Location;
 use crate::app::history::Folder;
-use crate::domain::account::{AccountSnapshot, Action, Failure};
+use crate::domain::account::{AccountRead, Action, Failure};
 use crate::domain::usage::{Digest, HistoryError};
 use crate::platform::history::Home;
 use crate::platform::local::{known_folder, resolve_scope, scope_id};
@@ -100,7 +100,7 @@ pub(super) fn account(
     binding: Binding,
     action: Action,
     cancelled: Arc<AtomicBool>,
-) -> Result<AccountSnapshot, Failure> {
+) -> Result<AccountRead, Failure> {
     if cancelled.load(Ordering::Acquire) {
         return Err(Failure::Cancelled);
     }

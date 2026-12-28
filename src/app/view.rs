@@ -343,7 +343,7 @@ mod tests {
                 activity: None,
             };
 
-            state.update(Event::Observed(request, Ok(snapshot)), &[]);
+            state.update(Event::Observed(request, Ok(snapshot).into()), &[]);
             state.update(Event::Command(Command::Account), &[]);
             let view = View::new(&state);
 

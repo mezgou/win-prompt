@@ -64,6 +64,7 @@ impl Peer {
         read(self, Path::new(HOME), Action::Refresh, |_| {
             panic!("unexpected handoff")
         })
+        .result
     }
 }
 
@@ -348,6 +349,7 @@ fn independently_requested_activity_preserves_dates_and_unfamiliar_plans() {
         Action::Activity,
         |_| unreachable!(),
     )
+    .result
     .unwrap();
 
     assert_eq!(snapshot.plan.as_deref(), Some("New Edition"));
@@ -360,26 +362,22 @@ fn independently_requested_activity_preserves_dates_and_unfamiliar_plans() {
 }
 
 #[test]
-fn missing_optional_methods_and_retry_deadlines_remain_field_specific() {
+fn optional_errors_are_distinct_and_the_delay_covers_the_burst() {
     let mut peer = Peer::authenticated();
     peer.failure(4, -32000, json!({"retryAfterMs":45000}));
     peer.failure(5, -32601, Value::Null);
     peer.reply(6, account("one"));
 
-    let snapshot = read(
+    let read = read(
         &mut peer,
         Path::new(HOME),
         Action::Activity,
         |_| unreachable!(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        snapshot.limits.err(),
-        Some(Failure::Service {
-            retry_after: Some(Duration::from_secs(45))
-        })
     );
+    let snapshot = read.result.unwrap();
+
+    assert_eq!(read.retry_after, Some(Duration::from_secs(45)));
+    assert_eq!(snapshot.limits.err(), Some(Failure::Service));
     assert_eq!(
         snapshot.activity.unwrap().err(),
         Some(Failure::UnsupportedVersion)
@@ -443,6 +441,7 @@ fn explicit_login_matches_the_current_attempt_and_rereads_the_account() {
         opened = true;
         Ok(())
     })
+    .result
     .unwrap();
 
     assert!(opened);
@@ -467,7 +466,7 @@ fn browser_failure_cancellation_and_timeout_request_remote_cancellation_once() {
             }
         });
 
-        assert_eq!(result, Err(failure));
+        assert_eq!(result.result, Err(failure));
         assert_eq!(peer.sent.len(), 6);
         assert_eq!(
             peer.sent[5],
@@ -570,6 +569,7 @@ fn oversized_collections_cannot_inflate_a_small_frame_into_a_large_snapshot() {
         Action::Activity,
         |_| unreachable!(),
     )
+    .result
     .unwrap();
 
     let activity = result.activity.unwrap().unwrap();
@@ -592,7 +592,7 @@ fn invalid_authorization_with_a_valid_login_id_requests_cancellation() {
             panic!("invalid handoff")
         });
 
-        assert_eq!(result, Err(Failure::SignInFailed));
+        assert_eq!(result.result, Err(Failure::SignInFailed));
         assert_eq!(peer.sent.len(), 6);
         assert_eq!(peer.sent[5]["method"], "account/login/cancel");
         assert_eq!(peer.sent[5]["params"], json!({"loginId":"pending"}));
@@ -608,12 +608,15 @@ fn a_malformed_duration_does_not_discard_a_valid_server_delay() {
         json!({"retryAfterSeconds":600, "retryAfterMs":-1}),
     );
 
-    assert_eq!(
-        peer.refresh(),
-        Err(Failure::Service {
-            retry_after: Some(Duration::from_secs(600))
-        })
+    let read = read(
+        &mut peer,
+        Path::new(HOME),
+        Action::Refresh,
+        |_| unreachable!(),
     );
+
+    assert_eq!(read.result, Err(Failure::Service));
+    assert_eq!(read.retry_after, Some(Duration::from_secs(600)));
 }
 
 #[test]
@@ -622,12 +625,15 @@ fn a_failed_identity_recheck_must_still_preserve_an_observed_server_delay() {
     peer.failure(4, -32000, json!({"retryAfterSeconds":600}));
     peer.frames.push_back(Err(Failure::Transport));
 
-    assert_eq!(
-        peer.refresh(),
-        Err(Failure::Service {
-            retry_after: Some(Duration::from_secs(600))
-        })
+    let read = read(
+        &mut peer,
+        Path::new(HOME),
+        Action::Refresh,
+        |_| unreachable!(),
     );
+
+    assert_eq!(read.result, Err(Failure::Transport));
+    assert_eq!(read.retry_after, Some(Duration::from_secs(600)));
 }
 
 #[test]
@@ -656,4 +662,83 @@ fn a_malformed_optional_plan_leaves_verified_quota_and_owner_intact() {
     assert!(result.limits.is_ok());
     assert_eq!(result.identity.workspace.as_deref(), Some("alpha"));
     assert_eq!(result.plan, None);
+}
+
+#[test]
+fn retry_floor_survives_a_changed_user_or_sign_out_before_revalidation() {
+    use crate::app::schedule::{Account, Now};
+
+    let at = |second: u64| Now {
+        unix: second as i64,
+        elapsed: Duration::from_secs(second),
+    };
+    for observed in [
+        json!({"account":null,"requiresOpenaiAuth":true}),
+        account("two"),
+    ] {
+        let mut peer = Peer::authenticated();
+        peer.failure(4, -32000, json!({"retryAfterSeconds":600}));
+        peer.reply(5, observed.clone());
+        let mut state = Account::default();
+        state.connect(at(0));
+        state.visible(true, at(0));
+        let request = state.due(at(0)).unwrap();
+        state.started(request, at(0));
+
+        let result = read(
+            &mut peer,
+            Path::new(HOME),
+            Action::Refresh,
+            |_| unreachable!(),
+        );
+        assert!(state.finish(request, result, at(1)));
+
+        if observed["account"].is_null() {
+            assert_eq!(state.snapshot().unwrap().kind, AccountKind::SignedOut);
+        } else {
+            assert_eq!(state.failure(), Some(Failure::IdentityChanged));
+            assert!(state.snapshot().is_none());
+        }
+        assert_eq!(state.retry_deadline(), Some(at(601).elapsed));
+        assert!(state.due(at(600)).is_none());
+        state.manual(Action::Refresh, at(600));
+        assert!(state.due(at(600)).is_none());
+        assert_eq!(state.due(at(601)).unwrap().action, Action::Refresh);
+    }
+}
+
+#[test]
+fn only_matched_errors_can_extend_a_delay() {
+    let mut peer = Peer::authenticated();
+    peer.failure(4, -32000, json!({"retryAfterSeconds":30}));
+    peer.failure(
+        5,
+        -32601,
+        json!({"retryAfterMs":600001,"retryAfterSeconds":600}),
+    );
+    peer.failure(6, -32000, json!({"retryAfterSeconds":10}));
+
+    let report = read(
+        &mut peer,
+        Path::new(HOME),
+        Action::Activity,
+        |_| unreachable!(),
+    );
+
+    assert_eq!(report.result, Err(Failure::Service));
+    assert_eq!(report.retry_after, Some(Duration::from_millis(600001)));
+
+    let mut peer = Peer::authenticated();
+    peer.failure(4, -32000, json!({"retryAfterSeconds":30}));
+    peer.failure(9, -32000, json!({"retryAfterSeconds":600}));
+
+    let report = read(
+        &mut peer,
+        Path::new(HOME),
+        Action::Refresh,
+        |_| unreachable!(),
+    );
+
+    assert_eq!(report.result, Err(Failure::Protocol));
+    assert_eq!(report.retry_after, Some(Duration::from_secs(30)));
 }

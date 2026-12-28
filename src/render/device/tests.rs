@@ -225,7 +225,7 @@ fn draw_account_states() {
         }),
         activity: None,
     };
-    state.update(Event::Observed(request, Ok(data)), &[]);
+    state.update(Event::Observed(request, Ok(data).into()), &[]);
     capture("account-details", &state);
     state.update(Event::Escape, &[]);
     capture("account-summary", &state);

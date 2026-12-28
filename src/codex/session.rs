@@ -10,14 +10,16 @@ use super::login::trusted_authorization_url;
 use super::normalize::{self, parse};
 use super::transport::Transport;
 use super::wire::{self, Call};
-use crate::domain::account::{AccountKind, AccountSnapshot, Action, Failure, Identity};
+use crate::domain::account::{
+    AccountKind, AccountRead, AccountSnapshot, Action, Failure, Identity,
+};
 
 pub(crate) fn read(
     transport: &mut impl Transport,
     home: &Path,
     action: Action,
     open: impl FnOnce(String) -> Result<(), Failure>,
-) -> Result<AccountSnapshot, Failure> {
+) -> AccountRead {
     let mut session = Session {
         transport,
         next_id: 1,
@@ -25,37 +27,10 @@ pub(crate) fn read(
         retry_after: None,
     };
 
-    let init: wire::Initialized = session.call(Call::Initialize, |raw| parse(raw))?;
-    if !matches_home(home, &init.codex_home) {
-        return Err(Failure::HomeChanged);
-    }
-    session.transport.send(json!({"method": "initialized"}))?;
-
-    let gateway: wire::Gateway = session.call(Call::Gateway, |raw| parse(raw))?;
-    if gateway.provider_id != "openai" || gateway.required || gateway.error.is_some() {
-        return Err(Failure::UnsupportedProvider);
-    }
-
-    let mut account = session.call(Call::Account, normalize::account)?;
-    if action == Action::SignIn && account.kind == AccountKind::SignedOut {
-        session.login(open)?;
-        account = session.call(Call::Account, normalize::account)?;
-    }
-    if account.kind != AccountKind::ChatGpt {
-        return Ok(account);
-    }
-
-    let result = session.read_usage(account, action);
-
-    // Keep an earlier server floor even if the final identity check loses its
-    // connection. An error here discards all fields because ownership is unconfirmed.
-    match (result, session.retry_after) {
-        (Err(Failure::Transport | Failure::TimedOut | Failure::Service { .. }), Some(delay)) => {
-            Err(Failure::Service {
-                retry_after: Some(delay),
-            })
-        }
-        (result, _) => result,
+    let result = session.run(home, action, open);
+    AccountRead {
+        result,
+        retry_after: session.retry_after,
     }
 }
 
@@ -77,6 +52,35 @@ struct Session<'a, T> {
 }
 
 impl<T: Transport> Session<'_, T> {
+    fn run(
+        &mut self,
+        home: &Path,
+        action: Action,
+        open: impl FnOnce(String) -> Result<(), Failure>,
+    ) -> Result<AccountSnapshot, Failure> {
+        let init: wire::Initialized = self.call(Call::Initialize, |raw| parse(raw))?;
+        if !matches_home(home, &init.codex_home) {
+            return Err(Failure::HomeChanged);
+        }
+        self.transport.send(json!({"method": "initialized"}))?;
+
+        let gateway: wire::Gateway = self.call(Call::Gateway, |raw| parse(raw))?;
+        if gateway.provider_id != "openai" || gateway.required || gateway.error.is_some() {
+            return Err(Failure::UnsupportedProvider);
+        }
+
+        let mut account = self.call(Call::Account, normalize::account)?;
+        if action == Action::SignIn && account.kind == AccountKind::SignedOut {
+            self.login(open)?;
+            account = self.call(Call::Account, normalize::account)?;
+        }
+        if account.kind != AccountKind::ChatGpt {
+            return Ok(account);
+        }
+
+        self.read_usage(account, action)
+    }
+
     fn read_usage(
         &mut self,
         initial: AccountSnapshot,
@@ -169,7 +173,7 @@ impl<T: Transport> Session<'_, T> {
         decode: impl FnOnce(&RawValue) -> Result<U, Failure>,
     ) -> Result<Result<U, Failure>, Failure> {
         match self.call(call, |raw| Ok(decode(raw))) {
-            Err(error @ (Failure::Service { .. } | Failure::UnsupportedVersion)) => Ok(Err(error)),
+            Err(error @ (Failure::Service | Failure::UnsupportedVersion)) => Ok(Err(error)),
             result => result,
         }
     }
@@ -189,11 +193,32 @@ impl<T: Transport> Session<'_, T> {
                 if id != expected {
                     return Err(Failure::Protocol);
                 }
-                if let Err(Failure::Service { retry_after }) = result {
-                    self.retry_after = self.retry_after.max(retry_after);
-                }
-                return decode(result?);
+                let value = result.map_err(|error| self.service_error(error))?;
+                return decode(value);
             }
+        }
+    }
+
+    fn service_error(&mut self, error: wire::RpcError<'_>) -> Failure {
+        if !error.message.get().starts_with('"') {
+            return Failure::Protocol;
+        }
+
+        // Only a reply matched to the outstanding request may set a delay.
+        let retry: wire::Retry = error
+            .data
+            .and_then(|data| parse(data).ok())
+            .unwrap_or_default();
+        let delay = retry
+            .retry_after_ms
+            .map(Duration::from_millis)
+            .max(retry.retry_after_seconds.map(Duration::from_secs));
+        self.retry_after = self.retry_after.max(delay);
+
+        if error.code == -32601 {
+            Failure::UnsupportedVersion
+        } else {
+            Failure::Service
         }
     }
 
@@ -218,7 +243,7 @@ impl<T: Transport> Session<'_, T> {
             }),
             (Some(id), None, None, Some(error)) if params.is_none() => Ok(Incoming::Reply {
                 id: parse(id)?,
-                result: Err(service_error(parse(error)?)),
+                result: Err(parse(error)?),
             }),
             (Some(id), Some(method), None, None) => {
                 if !method.get().starts_with('"')
@@ -259,29 +284,10 @@ impl<T: Transport> Session<'_, T> {
 enum Incoming<'a> {
     Reply {
         id: u32,
-        result: Result<&'a RawValue, Failure>,
+        result: Result<&'a RawValue, wire::RpcError<'a>>,
     },
     Completed(wire::Completed),
     Handled,
-}
-
-fn service_error(error: wire::RpcError<'_>) -> Failure {
-    if !error.message.get().starts_with('"') {
-        return Failure::Protocol;
-    }
-    if error.code == -32601 {
-        return Failure::UnsupportedVersion;
-    }
-
-    let retry: wire::Retry = error
-        .data
-        .and_then(|data| parse(data).ok())
-        .unwrap_or_default();
-    let retry_after = retry
-        .retry_after_ms
-        .map(Duration::from_millis)
-        .max(retry.retry_after_seconds.map(Duration::from_secs));
-    Failure::Service { retry_after }
 }
 
 fn conflict(first: &Option<String>, second: &Option<String>) -> bool {

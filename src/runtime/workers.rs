@@ -17,7 +17,7 @@ use crate::app::history::{Observation, Plan, Ticket};
 use crate::app::preferences::{Operation, Outcome, ReadError};
 use crate::app::schedule::Request;
 use crate::app::{Event, Preferences};
-use crate::domain::account::{AccountSnapshot, Failure};
+use crate::domain::account::{AccountRead, Failure};
 use crate::domain::usage::HistoryError;
 use crate::platform::local::Directory;
 use crate::platform::signal::Signal;
@@ -28,7 +28,7 @@ enum Reply {
     Preferences(Outcome),
     Usage(Observation),
     HistoryFailed(Ticket, HistoryError),
-    Account(Request, Result<AccountSnapshot, Failure>),
+    Account(Request, AccountRead),
     SyncStopped,
     Stopped(bool),
 }
@@ -190,7 +190,7 @@ impl Workers {
                         let _ = handle.join();
                     }
                     if let Some((request, _)) = self.active.take() {
-                        events.push(Event::Observed(request, Err(Failure::Transport)));
+                        events.push(Event::Observed(request, Err(Failure::Transport).into()));
                     }
                 }
                 Reply::HistoryFailed(ticket, error) => {
@@ -233,7 +233,8 @@ impl Drop for Workers {
 
 fn serve_account(inbox: Receiver<Query>, out: &Sender<Reply>) {
     while let Some(query) = inbox.recv() {
-        let result = sources::account(query.binding, query.request.action, query.cancel);
+        let result = sources::account(query.binding, query.request.action, query.cancel)
+            .unwrap_or_else(|error| Err(error).into());
         if !out.complete(Reply::Account(query.request, result)) {
             return;
         }

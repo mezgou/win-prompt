@@ -9,7 +9,7 @@ pub(crate) mod view;
 
 use presentation::{Anchor, Desktop, Form, Presentation, presentation};
 
-use crate::domain::account::{AccountSnapshot, Action, Failure};
+use crate::domain::account::{AccountRead, Action};
 use crate::domain::period::Period;
 use crate::domain::usage::HistoryError;
 use connection::{Clock, Connection};
@@ -93,7 +93,7 @@ pub(crate) enum Event {
     UsageObserved(Observation),
     HistoryFailed(Ticket, HistoryError),
     Started(Request),
-    Observed(Request, Result<AccountSnapshot, Failure>),
+    Observed(Request, AccountRead),
     Accepted(Operation),
     Completed(Outcome),
     Desktop {
