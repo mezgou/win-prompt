@@ -1,5 +1,6 @@
 mod gestures;
 mod input;
+mod review;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -48,6 +49,7 @@ pub(crate) enum Event {
     Wake,
     TaskbarCreated,
     Menu(POINT),
+    Review(usize, bool),
     Command(Command),
     Desktop,
     Display,
@@ -162,6 +164,7 @@ impl Drop for Window {
 }
 
 pub(crate) struct Host {
+    review: Option<review::Dialog>,
     widget: Window,
     host: Window,
     pub(crate) access: Accessibility,
@@ -182,6 +185,7 @@ impl Host {
         let access = Accessibility::new(widget.hwnd, AUTOMATION);
         ACCESS.set(Some(access.clone()));
         Ok(Self {
+            review: None,
             widget,
             host,
             access,
@@ -317,8 +321,10 @@ impl Host {
                             Err("WinPrompt stopped unexpectedly.")
                         };
                     }
-                    let _ = TranslateMessage(&message);
-                    DispatchMessageW(&message);
+                    if !self.review.as_ref().is_some_and(|d| d.translate(&message)) {
+                        let _ = TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
                     dispatched += 1;
                 } else if EVENTS.with_borrow(VecDeque::is_empty) {
                     use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};

@@ -6,7 +6,6 @@ use jiff::Timestamp;
 
 use super::{AppState, Block, Limit, Page, View};
 use crate::app::connection::Clock;
-use crate::app::presentation::Form;
 use crate::domain::account::{Bucket, Cap, Slot, SpendingLimit, Window};
 
 pub(super) fn when(clock: &Clock, unix: i64, exact: bool) -> Option<String> {
@@ -94,10 +93,7 @@ fn next_label(seconds: i64) -> Option<Duration> {
 
 impl AppState {
     pub(crate) fn label_tick(&self) -> Option<Duration> {
-        if self.presentation().form == Form::Hidden
-            || self.page != Page::Summary
-            || self.connection.account.stale()
-        {
+        if !self.widget_visible() || self.page != Page::Summary || self.connection.account.stale() {
             return None;
         }
         let bucket = self.connection.selected()?;

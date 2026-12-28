@@ -1,7 +1,20 @@
-#include <winver.h>
+#include <winresrc.h>
 
 1 ICON "resources/windows/WinPrompt.ico"
 1 24 "resources/windows/WinPrompt.manifest"
+
+// Native consent remains usable after a DirectWrite or Composition failure.
+// The first tab stop and the default action are both Cancel.
+2 DIALOGEX 0, 0, 286, 176
+STYLE DS_CENTER | DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "WinPrompt"
+FONT 9, "Segoe UI"
+BEGIN
+    DEFPUSHBUTTON "Cancel", IDCANCEL, 206, 148, 70, 18
+    LTEXT "Review the request before continuing.", -1, 10, 9, 266, 11, SS_NOPREFIX
+    EDITTEXT 100, 10, 24, 266, 116, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Continue", 101, 66, 148, 134, 18, WS_DISABLED
+END
 
 1 VERSIONINFO
 FILEVERSION APP_VERSION

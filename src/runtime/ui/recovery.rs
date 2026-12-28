@@ -1,0 +1,228 @@
+//! Use the same reducer pages and disclosures during a graphics outage. Only the
+//! presentation differs. The worker still verifies the selected folder and CLI.
+
+use super::Ui;
+use crate::app::view::{Block, View};
+use crate::app::{AppState, Binding, Command, Event, Page};
+use crate::domain::usage::Digest;
+use crate::render::Layout;
+
+#[derive(Default)]
+pub(super) struct Recovery {
+    revision: usize,
+    current: Option<Question>,
+}
+
+// A directory can be replaced at the same displayed path. Preserve the worker's
+// identity as well as the exact copy the user saw until the decision arrives.
+#[derive(PartialEq, Eq)]
+enum Subject {
+    Account(u64, Option<Binding>),
+    History {
+        inspection: (u64, u64),
+        previous: Option<Digest>,
+        selected: Option<Digest>,
+    },
+    Removal((u64, u64), Digest),
+}
+
+#[derive(PartialEq, Eq)]
+struct Question {
+    subject: Subject,
+    title: &'static str,
+    body: String,
+    action: Option<(Command, String)>,
+}
+
+impl Question {
+    fn new(state: &AppState) -> Option<Self> {
+        if !state.drawing_failed || state.desktop.suppressed() || state.sample.is_some() {
+            return None;
+        }
+        let (subject, title, action, path) = match state.page {
+            Page::Consent if state.may_connect() => {
+                let location = state
+                    .connection
+                    .preview
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok());
+                (
+                    Subject::Account(state.connection.inspection(), location.map(|l| l.binding)),
+                    "WinPrompt · Connect to Codex",
+                    if location.is_some() {
+                        Command::Grant
+                    } else {
+                        Command::Connect
+                    },
+                    location.map(|l| l.path.as_str()),
+                )
+            }
+            Page::HistoryConsent if state.may_enable_history() => {
+                let folder = state.history.preview.as_ref().and_then(|r| r.as_ref().ok());
+                (
+                    Subject::History {
+                        inspection: state.history.inspection(),
+                        previous: state.prefs.history,
+                        selected: folder.map(|f| f.scope),
+                    },
+                    "WinPrompt · Local history",
+                    if folder.is_some() {
+                        Command::GrantHistory
+                    } else {
+                        Command::EnableHistory
+                    },
+                    folder.map(|f| f.path.as_str()),
+                )
+            }
+            Page::HistoryRemoval => (
+                Subject::Removal(state.history.inspection(), state.prefs.history?),
+                "WinPrompt · Disable local history",
+                Command::ConfirmRemoval,
+                None,
+            ),
+            _ => return None,
+        };
+
+        let mut paragraphs = Vec::new();
+        let mut button = None;
+        let mut disclosed = path.is_none();
+        for block in View::new(state).details {
+            match block {
+                Block::Text(text) => paragraphs.push(text),
+                Block::Pair(label, value) if Some(value.as_str()) == path => {
+                    disclosed = !value.is_empty() && !value.chars().any(char::is_control);
+                    paragraphs.push(format!("{label}\r\n{value}"));
+                }
+                Block::Button(command, label) if command == action => {
+                    button = Some((command, label));
+                }
+                _ => {}
+            }
+        }
+        if !disclosed {
+            paragraphs = vec!["The selected folder could not be displayed safely.".into()];
+            button = None;
+        }
+
+        Some(Self {
+            subject,
+            title,
+            body: paragraphs.join("\r\n\r\n"),
+            action: button,
+        })
+    }
+}
+
+impl Recovery {
+    fn answer(&self, state: &AppState, revision: usize, accepted: bool) -> Option<Command> {
+        let current = self.current.as_ref()?;
+        if revision != self.revision || Question::new(state).as_ref() != Some(current) {
+            return None;
+        }
+        if !accepted {
+            return Some(Command::Collapse);
+        }
+        current.action.as_ref().map(|(command, _)| *command)
+    }
+}
+
+pub(super) fn tip(state: &AppState) -> &'static str {
+    if state.connection.signing_in() {
+        "WinPrompt · Finish signing in in your browser."
+    } else if state.connection.signed_out() {
+        "WinPrompt · Sign in with ChatGPT from the tray."
+    } else if state.prefs.history_paused {
+        "WinPrompt · Confirm the history folder from the tray."
+    } else {
+        "WinPrompt · Could not draw widget. Open to retry."
+    }
+}
+
+impl Ui {
+    pub(super) fn drawing_error(&mut self) {
+        self.cancel();
+        self.activate = false;
+        self.retry_render = false;
+        self.host.hide();
+        self.layout = Layout::default();
+        self.view = None;
+        self.text = None;
+        self.hover = None;
+        self.next_label = None;
+        self.dispatch(Event::DrawingFailed(true));
+        self.status_tip();
+    }
+
+    pub(super) fn reviewing(&self) -> bool {
+        self.recovery.current.is_some()
+    }
+
+    pub(super) fn dismiss_review(&mut self) {
+        self.recovery.current = None;
+        self.host.dismiss_review();
+    }
+
+    pub(super) fn review_consent(&mut self) {
+        let next = Question::new(&self.state);
+        if next.is_none()
+            && self.state.drawing_failed
+            && matches!(
+                self.state.page,
+                Page::Consent | Page::HistoryConsent | Page::HistoryRemoval
+            )
+        {
+            // A failed preference save can invalidate a pending inspection.
+            // Retrying the write must not reopen that consent automatically.
+            self.dismiss_review();
+            self.dispatch(Event::Command(Command::Collapse));
+            return;
+        }
+        if next == self.recovery.current {
+            return;
+        }
+        let Some(next) = next else {
+            self.dismiss_review();
+            return;
+        };
+
+        // Each change, including the transition from inspection to a verified
+        // folder, invalidates decisions queued by the previous set of controls.
+        let action = next.action.as_ref().map(|(_, label)| label.as_str());
+        if let Some(revision) = self.recovery.revision.checked_add(1)
+            && self
+                .host
+                .review(revision, next.title, &next.body, action)
+                .is_ok()
+        {
+            self.recovery.revision = revision;
+            self.recovery.current = Some(next);
+            return;
+        }
+
+        self.dismiss_review();
+        self.dispatch(Event::Command(Command::Collapse));
+        self.tray
+            .update("WinPrompt · Could not display the confirmation.");
+    }
+
+    pub(super) fn answer_review(&mut self, revision: usize, accepted: bool) {
+        let Some(command) = self.recovery.answer(&self.state, revision, accepted) else {
+            return;
+        };
+
+        if matches!(command, Command::Connect | Command::EnableHistory) {
+            // An inspection failed. Retry only on an explicit button press.
+            self.dispatch(Event::Command(command));
+            return;
+        }
+
+        self.dismiss_review();
+        if command != Command::Collapse {
+            self.dispatch(Event::Command(command));
+        }
+        self.dispatch(Event::Command(Command::Collapse));
+    }
+}
+
+#[cfg(test)]
+mod tests;

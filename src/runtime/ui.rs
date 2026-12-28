@@ -1,4 +1,5 @@
 mod automation;
+mod recovery;
 
 use std::time::{Duration, Instant};
 
@@ -38,7 +39,7 @@ pub(super) struct Ui {
     display: Display,
     bounds: RECT,
     layout: Layout,
-    text: Text,
+    text: Option<Text>,
     view: Option<View>,
     refresh_view: bool,
     next_label: Option<i64>,
@@ -49,7 +50,8 @@ pub(super) struct Ui {
     scrolled: bool,
     available_height: f32,
     activate: bool,
-    drawing_failed: bool,
+    retry_render: bool,
+    recovery: recovery::Recovery,
 }
 
 impl Ui {
@@ -74,7 +76,7 @@ impl Ui {
             display: Display::read(),
             bounds: RECT::default(),
             layout: Layout::default(),
-            text: Text::new()?,
+            text: None,
             view: None,
             refresh_view: true,
             next_label: None,
@@ -85,7 +87,8 @@ impl Ui {
             scrolled: false,
             available_height: 0.0,
             activate: false,
-            drawing_failed: false,
+            retry_render: false,
+            recovery: recovery::Recovery::default(),
         })
     }
 
@@ -116,25 +119,26 @@ impl Ui {
             }
             if !self.tray.registered
                 && !self.state.desktop.suppressed()
-                && self.state.presentation().form == Form::Hidden
+                && (self.state.drawing_failed || self.state.presentation().form == Form::Hidden)
             {
                 self.dispatch(Event::Command(Command::Open));
             }
             if self.present().is_err() {
-                self.host.hide();
+                self.drawing_error();
                 if !self.tray.registered {
                     return Err("Both the widget and the notification area are unavailable.");
                 }
-                self.drawing_failed = true;
-                self.tray
-                    .update("WinPrompt · Could not draw widget. Open to retry.");
+                // Service cancellation of a background read before the next wait.
+                continue;
             }
+            self.review_consent();
 
             let timeout = workers.as_ref().and_then(|workers| self.deadline(workers));
             let event = self
                 .host
                 .next(workers.as_ref().map(Workers::signal), timeout)?;
             if self.handle(event) == Effect::Exit {
+                self.dismiss_review();
                 self.host.hide();
                 if workers.is_none() {
                     return Ok(());
@@ -206,6 +210,7 @@ impl Ui {
     }
 
     fn dispatch(&mut self, event: Event) -> Effect {
+        let open = matches!(event, Event::Command(Command::Open));
         let before = self.state.page;
         let had_usage = self.state.history.latest.is_some();
         let previous = self.state.persistence.problem;
@@ -227,14 +232,18 @@ impl Ui {
         if had_usage != self.state.history.latest.is_some() {
             self.refresh_view = true;
         }
-        if forget || before != self.state.page || (had_usage && self.state.history.latest.is_none())
+        if (forget
+            || before != self.state.page
+            || (had_usage && self.state.history.latest.is_none()))
+            && let Some(text) = &mut self.text
         {
-            self.text.clear();
+            text.clear();
         }
         if self.state.persistence.problem != previous {
             self.status_tip();
         }
-        if effect == Effect::Activate {
+        if effect == Effect::Activate && (open || !self.state.drawing_failed) {
+            self.dismiss_review();
             self.activate = true;
             self.retry();
         }
@@ -244,6 +253,11 @@ impl Ui {
     fn status_tip(&mut self) {
         if let Some(problem) = self.state.persistence.problem {
             self.tray.update(problem.label());
+        } else if self.state.history.cleanup_failed {
+            self.tray
+                .update("WinPrompt · Cleanup incomplete. Choose Retry cleanup.");
+        } else if self.state.drawing_failed {
+            self.tray.update(recovery::tip(&self.state));
         } else if let Some(view) = &self.view {
             self.tray.update(&view.description());
         } else {
@@ -253,15 +267,31 @@ impl Ui {
 
     fn retry(&mut self) {
         self.renderer.retry();
-        self.drawing_failed = false;
+        self.retry_render = self.state.drawing_failed;
         self.paint = true;
     }
 
     fn handle(&mut self, event: window::Event) -> Effect {
         use window::Event as Input;
 
+        if self.state.drawing_failed
+            && matches!(
+                event,
+                Input::Pointer(..)
+                    | Input::Pan(_)
+                    | Input::Wheel(_)
+                    | Input::Automation(_)
+                    | Input::Key(_)
+            )
+        {
+            return Effect::None;
+        }
         match event {
             Input::Wake => {}
+            Input::Review(id, accepted) => {
+                self.resample();
+                self.answer_review(id, accepted);
+            }
             Input::TaskbarCreated => {
                 self.tray.add();
                 self.observer.explorer_restarted();
@@ -371,16 +401,16 @@ impl Ui {
         }
     }
 
-    fn items(&self) -> Vec<MenuItem> {
+    fn items(state: &AppState) -> Vec<MenuItem> {
         use Command::*;
 
-        let prefs = &self.state.prefs;
+        let prefs = &state.prefs;
         let mut items = vec![Some((Open, "Open WinPrompt", false))];
-        if self.state.sample.is_none() && self.state.persistence.loading() {
+        if state.sample.is_none() && state.persistence.loading() {
             items.push(Some((Exit, "Exit WinPrompt", false)));
             return items;
         }
-        let connection = &self.state.connection;
+        let connection = &state.connection;
         if prefs.account.is_some() || prefs.history.is_some() {
             items.push(Some((Refresh, "Refresh", false)));
         }
@@ -392,13 +422,13 @@ impl Ui {
                 items.push(Some((SignIn, "Sign in with ChatGPT…", false)));
             }
             items.push(Some((Disconnect, "Disconnect from Codex", false)));
-        } else if self.state.may_connect() {
+        } else if state.may_connect() {
             items.push(None);
             items.push(Some((Connect, "Connect to Codex…", false)));
         }
-        if self.state.may_enable_history() {
+        if state.may_enable_history() {
             items.push(None);
-            let title = if self.state.prefs.history_paused {
+            let title = if state.prefs.history_paused {
                 "Confirm history folder…"
             } else if prefs.history.is_some() {
                 "Rebuild local index…"
@@ -419,11 +449,11 @@ impl Ui {
                 "Disable and clear local history…",
                 false,
             )));
-        } else if self.state.history.cleanup_failed {
+        } else if state.history.cleanup_failed {
             items.push(None);
             items.push(Some((RetryCleanup, "Retry cleanup", false)));
         }
-        if let Some(problem) = self.state.persistence.problem {
+        if let Some(problem) = state.persistence.problem {
             match problem {
                 Problem::Read(ReadError::Invalid | ReadError::Newer) => items.push(Some((
                     RecoverPreferences,
@@ -449,8 +479,8 @@ impl Ui {
             Some((Reset, "Reset position", false)),
             None,
         ]);
-        if self.state.persistence.writable()
-            && let Some(enabled) = self.state.persistence.registered
+        if state.persistence.writable()
+            && let Some(enabled) = state.persistence.registered
         {
             items.push(Some((Startup, "Start with Windows", enabled)));
         }
@@ -459,6 +489,10 @@ impl Ui {
     }
 
     fn menu(&mut self, mut point: POINT) -> Effect {
+        if self.reviewing() {
+            self.dismiss_review();
+            self.dispatch(Event::Command(Command::Collapse));
+        }
         self.cancel();
         self.dispatch(Event::Hold(true));
         if point.x == -1 && point.y == -1 && self.state.focus.is_some() {
@@ -467,7 +501,7 @@ impl Ui {
                 y: self.bounds.top + 44,
             };
         }
-        let selection = self.tray.menu(point, &self.items());
+        let selection = self.tray.menu(point, &Self::items(&self.state));
         self.dispatch(Event::Hold(false));
         self.resample();
         match selection {
@@ -598,15 +632,20 @@ impl Ui {
 
     fn present(&mut self) -> Result<()> {
         let policy = self.state.presentation();
-        if policy.form == Form::Hidden || self.drawing_failed {
+        // A display change may allow recovery. Finish a pending native review
+        // before restoring the widget, even if a retry is already scheduled.
+        let failed = self.state.drawing_failed && (!self.retry_render || self.reviewing());
+        if policy.form == Form::Hidden || failed {
             self.host.hide();
             if self.view.take().is_some() {
                 self.layout = Layout::default();
-                self.text.clear();
+                if let Some(text) = &mut self.text {
+                    text.clear();
+                }
             }
             self.next_label = None;
             self.hover = None;
-            if self.refresh_view && !self.drawing_failed {
+            if self.refresh_view {
                 self.status_tip();
             }
             self.refresh_view = false;
@@ -639,7 +678,11 @@ impl Ui {
                     && last.page_index == view.page_index
             });
             let offset = if same { self.layout.offset() } else { 0.0 };
-            self.layout = Layout::measure(view, &mut self.text)?;
+            let text = match &mut self.text {
+                Some(text) => text,
+                None => self.text.insert(Text::new()?),
+            };
+            self.layout = Layout::measure(view, text)?;
             self.available_height = height;
             let limit = if view.page == crate::app::Page::Summary {
                 height
@@ -695,6 +738,10 @@ impl Ui {
             if projection.is_some() {
                 self.view = projection;
             }
+        }
+        if self.retry_render {
+            self.retry_render = false;
+            self.dispatch(Event::DrawingFailed(false));
         }
         Ok(())
     }

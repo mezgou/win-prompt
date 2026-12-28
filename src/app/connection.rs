@@ -6,7 +6,7 @@ use jiff::tz::TimeZone;
 
 use super::preferences::Problem;
 use super::schedule::{Account, Now, Request, Suppression};
-use super::{AppState, Binding, Command, Form, Page};
+use super::{AppState, Binding, Command, Page};
 use crate::domain::account::{AccountKind, AccountSnapshot, Action, Bucket, Failure, Limits};
 
 #[derive(Clone)]
@@ -44,12 +44,17 @@ pub(crate) struct Connection {
     pub(super) from_account: bool,
     pub(super) inspect_id: Option<u64>,
     sequence: u64,
+    tray_refresh: bool,
     selected: Option<String>,
     pub(super) bucket_page: usize,
     pub(super) activity_page: usize,
 }
 
 impl Connection {
+    pub(crate) fn inspection(&self) -> u64 {
+        self.sequence
+    }
+
     pub(super) fn dismiss(&mut self) {
         self.preview = None;
         self.inspect_id = None;
@@ -145,6 +150,7 @@ impl AppState {
     pub(super) fn grant(&mut self) {
         if let Some(Ok(location)) = self.connection.preview.take() {
             self.prefs.account = Some(location.binding);
+            self.connection.tray_refresh = self.drawing_failed;
             self.connection.home_changed = false;
             self.connection.dismiss();
             self.page = Page::Account;
@@ -155,6 +161,7 @@ impl AppState {
 
     pub(super) fn disconnect(&mut self) {
         self.prefs.account = None;
+        self.connection.tray_refresh = false;
         self.connection.dismiss();
         if self.page != Page::Summary {
             self.page = Page::Account;
@@ -185,8 +192,19 @@ impl AppState {
         if self.page != Page::Consent {
             self.connection.dismiss();
         }
-        let visible = self.presentation().form != Form::Hidden;
+        let visible = self.widget_visible();
         self.connection.account.visible(visible, self.clock.now);
+
+        // An explicit tray connection requests one initial check after saving.
+        // A hidden or failed widget still has no automatic quota schedule.
+        if authorized.is_some()
+            && std::mem::take(&mut self.connection.tray_refresh)
+            && !self.desktop.suppressed()
+        {
+            self.connection
+                .account
+                .manual(Action::Refresh, self.clock.now);
+        }
     }
 
     pub(super) fn observed(&mut self, request: Request, result: Result<AccountSnapshot, Failure>) {

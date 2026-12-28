@@ -8,7 +8,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use super::preferences::Problem;
-use super::{AppState, Command, Form, Page};
+use super::{AppState, Command, Page};
 use crate::domain::usage::{Digest, HistoryError, UsageSnapshot};
 
 pub(crate) struct Folder {
@@ -59,6 +59,10 @@ pub(crate) struct History {
 }
 
 impl History {
+    pub(crate) fn inspection(&self) -> (u64, u64) {
+        (self.sequence, self.ticket.generation)
+    }
+
     pub(super) fn dismiss(&mut self) {
         self.preview = None;
         self.inspect_id = None;
@@ -255,7 +259,7 @@ impl AppState {
             })
             .and_then(|p| p.history)
             .filter(|&id| !self.exiting && Some(id) == self.prefs.history);
-        let shown = self.presentation().form != Form::Hidden;
+        let shown = self.widget_visible();
         let paused = self.desktop.locked || self.desktop.suspended;
         let source = &mut self.history;
         if scope != source.scope {

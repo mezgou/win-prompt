@@ -1,0 +1,448 @@
+use std::time::Duration;
+
+use super::*;
+use crate::app::Preferences;
+use crate::app::connection::Location;
+use crate::app::history::Folder;
+use crate::app::preferences::{Operation, Outcome};
+use crate::app::presentation::Desktop;
+use crate::app::view::Sample;
+use crate::domain::account::{AccountKind, AccountSnapshot, Action, Failure};
+use crate::domain::usage::HistoryError;
+
+const BINDING: Binding = Binding {
+    home: [1; 32],
+    cli: [2; 32],
+};
+const ROOT: Digest = [3; 32];
+const PATH: &str = r"C:\Fabricated\Private-folder-sentinel";
+
+fn complete(state: &mut AppState, outcome: Outcome) {
+    let operation = state.pending().unwrap();
+    state.update(Event::Accepted(operation), &[]);
+    state.update(Event::Completed(outcome), &[]);
+}
+
+fn failed(prefs: Preferences) -> AppState {
+    let mut state = AppState::default();
+    complete(&mut state, Outcome::Read(Ok(prefs), Some(false)));
+    state.update(Event::DrawingFailed(true), &[]);
+    state
+}
+
+fn choose(state: &mut AppState, command: Command) {
+    state.update(Event::Command(command), &[]);
+}
+
+fn question(state: &AppState, revision: usize) -> Recovery {
+    let current = Question::new(state).unwrap();
+    Recovery {
+        revision,
+        current: Some(current),
+    }
+}
+
+fn commands(state: &AppState) -> Vec<Command> {
+    Ui::items(state)
+        .into_iter()
+        .flatten()
+        .map(|(command, label, _)| {
+            assert!(!label.contains(PATH));
+            command
+        })
+        .collect()
+}
+
+#[test]
+fn tray_offers_each_applicable_command_without_bypassing_confirmation() {
+    use Command::*;
+
+    let disconnected = failed(Preferences::default());
+    let available = commands(&disconnected);
+    for action in [
+        Open,
+        Connect,
+        EnableHistory,
+        Hybrid,
+        TrayOnly,
+        Quiet,
+        Lock,
+        Reset,
+        Startup,
+        Exit,
+    ] {
+        assert!(available.contains(&action));
+    }
+    let connected = failed(Preferences {
+        account: Some(BINDING),
+        history: Some(ROOT),
+        ..Default::default()
+    });
+    let available = commands(&connected);
+    for action in [Open, Refresh, Disconnect, DisableHistory, Startup, Exit] {
+        assert!(available.contains(&action));
+    }
+    for action in [
+        Connect,
+        Grant,
+        GrantHistory,
+        ConfirmRemoval,
+        EnableHistory,
+        SignIn,
+    ] {
+        assert!(!available.contains(&action));
+    }
+}
+
+fn location() -> Outcome {
+    Outcome::Location(Ok(Location {
+        path: PATH.into(),
+        binding: BINDING,
+    }))
+}
+
+fn folder(scope: Digest) -> Outcome {
+    Outcome::Folder(Ok(Folder {
+        path: PATH.into(),
+        scope,
+    }))
+}
+
+#[test]
+fn tray_connection_waits_for_a_verified_folder_and_an_acknowledged_write() {
+    let mut state = failed(Preferences::default());
+    choose(&mut state, Command::Connect);
+    let waiting = question(&state, 1);
+    assert_eq!(waiting.answer(&state, 1, true), None);
+    assert!(matches!(state.pending(), Some(Operation::Inspect(_))));
+    complete(&mut state, location());
+    assert_eq!(waiting.answer(&state, 1, true), None);
+
+    let shown = question(&state, 2);
+    let body = &shown.current.as_ref().unwrap().body;
+    assert!(body.contains(PATH) && body.contains("Local history stays a separate choice"));
+    assert!(!View::new(&state).description().contains(PATH));
+    state.update(Event::Tick, &[]);
+    assert!(shown.current == Question::new(&state));
+    assert_eq!(shown.answer(&state, 1, true), None);
+    assert_eq!(shown.answer(&state, 2, false), Some(Command::Collapse));
+    let grant = shown.answer(&state, 2, true).unwrap();
+    assert_eq!(grant, Command::Grant);
+    choose(&mut state, grant);
+    choose(&mut state, Command::Collapse);
+    assert_eq!(shown.answer(&state, 2, true), None);
+    assert_eq!(state.prefs.account, Some(BINDING));
+    assert_eq!(state.prefs.history, None);
+    assert_eq!(state.connection.bound, None);
+
+    complete(&mut state, Outcome::Saved(false));
+    assert_eq!(state.connection.bound, None);
+    assert!(commands(&state).contains(&Command::RetryPreferences));
+    assert_eq!(state.connection.account.next(state.clock.now), None);
+    choose(&mut state, Command::RetryPreferences);
+    complete(&mut state, Outcome::Saved(true));
+    let check = state.connection.account.due(state.clock.now).unwrap();
+    assert_eq!(check.action, Action::Refresh);
+    state.update(Event::Started(check), &[]);
+    state.update(Event::Observed(check, Err(Failure::Transport)), &[]);
+    assert_eq!(state.connection.account.next(state.clock.now), None);
+}
+
+#[test]
+fn dismissing_or_replacing_a_preview_invalidates_queued_clicks() {
+    let mut state = failed(Preferences::default());
+    choose(&mut state, Command::Connect);
+    complete(&mut state, location());
+    let account = question(&state, 1);
+
+    choose(&mut state, Command::Connect);
+    complete(&mut state, location());
+    assert_eq!(account.answer(&state, 1, true), None);
+    let account = question(&state, 2);
+    state
+        .connection
+        .preview
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .binding
+        .cli = [8; 32];
+    assert_eq!(account.answer(&state, 2, true), None);
+
+    choose(&mut state, Command::EnableHistory);
+    complete(&mut state, folder(ROOT));
+    let selected = question(&state, 3);
+    let folder = state.history.preview.as_mut().unwrap().as_mut().unwrap();
+    folder.scope = [9; 32];
+    assert_eq!(selected.answer(&state, 3, true), None);
+
+    let changed = question(&state, 4);
+    state
+        .history
+        .preview
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .path
+        .push_str("-other");
+    assert_eq!(changed.answer(&state, 4, true), None);
+    let cancelled = question(&state, 5);
+    let cancel = cancelled.answer(&state, 5, false).unwrap();
+    choose(&mut state, cancel);
+    assert!(state.connection.preview.is_none() && state.history.preview.is_none());
+    assert!(state.pending().is_none());
+    assert!(state.prefs.account.is_none() && state.prefs.history.is_none());
+}
+
+#[test]
+fn only_an_explicit_retry_can_restart_a_failed_inspection() {
+    let mut state = failed(Preferences::default());
+    choose(&mut state, Command::Connect);
+    complete(&mut state, Outcome::Location(Err(Failure::MissingCli)));
+    let failed = question(&state, 1);
+    assert!(
+        failed
+            .current
+            .as_ref()
+            .unwrap()
+            .body
+            .contains("Codex CLI not found")
+    );
+    state.update(Event::Tick, &[]);
+    assert!(state.pending().is_none());
+    assert_eq!(failed.answer(&state, 1, true), Some(Command::Connect));
+
+    choose(&mut state, Command::EnableHistory);
+    complete(&mut state, Outcome::Folder(Err(HistoryError::ScopeChanged)));
+    let retry = question(&state, 2);
+    assert_eq!(retry.answer(&state, 2, true), Some(Command::EnableHistory));
+    assert!(state.pending().is_none());
+    choose(&mut state, Command::EnableHistory);
+    complete(
+        &mut state,
+        Outcome::Folder(Ok(Folder {
+            path: "truncated\0suffix".into(),
+            scope: ROOT,
+        })),
+    );
+    assert_eq!(question(&state, 3).answer(&state, 3, true), None);
+    assert!(state.prefs.history.is_none());
+}
+
+#[test]
+fn local_index_requires_independent_consent_and_explicit_clear() {
+    let mut state = failed(Preferences::default());
+    choose(&mut state, Command::EnableHistory);
+    assert!(matches!(state.pending(), Some(Operation::Folder(_))));
+    complete(&mut state, folder(ROOT));
+    let history = question(&state, 1);
+    let body = &history.current.as_ref().unwrap().body;
+    for disclosure in [
+        PATH,
+        "all accounts",
+        "35 days",
+        "not encrypted",
+        "no prompts",
+    ] {
+        assert!(body.contains(disclosure));
+    }
+    assert!(!tip(&state).contains(PATH));
+    assert!(!View::new(&state).description().contains(PATH));
+
+    let grant = history.answer(&state, 1, true).unwrap();
+    choose(&mut state, grant);
+    choose(&mut state, Command::Collapse);
+    assert!(state.history.plan().is_none());
+    complete(&mut state, Outcome::Saved(true));
+    assert_eq!(state.history.plan().unwrap().scope, ROOT);
+    assert!(state.connection.bound.is_none());
+
+    choose(&mut state, Command::DisableHistory);
+    let clear = question(&state, 2);
+    assert!(
+        clear
+            .current
+            .as_ref()
+            .unwrap()
+            .body
+            .contains("Codex files and your account stay unchanged")
+    );
+    let cancel = clear.answer(&state, 2, false).unwrap();
+    choose(&mut state, cancel);
+    assert_eq!(state.history.plan().unwrap().scope, ROOT);
+    assert!(state.pending().is_none());
+
+    choose(&mut state, Command::DisableHistory);
+    let clear = question(&state, 3);
+    assert_eq!(clear.answer(&state, 2, true), None);
+    let remove = clear.answer(&state, 3, true).unwrap();
+    assert_eq!(remove, Command::ConfirmRemoval);
+    choose(&mut state, remove);
+    choose(&mut state, Command::Collapse);
+    assert!(state.history.plan().is_none());
+    assert!(matches!(state.pending(), Some(Operation::Save(p)) if p.pending_cleanup));
+    complete(&mut state, Outcome::Saved(true));
+    assert_eq!(state.pending(), Some(Operation::ClearIndex));
+    complete(&mut state, Outcome::Cleared(false));
+    assert!(state.history.cleanup_failed && state.prefs.pending_cleanup);
+    assert!(commands(&state).contains(&Command::RetryCleanup));
+    choose(&mut state, Command::RetryCleanup);
+    complete(&mut state, Outcome::Cleared(true));
+    complete(&mut state, Outcome::Saved(true));
+    assert!(state.settled() && state.may_enable_history());
+}
+
+#[test]
+fn changing_the_history_root_discloses_the_rebuild_before_removal() {
+    let mut state = failed(Preferences {
+        history: Some(ROOT),
+        history_paused: true,
+        ..Default::default()
+    });
+    let target = [4; 32];
+    choose(&mut state, Command::EnableHistory);
+    complete(&mut state, folder(target));
+
+    let shown = question(&state, 1);
+    let disclosure = shown.current.as_ref().unwrap();
+    assert!(
+        disclosure
+            .body
+            .contains("removes the previous index and key")
+    );
+    assert_eq!(
+        disclosure.action.as_ref().unwrap().1,
+        "Clear and rebuild index"
+    );
+    let grant = shown.answer(&state, 1, true).unwrap();
+    choose(&mut state, grant);
+    assert!(state.history.plan().is_none());
+    assert_eq!(
+        state.pending(),
+        Some(Operation::Rebuild {
+            previous: ROOT,
+            next: target
+        })
+    );
+    complete(&mut state, Outcome::Rebuilt(Ok(())));
+    assert!(state.history.plan().is_none());
+    complete(&mut state, Outcome::Saved(true));
+    assert_eq!(state.history.plan().unwrap().scope, target);
+}
+
+#[test]
+fn interruption_rejects_both_a_late_choice_and_a_late_folder_result() {
+    for observation in [
+        Desktop {
+            locked: true,
+            ..Default::default()
+        },
+        Desktop {
+            fullscreen: true,
+            ..Default::default()
+        },
+        Desktop {
+            presenting: true,
+            ..Default::default()
+        },
+        Desktop {
+            suspended: true,
+            ..Default::default()
+        },
+        Desktop::default(),
+    ] {
+        let interrupt = || Event::Desktop {
+            observation,
+            external_change: true,
+        };
+        let mut state = failed(Preferences::default());
+        choose(&mut state, Command::EnableHistory);
+        complete(&mut state, folder(ROOT));
+        let shown = question(&state, 1);
+        state.update(interrupt(), &[]);
+        assert_eq!(shown.answer(&state, 1, true), None);
+        assert!(Question::new(&state).is_none());
+        assert!(state.history.preview.is_none());
+        assert!(state.pending().is_none());
+
+        let mut state = failed(Preferences::default());
+        choose(&mut state, Command::Connect);
+        state.update(Event::Accepted(state.pending().unwrap()), &[]);
+        state.update(interrupt(), &[]);
+        state.update(Event::Completed(location()), &[]);
+        assert!(state.connection.preview.is_none());
+        assert!(Question::new(&state).is_none());
+    }
+}
+
+#[test]
+fn recovery_does_not_schedule_hidden_reads_or_automatic_sign_in() {
+    let mut state = failed(Preferences {
+        account: Some(BINDING),
+        ..Default::default()
+    });
+    assert_eq!(state.connection.account.next(state.clock.now), None);
+    assert_eq!(state.label_tick(), None);
+    choose(&mut state, Command::Refresh);
+    let request = state.connection.account.due(state.clock.now).unwrap();
+    assert_eq!(request.action, Action::Refresh);
+    state.update(Event::Started(request), &[]);
+    let signed_out = AccountSnapshot {
+        kind: AccountKind::SignedOut,
+        plan: None,
+        identity: Default::default(),
+        limits: Err(Failure::UnsupportedProvider),
+        activity: None,
+    };
+    state.update(Event::Observed(request, Ok(signed_out)), &[]);
+    assert!(state.connection.signed_out());
+    assert!(tip(&state).contains("Sign in"));
+    assert_eq!(state.connection.account.next(state.clock.now), None);
+    assert!(Question::new(&state).is_none());
+    assert!(commands(&state).contains(&Command::SignIn));
+    choose(&mut state, Command::SignIn);
+    let login = state.connection.account.due(state.clock.now).unwrap();
+    assert_eq!(login.action, Action::SignIn);
+    state.update(Event::Started(login), &[]);
+    assert!(commands(&state).contains(&Command::CancelSignIn));
+    choose(&mut state, Command::CancelSignIn);
+    assert!(state.connection.account.active().is_none());
+
+    let mut state = failed(Preferences {
+        account: Some(BINDING),
+        ..Default::default()
+    });
+    choose(&mut state, Command::Open);
+    assert_eq!(state.connection.account.next(state.clock.now), None);
+    state.update(Event::DrawingFailed(false), &[]);
+    assert_eq!(
+        state.connection.account.next(state.clock.now),
+        Some(Duration::ZERO)
+    );
+    let started = state.connection.account.due(state.clock.now).unwrap();
+    state.update(Event::Started(started), &[]);
+    state.update(Event::DrawingFailed(true), &[]);
+    assert!(state.connection.account.active().is_none());
+    assert_eq!(state.connection.account.next(state.clock.now), None);
+}
+
+#[test]
+fn normal_rendering_and_sample_mode_never_spawn_fallback_consent() {
+    let mut state = failed(Preferences::default());
+    choose(&mut state, Command::Connect);
+    complete(&mut state, location());
+    let pending = question(&state, 1);
+    state.update(Event::DrawingFailed(false), &[]);
+    assert_eq!(pending.answer(&state, 1, true), None);
+    assert!(Question::new(&state).is_none());
+    assert!(state.connection.preview.is_some());
+
+    let mut sample = AppState::new(Some(Sample::Standard), false);
+    sample.update(Event::DrawingFailed(true), &[]);
+    choose(&mut sample, Command::Connect);
+    choose(&mut sample, Command::EnableHistory);
+    assert!(Question::new(&sample).is_none());
+    assert!(sample.pending().is_none());
+}

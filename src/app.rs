@@ -89,6 +89,7 @@ pub(crate) enum Page {
 pub(crate) enum Event {
     Tick,
     ClockChanged,
+    DrawingFailed(bool),
     UsageObserved(Observation),
     HistoryFailed(Ticket, HistoryError),
     Started(Request),
@@ -125,6 +126,7 @@ pub(crate) struct AppState {
     pub(crate) clock: Clock,
     pub(crate) desktop: Desktop,
     pub(crate) exiting: bool,
+    pub(crate) drawing_failed: bool,
     visit: bool,
     held: Option<Presentation>,
     collapsed: bool,
@@ -148,6 +150,10 @@ impl AppState {
 
     pub(crate) fn presentation(&self) -> Presentation {
         presentation(self)
+    }
+
+    pub(crate) fn widget_visible(&self) -> bool {
+        !self.drawing_failed && self.presentation().form != Form::Hidden
     }
 
     fn end_visit(&mut self) {
@@ -207,6 +213,7 @@ impl AppState {
         use Command::*;
 
         match event {
+            Event::DrawingFailed(failed) => self.drawing_failed = failed,
             Event::ClockChanged => self.history.clock_changed(),
             Event::UsageObserved(observed) => self.usage_observed(observed),
             Event::HistoryFailed(ticket, error) => self.history_problem(ticket, error),
