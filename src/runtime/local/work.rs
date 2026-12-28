@@ -14,6 +14,7 @@ use crate::usage::reader::{MAX_RECORDS, Reader, SLICE};
 const MAX_HINTS: usize = 128;
 
 pub(super) struct Task {
+    pub(super) path: PathBuf,
     pub(super) key: Digest,
     pub(super) previous: Option<Checkpoint>,
     pub(super) reader: Reader,
@@ -64,7 +65,9 @@ impl Queue {
             return;
         }
 
-        if self.hints.len() >= MAX_HINTS || path.extension().is_some_and(|s| s == "zst") {
+        // Reserve one slot for a plain reader yielding after a committed slice.
+        let pending = self.hints.len() + usize::from(self.live.is_some());
+        if pending >= MAX_HINTS || path.extension().is_some_and(|s| s == "zst") {
             self.reconcile(home, date);
         } else if !self.hints.iter().any(|p| p == path) {
             self.hints.push_back(path.to_owned());
@@ -160,10 +163,23 @@ impl Queue {
     }
 
     pub(super) fn resume(&mut self, task: Box<Task>, live: bool) {
-        if live {
+        // A newly arrived long file can itself become the backfill.
+        if live && (self.older.is_some() || self.after_older.is_some()) {
             self.live = Some(task);
         } else {
             self.older = Some(task);
+        }
+    }
+
+    pub(super) fn after_commit(&mut self, task: Box<Task>, live: bool) {
+        // Only plain files enter the priority slot. Resume from a verified checkpoint
+        // after other writers have had a turn. Never drop a fragment without progress.
+        if live && self.hints.iter().any(|path| *path != task.path) {
+            if !self.hints.contains(&task.path) {
+                self.hints.push_back(task.path);
+            }
+        } else {
+            self.resume(task, live);
         }
     }
 

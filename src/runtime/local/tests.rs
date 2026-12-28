@@ -828,6 +828,23 @@ fn expired_duplicate_evidence_matches_a_fresh_reload() {
     assert_eq!(observed, settle_at(&mut reopened, later));
 }
 
+fn admit_small_file(history: &mut History, files: &Files) {
+    let path = files
+        .file
+        .with_file_name(NAME.replace("01-00-00", "01-00-01"));
+    let small = record(4097)
+        .replace(":12000,", ":12001,")
+        .replace(":14600}", ":14601}");
+    fs::write(&path, small).unwrap();
+    history.changed(&path);
+    for _ in 0..5 {
+        history.step(now(), || false).unwrap();
+    }
+
+    assert!(history.busy());
+    assert_eq!(history.snapshot()[0].totals.unwrap().tokens % 14_600, 1);
+}
+
 #[test]
 fn an_append_to_backfill_cannot_block_a_second_active_file() {
     let files = Files::new();
@@ -841,23 +858,56 @@ fn an_append_to_backfill_cannot_block_a_second_active_file() {
 
     files.append(&record(4096));
     history.changed(&files.file);
-    let next = files
-        .file
-        .with_file_name(NAME.replace("01-00-00", "01-00-01"));
-    let small = record(4097)
-        .replace(":12000,", ":12001,")
-        .replace(":14600}", ":14601}");
-    fs::write(&next, small).unwrap();
-    history.changed(&next);
-    for _ in 0..5 {
-        history.step(now(), || false).unwrap();
-    }
+    admit_small_file(&mut history, &files);
 
-    assert!(history.busy());
-    assert_eq!(history.snapshot()[0].totals.unwrap().tokens % 14_600, 1);
     assert_eq!(total(&mut history).tokens, 4098 * 14_600 + 1);
     drop(history);
     assert_eq!(total(&mut files.open()).tokens, 4098 * 14_600 + 1);
+}
+
+#[test]
+fn a_large_new_file_yields_to_the_next_live_notification() {
+    let files = Files::new();
+    let mut history = files.open();
+    assert_eq!(total(&mut history).tokens, 0);
+    let content: String = (0..4096).map(record).collect();
+    fs::write(&files.file, content).unwrap();
+    history.changed(&files.file);
+    while history.snapshot()[0].totals.is_none_or(|t| t.tokens == 0) {
+        assert!(history.busy());
+        history.step(now(), || false).unwrap();
+    }
+
+    admit_small_file(&mut history, &files);
+
+    assert_eq!(total(&mut history).tokens, 4097 * 14_600 + 1);
+}
+
+#[test]
+fn two_long_reads_leave_room_for_a_third_file() {
+    let files = Files::new();
+    let content: String = (0..4096).map(record).collect();
+    fs::write(&files.file, content).unwrap();
+    let mut history = files.open();
+    while history.snapshot()[0].totals.is_none() {
+        assert!(history.busy());
+        history.step(now(), || false).unwrap();
+    }
+
+    let second = files
+        .file
+        .with_file_name(NAME.replace("01-00-00", "01-00-02"));
+    let content: String = (5000..9096).map(record).collect();
+    fs::write(&second, content).unwrap();
+    history.changed(&second);
+    for _ in 0..2 {
+        history.step(now(), || false).unwrap();
+    }
+    admit_small_file(&mut history, &files);
+
+    assert_eq!(total(&mut history).tokens, 8193 * 14_600 + 1);
+    drop(history);
+    assert_eq!(total(&mut files.open()).tokens, 8193 * 14_600 + 1);
 }
 
 fn advance_hold(history: &mut History, wall: Timestamp) -> Timestamp {

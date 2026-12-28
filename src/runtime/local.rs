@@ -5,7 +5,7 @@ mod work;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -238,7 +238,7 @@ impl History {
                 self.validate_home()?;
                 self.queue.discovering(&self.home, &cancelled);
             }
-            Work::Start(path, live) => self.begin(&path, live)?,
+            Work::Start(path, live) => self.begin(path, live)?,
             Work::Read(task, live) => self.read(task, live, &cancelled)?,
             Work::Finish => {
                 self.validate_home()?;
@@ -316,9 +316,9 @@ impl History {
         Ok(())
     }
 
-    fn begin(&mut self, path: &Path, live: bool) -> Result<(), HistoryError> {
+    fn begin(&mut self, path: PathBuf, live: bool) -> Result<(), HistoryError> {
         self.validate_home()?;
-        let Some(thread) = owner(path) else {
+        let Some(thread) = owner(&path) else {
             return Ok(());
         };
 
@@ -334,7 +334,7 @@ impl History {
             }
         }
 
-        let (file, id) = match self.home.source(path) {
+        let (file, id) = match self.home.source(&path) {
             Ok(source) => source,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if live {
@@ -349,7 +349,7 @@ impl History {
         };
 
         let key = self.keys.source(&id);
-        if self.queue.active(key, path, live) {
+        if self.queue.active(key, &path, live) {
             return Ok(());
         }
         let Ok(metadata) = file.metadata() else {
@@ -367,6 +367,7 @@ impl History {
             Ok(Some(reader)) => {
                 self.queue.resume(
                     Box::new(Task {
+                        path,
                         key,
                         previous,
                         reader,
@@ -445,7 +446,7 @@ impl History {
 
         if next.state == ScanState::Reading {
             task.previous = Some(next);
-            self.queue.resume(task, live);
+            self.queue.after_commit(task, live);
         }
 
         Ok(())
