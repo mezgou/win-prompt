@@ -116,11 +116,13 @@ pub(super) struct Gateway {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct AccountRead {
+pub(super) struct AccountRead<'a> {
     pub(super) requires_openai_auth: bool,
     pub(super) user_id: Option<String>,
-    pub(super) workspace_routing: Option<Routing>,
-    pub(super) account: Option<Account>,
+    #[serde(borrow)]
+    pub(super) workspace_routing: Option<&'a RawValue>,
+    #[serde(borrow)]
+    pub(super) account: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -162,6 +164,12 @@ pub(super) struct AccountUpdate {
     pub(super) auth_mode: Option<String>,
     pub(super) account_id: Option<String>,
     pub(super) user_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct QuotaOwner {
+    pub(super) account_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -225,7 +233,7 @@ pub(super) struct Credits<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ResetCredits {
-    pub(super) available_count: u64,
+    pub(super) available_count: i64,
 }
 
 #[derive(Deserialize)]
@@ -247,12 +255,12 @@ pub(super) struct Spend<'a> {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Usage<'a> {
     #[serde(borrow)]
-    pub(super) summary: Summary<'a>,
+    pub(super) summary: Option<&'a RawValue>,
     #[serde(borrow)]
     pub(super) daily_usage_buckets: Option<&'a RawValue>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Summary<'a> {
     #[serde(borrow)]
@@ -271,5 +279,5 @@ pub(super) struct Summary<'a> {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Day {
     pub(super) start_date: String,
-    pub(super) tokens: u64,
+    pub(super) tokens: i64,
 }

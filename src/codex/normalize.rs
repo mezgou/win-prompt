@@ -21,8 +21,9 @@ const MAX_FIELD_BYTES: usize = 1024;
 const MAX_DATE_BYTES: usize = 64;
 
 pub(super) fn account(value: &RawValue) -> Result<AccountSnapshot, Failure> {
-    let read: wire::AccountRead = parse(value)?;
-    let kind = match read.account.as_ref().map(|account| account.kind.as_str()) {
+    let read: wire::AccountRead<'_> = object(value)?;
+    let account = read.account.map(object::<wire::Account>).transpose()?;
+    let kind = match account.as_ref().map(|account| account.kind.as_str()) {
         Some("chatgpt") => AccountKind::ChatGpt,
         Some("apiKey") => AccountKind::ApiKey,
         None if read.requires_openai_auth => AccountKind::SignedOut,
@@ -37,13 +38,14 @@ pub(super) fn account(value: &RawValue) -> Result<AccountSnapshot, Failure> {
         activity: None,
     };
     if kind == AccountKind::ChatGpt {
-        snapshot.plan = read
-            .account
+        snapshot.plan = account
             .and_then(|account| account.plan_type)
             .filter(|plan| printable(plan) && plan != "unknown");
         snapshot.identity.user = owner_id(read.user_id)?;
         snapshot.identity.workspace = owner_id(
             read.workspace_routing
+                .map(object::<wire::Routing>)
+                .transpose()?
                 .map(|routing| routing.chatgpt_account_id),
         )?;
     }
@@ -58,7 +60,19 @@ pub(super) struct Quotas {
 }
 
 pub(super) fn limits(value: &RawValue) -> Result<Quotas, Failure> {
-    let read: wire::Limits<'_> = parse(value)?;
+    let read: wire::Limits<'_> = match object(value) {
+        Ok(fields) => fields,
+        Err(error) if value.get().starts_with('{') => {
+            // A duplicate sibling can stop decoding before the owner. Check
+            // only the owner on this error path, rejecting an ambiguous ID.
+            let scope: wire::QuotaOwner = object(value).map_err(|_| Failure::IdentityChanged)?;
+            return Ok(Quotas {
+                workspace: owner_id(scope.account_id)?,
+                limits: Err(error),
+            });
+        }
+        Err(error) => return Err(error),
+    };
     let workspace = read
         .account_id
         .map(parse)
@@ -73,27 +87,29 @@ pub(super) fn limits(value: &RawValue) -> Result<Quotas, Failure> {
 
 fn quota_fields(read: wire::Limits<'_>) -> Result<Limits, Failure> {
     let mut buckets = Vec::new();
+    let ordinary_usage_allowed = optional(read.ordinary_usage_allowed);
+    let available_resets = optional_object::<wire::ResetCredits>(read.rate_limit_reset_credits)
+        .and_then(|credits| u64::try_from(credits.available_count).ok());
 
     if let Some(map) = read.rate_limits_by_limit_id {
         let ById(map) = parse(map)?;
         for (id, value) in map {
-            buckets.push(bucket(Some(id), parse(value)?)?);
+            buckets.push(bucket(Some(id), object(value)?)?);
         }
         // BTreeMap already established lexical order. Preserve that order for other buckets.
         if let Some(index) = buckets.iter().position(|bucket| bucket.id == "codex") {
             buckets[..=index].rotate_right(1);
         }
     } else if let Some(single) = read.rate_limits {
-        buckets.push(bucket(None, parse(single)?)?);
-    } else if read.rate_limit_reset_credits.is_none() && read.ordinary_usage_allowed.is_none() {
+        buckets.push(bucket(None, object(single)?)?);
+    } else if available_resets.is_none() && ordinary_usage_allowed.is_none() {
         return Err(Failure::Protocol);
     }
 
     Ok(Limits {
         buckets,
-        ordinary_usage_allowed: optional(read.ordinary_usage_allowed),
-        available_resets: optional::<wire::ResetCredits>(read.rate_limit_reset_credits)
-            .map(|credits| credits.available_count),
+        ordinary_usage_allowed,
+        available_resets,
     })
 }
 
@@ -116,19 +132,19 @@ fn bucket(key: Option<String>, read: wire::Bucket<'_>) -> Result<Bucket, Failure
         id: key.or(id).unwrap_or_default(),
         name: label(read.limit_name),
         windows,
-        credits: optional::<wire::Credits<'_>>(read.credits).map(|credits| Credits {
+        credits: optional_object::<wire::Credits<'_>>(read.credits).map(|credits| Credits {
             balance: decimal(credits.balance),
             available: optional(credits.has_credits),
             unlimited: optional(credits.unlimited),
         }),
-        spend: optional(read.individual_limit).map(spend),
+        spend: optional_object(read.individual_limit).map(spend),
         spend_control_reached: optional(read.spend_control_reached),
         reached_type: label(read.rate_limit_reached_type),
     })
 }
 
 fn window(slot: Slot, value: Option<&RawValue>) -> Option<Window> {
-    let read: wire::Window<'_> = optional(value)?;
+    let read: wire::Window<'_> = optional_object(value)?;
     let duration_mins = optional::<i64>(read.window_duration_mins)
         .filter(|minutes| *minutes > 0)
         .map(|minutes| minutes as u64);
@@ -167,16 +183,21 @@ fn spend(read: wire::Spend<'_>) -> SpendingLimit {
 }
 
 pub(super) fn activity(value: &RawValue) -> Result<Activity, Failure> {
-    let read: wire::Usage<'_> = parse(value)?;
-    let summary = read.summary;
+    let read: wire::Usage<'_> = object(value)?;
+    let summary = optional_object::<wire::Summary<'_>>(read.summary);
     let daily = optional::<Days>(read.daily_usage_buckets).map(|days| days.0);
+    if summary.is_none() && daily.is_none() {
+        return Err(Failure::Protocol);
+    }
 
+    let summary = summary.unwrap_or_default();
+    let count = |field| u64::try_from(optional::<i64>(field)?).ok();
     Ok(Activity {
-        lifetime_tokens: optional(summary.lifetime_tokens),
-        peak_daily_tokens: optional(summary.peak_daily_tokens),
-        current_streak_days: optional(summary.current_streak_days),
-        longest_streak_days: optional(summary.longest_streak_days),
-        longest_running_turn_sec: optional(summary.longest_running_turn_sec),
+        lifetime_tokens: count(summary.lifetime_tokens),
+        peak_daily_tokens: count(summary.peak_daily_tokens),
+        current_streak_days: count(summary.current_streak_days),
+        longest_streak_days: count(summary.longest_streak_days),
+        longest_running_turn_sec: count(summary.longest_running_turn_sec),
         daily,
     })
 }
@@ -234,6 +255,19 @@ fn optional<'a, T: Deserialize<'a>>(value: Option<&'a RawValue>) -> Option<T> {
     parse(value?).ok()
 }
 
+fn optional_object<'a, T: Deserialize<'a>>(value: Option<&'a RawValue>) -> Option<T> {
+    object(value?).ok()
+}
+
+/// Serde also accepts positional arrays for a derived struct. Every object in
+/// this protocol requires named members. RawValue starts at the first JSON token.
+pub(super) fn object<'a, T: Deserialize<'a>>(value: &'a RawValue) -> Result<T, Failure> {
+    if !value.get().starts_with('{') {
+        return Err(Failure::Protocol);
+    }
+    parse(value)
+}
+
 pub(super) fn parse<'a, T: Deserialize<'a>>(value: &'a RawValue) -> Result<T, Failure> {
     serde_json::from_str(value.get()).map_err(|_| Failure::Protocol)
 }
@@ -284,14 +318,19 @@ impl<'de> Visitor<'de> for Days {
     }
 
     fn visit_seq<S: SeqAccess<'de>>(mut self, mut days: S) -> Result<Self, S::Error> {
-        while let Some(day) = days.next_element::<wire::Day>()? {
-            if self.0.len() >= MAX_DAYS
-                || day.start_date.len() > MAX_DATE_BYTES
-                || !printable(&day.start_date)
-            {
+        while let Some(row) = days.next_element::<&RawValue>()? {
+            if self.0.len() >= MAX_DAYS {
+                return Err(S::Error::custom("daily series is too long"));
+            }
+
+            let day: wire::Day =
+                object(row).map_err(|_| S::Error::custom("invalid daily bucket"))?;
+            if day.start_date.len() > MAX_DATE_BYTES || !printable(&day.start_date) {
                 return Err(S::Error::custom("invalid daily series"));
             }
-            self.0.push((day.start_date, day.tokens));
+            let tokens =
+                u64::try_from(day.tokens).map_err(|_| S::Error::custom("invalid daily count"))?;
+            self.0.push((day.start_date, tokens));
         }
         Ok(self)
     }

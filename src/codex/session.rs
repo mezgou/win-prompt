@@ -7,7 +7,7 @@ use serde_json::json;
 use serde_json::value::RawValue;
 
 use super::login::trusted_authorization_url;
-use super::normalize::{self, parse};
+use super::normalize::{self, object, parse};
 use super::transport::Transport;
 use super::wire::{self, Call};
 use crate::domain::account::{
@@ -58,13 +58,13 @@ impl<T: Transport> Session<'_, T> {
         action: Action,
         open: impl FnOnce(String) -> Result<(), Failure>,
     ) -> Result<AccountSnapshot, Failure> {
-        let init: wire::Initialized = self.call(Call::Initialize, |raw| parse(raw))?;
+        let init: wire::Initialized = self.call(Call::Initialize, |raw| object(raw))?;
         if !matches_home(home, &init.codex_home) {
             return Err(Failure::HomeChanged);
         }
         self.transport.send(json!({"method": "initialized"}))?;
 
-        let gateway: wire::Gateway = self.call(Call::Gateway, |raw| parse(raw))?;
+        let gateway: wire::Gateway = self.call(Call::Gateway, |raw| object(raw))?;
         if gateway.provider_id != "openai" || gateway.required || gateway.error.is_some() {
             return Err(Failure::UnsupportedProvider);
         }
@@ -126,7 +126,7 @@ impl<T: Transport> Session<'_, T> {
     }
 
     fn login(&mut self, open: impl FnOnce(String) -> Result<(), Failure>) -> Result<(), Failure> {
-        let response: wire::Login = self.call(Call::SignIn, |raw| parse(raw))?;
+        let response: wire::Login = self.call(Call::SignIn, |raw| object(raw))?;
         let id = response
             .login_id
             .filter(|id| {
@@ -207,7 +207,7 @@ impl<T: Transport> Session<'_, T> {
         // Only a reply matched to the outstanding request may set a delay.
         let retry: wire::Retry = error
             .data
-            .and_then(|data| parse(data).ok())
+            .and_then(|data| object(data).ok())
             .unwrap_or_default();
         let delay = retry
             .retry_after_ms
@@ -224,6 +224,9 @@ impl<T: Transport> Session<'_, T> {
 
     fn dispatch<'a>(&mut self, frame: &'a [u8]) -> Result<Incoming<'a>, Failure> {
         let text = std::str::from_utf8(frame).map_err(|_| Failure::Protocol)?;
+        if !text.trim_start().starts_with('{') {
+            return Err(Failure::Protocol);
+        }
         let wire::Envelope {
             jsonrpc,
             id,
@@ -243,7 +246,7 @@ impl<T: Transport> Session<'_, T> {
             }),
             (Some(id), None, None, Some(error)) if params.is_none() => Ok(Incoming::Reply {
                 id: parse(id)?,
-                result: Err(parse(error)?),
+                result: Err(object(error)?),
             }),
             (Some(id), Some(method), None, None) => {
                 if !method.get().starts_with('"')
@@ -265,11 +268,11 @@ impl<T: Transport> Session<'_, T> {
                 }
                 match name.as_str() {
                     "account/login/completed" => {
-                        let completed = parse(params.ok_or(Failure::Protocol)?)?;
+                        let completed = object(params.ok_or(Failure::Protocol)?)?;
                         return Ok(Incoming::Completed(completed));
                     }
                     "account/updated" | "account/rateLimits/updated" => {
-                        let update = parse(params.ok_or(Failure::Protocol)?)?;
+                        let update = object(params.ok_or(Failure::Protocol)?)?;
                         self.changes.record(update, name == "account/updated")?;
                     }
                     _ => {}

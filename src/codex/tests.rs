@@ -742,3 +742,226 @@ fn only_matched_errors_can_extend_a_delay() {
     assert_eq!(report.result, Err(Failure::Protocol));
     assert_eq!(report.retry_after, Some(Duration::from_secs(30)));
 }
+
+#[test]
+fn protocol_objects_cannot_be_substituted_with_positional_arrays() {
+    let mut initialize = Peer::default();
+    initialize.reply(1, json!([HOME]));
+    assert_eq!(initialize.refresh(), Err(Failure::Protocol));
+    assert_eq!(initialize.sent.len(), 1);
+
+    let mut gateway = Peer::default();
+    gateway.reply(1, json!({"codexHome":HOME}));
+    gateway.reply(2, json!(["openai", false, null]));
+    assert_eq!(gateway.refresh(), Err(Failure::Protocol));
+    assert_eq!(gateway.sent.len(), 3);
+
+    for invalid in [
+        json!([true, null, null, null]),
+        json!({"requiresOpenaiAuth":true,"account":["chatgpt","pro"]}),
+        json!({
+            "requiresOpenaiAuth":true,
+            "account":{"type":"chatgpt"},
+            "workspaceRouting":["alpha"],
+        }),
+    ] {
+        let mut peer = Peer::connected();
+        peer.reply(3, invalid);
+
+        assert_eq!(peer.refresh(), Err(Failure::Protocol));
+        assert_eq!(peer.sent.len(), 4);
+    }
+}
+
+#[test]
+fn login_requires_named_fields_before_any_handoff() {
+    let mut peer = Peer::connected();
+    peer.reply(3, json!({"account":null,"requiresOpenaiAuth":true}));
+    let issuer = "https://auth.openai.com/oauth/authorize";
+    let callback = "http://127.0.0.1:41234/auth/callback";
+    let url = format!("{issuer}?redirect_uri={callback}");
+    peer.reply(4, json!(["chatgpt", "pending", url]));
+    let mut opened = false;
+
+    let result = read(&mut peer, Path::new(HOME), Action::SignIn, |_| {
+        opened = true;
+        Ok(())
+    });
+
+    assert!(!opened);
+    assert_eq!(result.result, Err(Failure::Protocol));
+}
+
+#[test]
+fn positional_fault_data_never_imposes_a_retry_interval() {
+    let mut peer = Peer::connected();
+    peer.failure(3, -32000, json!([0, 600]));
+
+    let result = read(
+        &mut peer,
+        Path::new(HOME),
+        Action::Refresh,
+        |_| unreachable!(),
+    );
+
+    assert_eq!(result.result, Err(Failure::Service));
+    assert_eq!(result.retry_after, None);
+}
+
+#[test]
+fn duplicate_quota_members_cannot_hide_a_changed_owner() {
+    for frame in [
+        br#"{"id":4,"result":{"accountId":"alpha","account\u0049d":"beta","rateLimits":{}}}"#
+            .as_slice(),
+        br#"{"id":4,"result":{"rateLimits":{},"rateLimits":{},"accountId":"beta"}}"#,
+        br#"{"id":4,"result":{"rateLimits":{},"rateLimits":{},"accountId":42}}"#,
+    ] {
+        let mut peer = Peer::connected();
+        peer.reply(3, scoped_account("alpha"));
+        peer.frames.push_back(Ok(frame.to_vec()));
+        peer.reply(5, scoped_account("alpha"));
+
+        assert_eq!(peer.refresh(), Err(Failure::IdentityChanged));
+    }
+}
+
+#[test]
+fn duplicate_non_identity_members_only_disable_the_damaged_read() {
+    let mut peer = Peer::connected();
+    peer.reply(3, scoped_account("alpha"));
+    peer.frames.push_back(Ok(
+        br#"{"id":4,"result":{"rateLimits":{},"rateLimits":{},"accountId":"alpha"}}"#.to_vec(),
+    ));
+    peer.reply(5, scoped_account("alpha"));
+
+    let snapshot = peer.refresh().unwrap();
+
+    assert_eq!(snapshot.limits.err(), Some(Failure::Protocol));
+    assert_eq!(snapshot.identity.workspace.as_deref(), Some("alpha"));
+}
+
+#[test]
+fn positional_login_notifications_cannot_complete_a_pending_sign_in() {
+    let mut peer = signing_in();
+    peer.push(json!({"method":"account/login/completed", "params":["pending",true]}));
+
+    let result = read(&mut peer, Path::new(HOME), Action::SignIn, |_| Ok(()));
+
+    assert_eq!(result.result, Err(Failure::Protocol));
+    assert_eq!(peer.sent[5]["method"], "account/login/cancel");
+    assert_eq!(peer.sent[5]["params"], json!({"loginId":"pending"}));
+}
+
+#[test]
+fn whitespace_before_named_members_is_valid_json() {
+    let mut peer = Peer::default();
+    let init = format!(
+        "  {{ \"id\":1,\"result\":  {{\"codexHome\":{}}} }}",
+        json!(HOME)
+    );
+    peer.frames.push_back(Ok(init.into_bytes()));
+    peer.reply(2, json!({"providerId":"openai","required":false}));
+    peer.reply(3, json!({"account":null, "requiresOpenaiAuth":true}));
+
+    assert_eq!(peer.refresh().unwrap().kind, AccountKind::SignedOut);
+}
+
+#[test]
+fn invalid_top_level_values_do_not_fabricate_an_empty_quota() {
+    for value in [
+        json!({"ordinaryUsageAllowed": "yes"}),
+        json!({"rateLimitResetCredits":{"availableCount":-1}}),
+        json!({"rateLimitResetCredits":{"availableCount":u64::MAX}}),
+    ] {
+        assert_eq!(with_limits(value).limits.err(), Some(Failure::Protocol));
+    }
+
+    let valid = with_limits(json!({
+        "ordinaryUsageAllowed":false,
+        "rateLimitResetCredits":{"availableCount":u64::MAX},
+    }))
+    .limits
+    .unwrap();
+
+    assert_eq!(valid.ordinary_usage_allowed, Some(false));
+    assert_eq!(valid.available_resets, None);
+}
+
+fn with_activity(value: Value) -> crate::domain::account::Activity {
+    let mut peer = Peer::authenticated();
+    peer.reply(4, json!({"rateLimits":{}}));
+    peer.reply(5, value);
+    peer.reply(6, account("one"));
+
+    let snapshot = read(
+        &mut peer,
+        Path::new(HOME),
+        Action::Activity,
+        |_| unreachable!(),
+    )
+    .result
+    .unwrap();
+
+    snapshot.activity.unwrap().unwrap()
+}
+
+#[test]
+fn activity_counts_must_be_nonnegative_and_fit_the_wire_type() {
+    let activity = with_activity(json!({
+        "summary": {
+            "lifetimeTokens":u64::MAX,
+            "peakDailyTokens":i64::MAX,
+            "currentStreakDays":-1,
+            "longestStreakDays":0,
+            "longestRunningTurnSec":1_u64 << 63,
+        },
+        "dailyUsageBuckets":[{"startDate":"2024-01-01","tokens":u64::MAX}],
+    }));
+
+    assert_eq!(activity.lifetime_tokens, None);
+    assert_eq!(activity.peak_daily_tokens, Some(i64::MAX as u64));
+    assert_eq!(activity.current_streak_days, None);
+    assert_eq!(activity.longest_streak_days, Some(0));
+    assert_eq!(activity.longest_running_turn_sec, None);
+    assert_eq!(activity.daily, None);
+}
+
+#[test]
+fn damaged_activity_summary_does_not_discard_valid_service_dates() {
+    let activity = with_activity(json!({
+        "summary":false,
+        "dailyUsageBuckets":[{"startDate":"2024-02-29","tokens":7}],
+    }));
+
+    assert_eq!(activity.lifetime_tokens, None);
+    assert_eq!(activity.daily, Some(vec![("2024-02-29".into(), 7)]));
+}
+
+#[test]
+fn arrays_do_not_define_optional_quota_measurements_or_daily_rows() {
+    let limits = with_limits(json!({
+        "rateLimits":{
+            "primary":[10,300,null],
+            "secondary":{"usedPercent":20},
+            "credits":["2",true,false],
+            "individualLimit":["4","2","usd",50,null],
+        },
+        "rateLimitResetCredits":[2],
+    }))
+    .limits
+    .unwrap();
+
+    let bucket = &limits.buckets[0];
+    assert_eq!(bucket.windows.len(), 1);
+    assert_eq!(bucket.windows[0].remaining, Some(80));
+    assert!(bucket.credits.is_none() && bucket.spend.is_none());
+    assert_eq!(limits.available_resets, None);
+
+    let activity = with_activity(json!({
+        "summary":{"lifetimeTokens":7},
+        "dailyUsageBuckets":[["2024-02-29",7]],
+    }));
+
+    assert_eq!(activity.lifetime_tokens, Some(7));
+    assert_eq!(activity.daily, None);
+}
