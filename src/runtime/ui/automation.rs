@@ -136,3 +136,123 @@ impl Ui {
 #[cfg(test)]
 #[path = "../../../tests/support/automation.rs"]
 mod external;
+
+#[cfg(test)]
+mod tests {
+    use windows::core::Result;
+
+    use super::*;
+    use crate::app::connection::Location;
+    use crate::app::history::Folder;
+    use crate::app::preferences::{Operation, Outcome};
+    use crate::app::{AppState, Binding, Page, Preferences};
+    use crate::platform::accessibility::desktop;
+    use crate::render::Text;
+    use crate::runtime::ui::{fit_view, visible_command};
+
+    fn loaded(prefs: Preferences) -> AppState {
+        let mut state = AppState::default();
+        state.update(Event::Accepted(Operation::Read), &[]);
+        state.update(Event::Completed(Outcome::Read(Ok(prefs), Some(false))), &[]);
+        state
+    }
+
+    #[test]
+    fn dismissing_tray_removal_returns_focus_to_a_real_summary_target() -> Result<()> {
+        desktop::create(|_| {
+            let mut state = loaded(Preferences {
+                history: Some([1; 32]),
+                ..Default::default()
+            });
+            state.update(Event::Command(Command::DisableHistory), &[]);
+            state.update(Event::Escape, &[]);
+            let mut view = View::new(&state);
+            let mut layout = Layout::measure(&view, &mut Text::new()?)?;
+            assert!(visible_command(&layout, Some(Command::DisableHistory)).is_none());
+
+            fit_view(&mut state, &mut view, &mut layout, 234.0, 0.0);
+            let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
+
+            assert_eq!(state.page, Page::Summary);
+            assert_eq!(tree.focus, Some(2));
+            assert_eq!(state.focus, Some(Command::Account));
+            assert!(!state.prefs.pending_cleanup);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_failed_save_retires_focus_on_both_permission_buttons() -> Result<()> {
+        desktop::create(|_| {
+            let folder = Folder {
+                path: "Synthetic history folder".into(),
+                scope: [1; 32],
+            };
+            let location = Location {
+                path: "Synthetic Codex folder".into(),
+                binding: Binding {
+                    home: [2; 32],
+                    cli: [3; 32],
+                },
+            };
+            let mut text = Text::new()?;
+
+            for (open, reply, grant) in [
+                (
+                    Command::EnableHistory,
+                    Outcome::Folder(Ok(folder)),
+                    Command::GrantHistory,
+                ),
+                (
+                    Command::Connect,
+                    Outcome::Location(Ok(location)),
+                    Command::Grant,
+                ),
+            ] {
+                let mut state = loaded(Preferences::default());
+                state.update(Event::Command(open), &[]);
+                let page = state.page;
+                state.update(Event::Accepted(state.pending().unwrap()), &[]);
+                state.update(Event::Completed(reply), &[]);
+                let before = Layout::measure(&View::new(&state), &mut text)?;
+                let id = identifier(Some(grant), 0);
+                let focus = input(&before, Action::Focus(id)).unwrap();
+                state.update(focus, &before.tabs);
+                assert_eq!(state.focus, Some(grant));
+
+                state.update(Event::Command(Command::Lock), &[]);
+                let save = state.pending().unwrap();
+                assert!(matches!(save, Operation::Save(_)));
+                state.update(Event::Accepted(save), &[]);
+                state.update(Event::Completed(Outcome::Saved(false)), &[]);
+                let mut view = View::new(&state);
+                let mut layout = Layout::measure(&view, &mut text)?;
+                fit_view(&mut state, &mut view, &mut layout, 234.0, 0.0);
+                let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
+
+                assert_eq!(state.page, page);
+                assert!(visible_command(&layout, Some(grant)).is_none());
+                assert!(input(&layout, Action::Invoke(id)).is_none());
+                assert_eq!(tree.focus, Some(6));
+                state.update(Event::Focus(grant), &layout.tabs);
+                assert_eq!(state.focus, Some(Command::Back));
+
+                state.update(Event::Command(Command::RetryPreferences), &layout.tabs);
+                state.update(Event::Accepted(state.pending().unwrap()), &layout.tabs);
+                state.update(Event::Completed(Outcome::Saved(true)), &layout.tabs);
+                let mut view = View::new(&state);
+                let mut layout = Layout::measure(&view, &mut text)?;
+                fit_view(&mut state, &mut view, &mut layout, 234.0, 0.0);
+                assert!(input(&layout, Action::Invoke(id)).is_some());
+
+                let action = visible_command(&layout, state.focus).unwrap();
+                state.update(Event::Command(action), &layout.tabs);
+
+                assert_eq!(state.page, Page::Summary);
+                assert!(state.prefs.history.is_none());
+                assert!(state.prefs.account.is_none());
+            }
+            Ok(())
+        })
+    }
+}

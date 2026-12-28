@@ -80,6 +80,28 @@ fn sample(state: &AppState, sequence: u64) -> Observation {
 }
 
 #[test]
+fn cancelling_removal_restores_each_opener_in_order() {
+    for opener in [Command::Cost, Command::Tokens] {
+        let mut state = enabled();
+        state.update(Event::UsageObserved(sample(&state, 1)), &[]);
+        state.update(Event::Command(opener), &[]);
+        state.update(Event::Command(Command::DisableHistory), &[]);
+        assert_eq!(state.page, Page::HistoryRemoval);
+        assert_eq!(state.focus, Some(Command::Back));
+
+        state.update(Event::Escape, &[]);
+        assert_eq!(state.page, Page::Usage);
+        assert_eq!(state.focus, Some(Command::DisableHistory));
+
+        state.update(Event::Command(Command::Back), &[]);
+        assert_eq!(state.page, Page::Summary);
+        assert_eq!(state.focus, Some(opener));
+        assert_eq!(state.prefs.history, Some(ROOT));
+        assert!(state.pending().is_none());
+    }
+}
+
+#[test]
 fn local_access_requires_its_own_durable_approval() {
     let mut state = load(Preferences::default());
     assert!(state.may_enable_history());
@@ -224,6 +246,39 @@ fn changed_home_pauses_across_restart_and_new_consent_cannot_mix_indices() {
 }
 
 #[test]
+fn an_in_flight_rebuild_cannot_carry_removal_consent_to_a_different_folder() {
+    let mut state = load(Preferences {
+        history: Some(ROOT),
+        history_paused: true,
+        ..Default::default()
+    });
+    let next = [2; 32];
+    consent(&mut state, next);
+    let rebuild = state.pending().unwrap();
+    assert_eq!(
+        rebuild,
+        Operation::Rebuild {
+            previous: ROOT,
+            next
+        }
+    );
+    state.update(Event::Accepted(rebuild), &[]);
+
+    state.update(Event::Command(Command::DisableHistory), &[]);
+    state.update(Event::Completed(Outcome::Rebuilt(Ok(()))), &[]);
+    state.update(Event::Command(Command::ConfirmRemoval), &[]);
+
+    assert_eq!(state.prefs.history, Some(next));
+    assert!(!state.prefs.pending_cleanup);
+    assert_eq!(state.page, Page::Usage);
+    finish(&mut state, Outcome::Saved(true));
+    assert!(state.may_clear_history());
+    state.update(Event::Command(Command::DisableHistory), &[]);
+    assert_eq!(state.page, Page::HistoryRemoval);
+    assert_eq!(state.focus, Some(Command::Back));
+}
+
+#[test]
 fn failed_or_interrupted_rebuild_does_not_schedule_a_blind_cleanup() {
     let mut state = enabled();
     let ticket = state.history.ticket;
@@ -240,6 +295,7 @@ fn failed_or_interrupted_rebuild_does_not_schedule_a_blind_cleanup() {
     assert!(interrupted.may_enable_history());
     assert!(interrupted.history.plan().is_none());
     assert!(!state.may_enable_history());
+    assert!(!state.may_clear_history());
 
     finish(
         &mut state,
@@ -247,6 +303,7 @@ fn failed_or_interrupted_rebuild_does_not_schedule_a_blind_cleanup() {
     );
     assert!(state.settled());
     assert!(state.may_enable_history());
+    assert!(state.may_clear_history());
     assert_eq!(View::new(&state).local.title, "Rebuild incomplete");
     assert_eq!(state.prefs.history, Some(ROOT));
     assert!(state.prefs.history_paused);

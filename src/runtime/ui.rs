@@ -407,7 +407,7 @@ impl Ui {
                     Key::Tab(forward) => Event::Tab(forward),
                     Key::Arrow(forward) => Event::Arrow(forward),
                     Key::Escape => Event::Escape,
-                    Key::Invoke => match self.state.focus {
+                    Key::Invoke => match visible_command(&self.layout, self.state.focus) {
                         Some(command) => Event::Command(command),
                         None => return Effect::None,
                     },
@@ -694,21 +694,23 @@ impl Ui {
             return Ok(());
         }
 
-        let refresh = std::mem::take(&mut self.refresh_view) || self.view.is_none();
-        let projection = refresh.then(|| View::new(&self.state));
+        let work = self.monitor.work;
+        let width = (work.right - work.left) as f32 / self.scale();
+        let height = (work.bottom - work.top) as f32 / self.scale();
+        let area_changed = self.available != (width, height);
+        let refresh = std::mem::take(&mut self.refresh_view) || self.view.is_none() || area_changed;
+        let projection = refresh
+            .then(|| View::new(&self.state))
+            .filter(|view| area_changed || self.view.as_ref() != Some(view));
         if refresh {
             let now = self.state.clock.now.unix;
             self.next_label = self.state.label_tick().map(|delay| {
                 now.saturating_add(i64::try_from(delay.as_secs()).unwrap_or(i64::MAX))
             });
         }
-        let view = projection.as_ref().or(self.view.as_ref()).ok_or(E_FAIL)?;
-        let work = self.monitor.work;
-        let width = (work.right - work.left) as f32 / self.scale();
-        let height = (work.bottom - work.top) as f32 / self.scale();
-        let changed =
-            (refresh && self.view.as_ref() != Some(view)) || self.available != (width, height);
-        if changed {
+
+        let changed = projection.is_some();
+        if let Some(mut view) = projection {
             if let Some(problem) = self.state.persistence.problem {
                 self.tray.update(problem.label());
             } else {
@@ -726,21 +728,27 @@ impl Ui {
                 None => self.text.insert(Text::new()?),
             };
             let mut next = Layout::measure_in(
-                view,
+                &view,
                 text,
                 (width, height),
                 self.display.text,
                 !self.display.contrast,
             )?;
-            let animate = self.display.animations && self.available == (width, height);
+            let animate = self.display.animations && !area_changed;
             self.available = (width, height);
             let limit = if view.page == crate::app::Page::Summary {
                 height
             } else {
                 height.min(480.0)
             };
-            next.fit(limit, offset, view.focus);
-            if animate && previous.is_some_and(|old| old.changes_form(view)) {
+            fit_view(&mut self.state, &mut view, &mut next, limit, offset);
+            self.pressed = if same {
+                visible_command(&next, self.pressed)
+            } else {
+                None
+            };
+
+            if animate && previous.is_some_and(|old| old.changes_form(&view)) {
                 let anchor = &self.state.prefs.anchor;
                 self.motion.change_form(
                     self.start.elapsed(),
@@ -761,10 +769,12 @@ impl Ui {
                 self.hover = None;
             }
             self.layout = next;
+            self.view = Some(view);
             self.host.scrolling(self.layout.scrollable());
             self.paint = true;
         }
 
+        let view = self.view.as_ref().ok_or(E_FAIL)?;
         let layout = &self.layout;
         let anchor = self
             .drag
@@ -812,15 +822,33 @@ impl Ui {
             self.publish(view, radius);
             self.scrolled = false;
         }
-        if changed && projection.is_some() {
-            self.view = projection;
-        }
         if self.retry_render {
             self.retry_render = false;
             self.dispatch(Event::DrawingFailed(false));
         }
         Ok(())
     }
+}
+
+fn visible_command(layout: &Layout, command: Option<Command>) -> Option<Command> {
+    let command = command?;
+    let target = layout.targets.iter().find(|t| t.command == Some(command))?;
+    layout.visible(target.bounds)?;
+    Some(command)
+}
+
+fn fit_view(state: &mut AppState, view: &mut View, layout: &mut Layout, height: f32, offset: f32) {
+    // A worker reply or Back can remove the focused action. Restore the fixed
+    // header before scrolling so paint, keyboard input and UIA agree at once.
+    if let Some(command) = view.focus
+        && !layout.targets.iter().any(|t| t.command == Some(command))
+        && let Some(&first) = layout.tabs.first()
+    {
+        state.update_at(Event::Focus(first), &layout.tabs, state.clock.clone());
+        view.focus = state.focus;
+    }
+
+    layout.fit(height, offset, view.focus);
 }
 
 fn system_zone() -> TimeZone {

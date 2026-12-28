@@ -174,7 +174,10 @@ impl AppState {
     }
 
     pub(crate) fn may_clear_history(&self) -> bool {
+        // A rebuild can replace the index under an open removal prompt.
+        // Require a new decision once the destination has settled.
         !self.prefs.pending_cleanup
+            && self.history.rebuild.is_none()
             && !self.desktop.suppressed()
             && self.persistence.writable()
             && self.sample.is_none()
@@ -227,7 +230,9 @@ impl AppState {
     fn finish_history_consent(&mut self) {
         self.history.invalidate();
         self.page = Page::Usage;
-        self.opener = Some(Command::Tokens);
+        if !self.history.from_details {
+            self.opener = Some(Command::Tokens);
+        }
         self.focus = Some(Command::Back);
     }
 

@@ -172,7 +172,14 @@ impl AppState {
 
         self.visit = true;
         self.collapsed = false;
-        self.opener = Some(command);
+        // A nested history prompt returns to Usage first. Keep the summary
+        // button that opened it, even when the folder inspection is retried.
+        if !matches!(command, Command::EnableHistory | Command::DisableHistory)
+            || !self.history.from_details
+        {
+            self.opener = Some(command);
+        }
+
         self.page = match command {
             Command::Account => Page::Account,
             Command::Connect => Page::Consent,
@@ -307,11 +314,15 @@ impl AppState {
                 }
             }
             Event::Hold(hold) => self.held = hold.then(|| self.presentation()),
-            Event::Focus(command) if self.visit => self.focus = Some(command),
             Event::Focus(command)
-                if tabs.contains(&command) && self.presentation().form != Form::Hidden =>
+                if tab_position(tabs, command).is_some()
+                    && self.presentation().form != Form::Hidden =>
             {
-                let effect = self.open(Open);
+                let effect = if self.visit {
+                    Effect::None
+                } else {
+                    self.open(Open)
+                };
                 if command != Open {
                     self.focus = Some(command);
                 }
@@ -344,9 +355,12 @@ impl AppState {
                 if matches!(self.page, Page::HistoryConsent | Page::HistoryRemoval)
                     && self.history.from_details =>
             {
+                self.focus = Some(if self.page == Page::HistoryRemoval {
+                    DisableHistory
+                } else {
+                    EnableHistory
+                });
                 self.page = Page::Usage;
-                self.focus = self.opener.take();
-                self.opener = Some(Tokens);
             }
             Event::Command(Back) | Event::Escape if self.page != Page::Summary => {
                 self.connection.dismiss();
@@ -375,7 +389,7 @@ impl AppState {
             Event::Command(Lock) => self.prefs.locked = !self.prefs.locked,
             Event::Command(Reset) => self.prefs.anchor = Anchor::default(),
             Event::Tab(forward) if self.visit && !tabs.is_empty() => {
-                let current = tabs.iter().position(|&item| self.focus == Some(item));
+                let current = self.focus.and_then(|focus| tab_position(tabs, focus));
                 let next = match current {
                     Some(i) => adjacent(i, tabs.len(), forward),
                     None if forward => 0,
@@ -405,6 +419,19 @@ impl AppState {
         }
         Effect::None
     }
+}
+
+/// UI Automation can focus an unselected radio. Its group still has one tab stop.
+fn tab_position(tabs: &[Command], target: Command) -> Option<usize> {
+    use Command::{Bucket, Select};
+
+    tabs.iter().position(|&tab| {
+        tab == target
+            || matches!(
+                (tab, target),
+                (Select(_), Select(_)) | (Bucket(_), Bucket(_))
+            )
+    })
 }
 
 fn adjacent(i: usize, len: usize, forward: bool) -> usize {
@@ -469,6 +496,26 @@ mod tests {
         state.command(Open);
         state.update(Event::Escape, &[]);
         assert_eq!(state.presentation().form, Form::Hidden);
+    }
+
+    #[test]
+    fn automation_can_focus_an_unselected_radio_without_changing_the_selection() {
+        let mut state = AppState::new(Some(view::Sample::Standard), false);
+        state.observe(true, false);
+        let tabs = [Account, Collapse, Select(Period::Today), Tokens, Cost];
+
+        let target = Select(Period::SevenDays);
+        let effect = state.update(Event::Focus(target), &tabs);
+
+        assert_eq!(effect, Effect::Activate);
+        assert_eq!(state.focus, Some(target));
+        assert_eq!(state.prefs.period, Period::Today);
+        state.update(Event::Tab(true), &tabs);
+        assert_eq!(state.focus, Some(Tokens));
+        state.update(Event::Focus(target), &tabs);
+        state.update(Event::Tab(false), &tabs);
+        assert_eq!(state.focus, Some(Collapse));
+        assert_eq!(state.prefs.period, Period::Today);
     }
 
     #[test]
