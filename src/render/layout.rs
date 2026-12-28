@@ -4,6 +4,7 @@ mod compact;
 mod expanded;
 mod viewport;
 
+use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::Result;
 
 use super::text::{Label, Style, Text};
@@ -65,8 +66,8 @@ pub(super) enum Paint {
     Ring(u8),
     Divider,
     Selector,
-    Period,
     Raised,
+    Period,
 }
 
 pub(super) struct Element {
@@ -91,15 +92,36 @@ pub(crate) struct Layout {
     pub(crate) tabs: Vec<Command>,
     pub(super) elements: Vec<Element>,
     viewport: viewport::Viewport,
+    side: f32,
 }
 
 impl Layout {
+    #[cfg(test)]
     pub(crate) fn measure(view: &View, text: &mut Text) -> Result<Self> {
+        Self::measure_in(view, text, (1920.0, 1080.0), 1.0, true)
+    }
+
+    /// The work area is in monitor DIP. Windows text size only affects type
+    /// and the space it needs, independently of pixel density.
+    pub(crate) fn measure_in(
+        view: &View,
+        text: &mut Text,
+        work: (f32, f32),
+        text_scale: f32,
+        provider_logo: bool,
+    ) -> Result<Self> {
+        if [work.0, work.1, text_scale]
+            .into_iter()
+            .any(|v| !v.is_finite() || v < 1.0)
+        {
+            return Err(E_INVALIDARG.into());
+        }
+        text.set_scale(text_scale);
         let mut layout = Layout::default();
         if view.compact {
-            layout.compact(view, text)?;
+            layout.compact(view, text, work, provider_logo)?;
         } else {
-            layout.expanded(view, text)?;
+            layout.expanded(view, text, work, provider_logo)?;
         }
 
         let buckets = || {
@@ -125,9 +147,10 @@ impl Layout {
         if self.width <= 0.0 || self.height <= 0.0 {
             return None;
         }
-        let x = point.0.clamp(self.radius, self.width - self.radius);
-        let y = point.1.clamp(self.radius, self.height - self.radius);
-        if (x - point.0).hypot(y - point.1) > self.radius {
+        let radius = self.radius.min(self.width / 2.0).min(self.height / 2.0);
+        let x = point.0.clamp(radius, self.width - radius);
+        let y = point.1.clamp(radius, self.height - radius);
+        if (x - point.0).hypot(y - point.1) > radius {
             return None;
         }
         self.targets
@@ -161,18 +184,17 @@ impl Layout {
         );
     }
 
-    fn line(
-        &mut self,
-        text: &mut Text,
-        title: &str,
-        style: Style,
-        bounds: Box2,
-        ink: Ink,
-    ) -> Result<()> {
-        self.label(text.measure(title, style, None)?, bounds, ink, false);
-        Ok(())
+    fn body(&self) -> f32 {
+        self.width - 2.0 * self.side
+    }
+
+    fn row(&self, y: f32, height: f32) -> Box2 {
+        Box2::new(self.side, y, self.body(), height)
     }
 }
+
+#[cfg(test)]
+mod adaptation;
 
 #[cfg(test)]
 mod tests {

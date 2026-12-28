@@ -3,11 +3,11 @@
 use super::{Box2, Layout};
 use crate::app::Command;
 
-const TOP: f32 = 60.0;
 const BOTTOM: f32 = 16.0;
 
 #[derive(Default)]
 pub(super) struct Viewport {
+    pub(super) top: f32,
     pub(super) offset: f32,
     pub(super) range: f32,
 }
@@ -15,7 +15,7 @@ pub(super) struct Viewport {
 impl Layout {
     pub(crate) fn fit(&mut self, max_height: f32, offset: f32, focus: Option<Command>) {
         let total = self.height;
-        self.height = total.min(max_height.max(TOP + BOTTOM + 1.0));
+        self.height = total.min(max_height.max(self.viewport.top + BOTTOM + 1.0));
         self.viewport.range = (total - self.height).max(0.0);
         self.viewport.offset = offset.clamp(0.0, self.viewport.range);
 
@@ -60,11 +60,11 @@ impl Layout {
     }
 
     pub(crate) fn reveal_offset(&self, row: Box2) -> f32 {
-        if row.y < TOP || !self.scrollable() {
+        if row.y < self.viewport.top || !self.scrollable() {
             return self.offset();
         }
 
-        let start = row.y - self.offset() - TOP - 4.0;
+        let start = row.y - self.offset() - self.viewport.top - 4.0;
         let end = row.y + row.h - self.offset() - self.height + BOTTOM + 4.0;
         let amount = if start < 0.0 {
             start
@@ -75,19 +75,20 @@ impl Layout {
     }
 
     pub(crate) fn visible(&self, mut bounds: Box2) -> Option<Box2> {
-        if self.viewport.range == 0.0 || bounds.y < TOP {
+        if self.viewport.range == 0.0 || bounds.y < self.viewport.top {
             return Some(bounds);
         }
         bounds.y -= self.offset();
         let bottom = (bounds.y + bounds.h).min(self.height - BOTTOM);
-        bounds.y = bounds.y.max(TOP);
+        bounds.y = bounds.y.max(self.viewport.top);
         bounds.h = bottom - bounds.y;
         (bounds.h > 0.0).then_some(bounds)
     }
 
     pub(in crate::render) fn clip(&self) -> Option<Box2> {
+        let top = self.viewport.top;
         (self.viewport.range > 0.0)
-            .then(|| Box2::new(0.0, TOP, self.width, self.height - TOP - BOTTOM))
+            .then(|| Box2::new(0.0, top, self.width, self.height - top - BOTTOM))
     }
 
     pub(in crate::render) fn thumb(&self) -> Option<Box2> {

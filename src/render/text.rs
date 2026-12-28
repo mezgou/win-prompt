@@ -7,9 +7,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_CLUSTER_METRICS, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG_WEIGHT,
     DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
-    IDWriteTextLayout4, IDWriteTypography,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS,
+    DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
+    IDWriteTextLayout, IDWriteTextLayout4, IDWriteTypography,
 };
 use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 
@@ -30,6 +30,7 @@ pub(super) enum Style {
     Value,
     Header,
     Button,
+    Action,
     Body,
     Heading,
 }
@@ -46,7 +47,7 @@ impl Style {
             Self::Selected => (0, 12.0, 650, 0.0),
             Self::Value => (2, 24.0, 550, -0.75),
             Self::Header => (1, 16.0, 600, -0.4),
-            Self::Button => (1, 14.0, 600, 0.0),
+            Self::Button | Self::Action => (1, 14.0, 600, 0.0),
             Self::Body => (1, 14.0, 400, 0.0),
             Self::Heading => (1, 22.0, 600, -0.5),
         }
@@ -58,6 +59,7 @@ pub(super) struct Label {
     pub(super) layout: IDWriteTextLayout,
     pub(super) width: f32,
     pub(super) height: f32,
+    pub(super) lines: u32,
 }
 
 struct Entry {
@@ -71,6 +73,7 @@ pub(crate) struct Text {
     factory: IDWriteFactory,
     tabular: IDWriteTypography,
     variable: [bool; 3],
+    scale: f32,
     advances: Vec<(Style, f32)>,
     cache: VecDeque<Entry>,
 }
@@ -102,6 +105,7 @@ impl Text {
                 factory,
                 tabular,
                 variable,
+                scale: 1.0,
                 advances: Vec::new(),
                 cache: VecDeque::new(),
             })
@@ -109,13 +113,25 @@ impl Text {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.advances.clear();
         self.cache.clear();
+    }
+
+    pub(super) fn set_scale(&mut self, scale: f32) {
+        if self.scale != scale {
+            self.clear();
+            self.advances.clear();
+            self.scale = scale;
+        }
+    }
+
+    pub(super) fn scale(&self) -> f32 {
+        self.scale
     }
 
     #[cfg(test)]
     pub(super) fn use_fallback(&mut self) {
         self.clear();
+        self.advances.clear();
         self.variable = [false; 3];
     }
 
@@ -164,11 +180,13 @@ impl Text {
                 DWRITE_FONT_WEIGHT(weight),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                size,
+                size * self.scale,
                 w!("en-US"),
             )?;
             if wrap.is_none() {
                 format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            } else if style == Style::Action {
+                format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             }
 
             let layout =
@@ -188,7 +206,7 @@ impl Text {
                 extended.SetFontAxisValues(&[axis(weight as f32)], all)?;
             }
             if tracking != 0.0 {
-                extended.SetCharacterSpacing(0.0, tracking, 0.0, all)?;
+                extended.SetCharacterSpacing(0.0, tracking * self.scale, 0.0, all)?;
             }
             Ok(extended)
         }
@@ -238,7 +256,9 @@ impl Text {
             };
             if is_digit(&run[0]) {
                 // SAFETY: Each run contains only consecutive ASCII digits from this layout.
-                unsafe { layout.SetCharacterSpacing(0.0, style.font().3, min, range)? };
+                unsafe {
+                    layout.SetCharacterSpacing(0.0, style.font().3 * self.scale, min, range)?
+                };
             }
             index += range.length;
         }
@@ -266,12 +286,17 @@ impl Text {
 
             // SAFETY: Both units are single UTF-16 code units within the measured string.
             unsafe {
-                layout.SetFontSize(size, range)?;
+                layout.SetFontSize(size * self.scale, range)?;
                 layout.SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, range)?;
                 if self.variable[style.font().0] {
                     layout.SetFontAxisValues(&[axis(400.0)], range)?;
                 }
-                layout.SetCharacterSpacing(leading, trailing, 0.0, range)?;
+                layout.SetCharacterSpacing(
+                    leading * self.scale,
+                    trailing * self.scale,
+                    0.0,
+                    range,
+                )?;
             }
         }
 
@@ -281,8 +306,13 @@ impl Text {
         unsafe { layout.GetMetrics(&mut metrics)? };
         Ok(Label {
             layout,
-            width: metrics.width,
+            width: if style == Style::Action {
+                wrap.unwrap_or(metrics.width)
+            } else {
+                metrics.width
+            },
             height: metrics.height,
+            lines: metrics.lineCount,
         })
     }
 }
@@ -320,6 +350,39 @@ mod tests {
         assert_eq!(text.cache.len(), 128);
         text.clear();
         assert!(text.cache.is_empty());
+    }
+
+    #[test]
+    fn text_scaling_remeasures_digits_units_and_mixed_runs() {
+        let mut text = Text::new().unwrap();
+        for fallback in [false, true] {
+            if fallback {
+                text.use_fallback();
+            }
+            for (name, style) in [
+                ("100%", Style::Number),
+                ("77%", Style::Single),
+                ("≈ $71.07", Style::Value),
+                ("Resets in 7h 17m", Style::Caption),
+            ] {
+                text.set_scale(1.0);
+                let base = text.measure(name, style, None).unwrap();
+                for scale in [1.25, 1.5, 2.0, 2.25] {
+                    text.set_scale(scale);
+                    let large = text.measure(name, style, None).unwrap();
+
+                    assert_ne!(base.layout, large.layout);
+                    assert!((large.width - base.width * scale).abs() < 0.01);
+                    assert!((large.height - base.height * scale).abs() < 0.01);
+
+                    text.set_scale(scale);
+                    assert_eq!(
+                        text.measure(name, style, None).unwrap().layout,
+                        large.layout
+                    );
+                }
+            }
+        }
     }
 
     #[test]

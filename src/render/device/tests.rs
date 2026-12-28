@@ -49,20 +49,30 @@ fn draw_reference_states() {
 fn render_view(device: &ID2D1Device, text: &mut Text, folder: &Path, name: &str, view: View) {
     let mut layout = Layout::measure(&view, text).unwrap();
     layout.fit(480.0, 0.0, view.focus);
-    let scale = 2.0;
+    render_layout(device, folder, name, &layout, 2.0, false);
+}
+
+fn render_layout(
+    device: &ID2D1Device,
+    folder: &Path,
+    name: &str,
+    layout: &Layout,
+    scale: f32,
+    contrast: bool,
+) {
     let size = (
-        (scale * layout.width) as i32,
-        (scale * layout.height) as i32,
+        (scale * layout.width).round() as i32,
+        (scale * layout.height).round() as i32,
     );
     let frame = Frame {
-        layout: &layout,
+        layout,
         size,
         scale,
         motion: &Default::default(),
         focus: None,
     };
 
-    let pixels = draw(device, &frame).unwrap();
+    let pixels = draw(device, &frame, contrast).unwrap();
     assert!(pixels.iter().filter(|v| **v > 170).count() > 900);
     let path = folder.join(format!("{name}.png"));
     let file = BufWriter::new(File::create(path).unwrap());
@@ -74,6 +84,51 @@ fn render_view(device: &ID2D1Device, text: &mut Text, folder: &Path, name: &str,
         .unwrap()
         .write_image_data(&pixels)
         .unwrap();
+}
+
+#[test]
+#[ignore = "writes synthetic text-size and display-scale images to target/review"]
+fn draw_adaptive_states() {
+    let _dispatcher = Dispatcher::new().unwrap();
+    let (_gpu, device) = graphics().unwrap();
+    let mut text = Text::new().unwrap();
+    let folder = Path::new("target/review");
+    create_dir_all(folder).unwrap();
+
+    for (name, dpi, size, width, logo, contrast) in [
+        ("text-only", 1.0, 1.0, 1920.0, false, false),
+        ("contrast", 1.25, 1.25, 480.0, false, true),
+        ("large", 1.5, 2.0, 1920.0, true, false),
+        ("narrow", 1.0, 2.0, 320.0, false, false),
+        ("static", 2.0, 2.25, 376.0, false, false),
+    ] {
+        if name == "static" {
+            text.use_fallback();
+        }
+        let mut state = AppState::new(Some(Sample::Full), false);
+        for (page, action) in [
+            ("compact", None),
+            ("expanded", Some(Command::Open)),
+            ("usage", Some(Command::Cost)),
+        ] {
+            if let Some(command) = action {
+                state.update(Event::Command(command), &[]);
+            }
+            let view = View::new(&state);
+            let mut layout =
+                Layout::measure_in(&view, &mut text, (width, 1080.0), size, logo).unwrap();
+            layout.fit(1080.0, 0.0, view.focus);
+
+            render_layout(
+                &device,
+                folder,
+                &format!("{name}-{page}"),
+                &layout,
+                dpi,
+                contrast,
+            );
+        }
+    }
 }
 
 #[test]
@@ -115,6 +170,7 @@ fn app_icon_retains_its_edge_on_black() {
                     motion: &Default::default(),
                     focus: None,
                 },
+                false,
             )
             .unwrap();
             let level = |x: f32, y: f32| {
@@ -231,7 +287,7 @@ fn draw_account_states() {
     capture("account-compact", &state);
 }
 
-fn draw(device: &ID2D1Device, frame: &Frame<'_>) -> Result<Vec<u8>> {
+fn draw(device: &ID2D1Device, frame: &Frame<'_>, contrast: bool) -> Result<Vec<u8>> {
     let size = D2D_SIZE_U {
         width: frame.size.0 as u32,
         height: frame.size.1 as u32,
@@ -260,7 +316,7 @@ fn draw(device: &ID2D1Device, frame: &Frame<'_>) -> Result<Vec<u8>> {
             &context,
             POINT::default(),
             frame.scale,
-            &Theme::resolve(false),
+            &Theme::resolve(contrast),
             &mut Images::default(),
         )
         .and_then(|mut canvas| canvas.paint(frame));

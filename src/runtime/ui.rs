@@ -49,7 +49,7 @@ pub(super) struct Ui {
     pressed: Option<Command>,
     paint: bool,
     scrolled: bool,
-    available_height: f32,
+    available: (f32, f32),
     activate: bool,
     retry_render: bool,
     recovery: recovery::Recovery,
@@ -87,7 +87,7 @@ impl Ui {
             pressed: None,
             paint: true,
             scrolled: false,
-            available_height: 0.0,
+            available: (0.0, 0.0),
             activate: false,
             retry_render: false,
             recovery: recovery::Recovery::default(),
@@ -309,7 +309,7 @@ impl Ui {
                 self.display = Display::read();
                 self.motion = Motion::default();
                 self.refresh_view = true;
-                self.available_height = 0.0;
+                self.available = (0.0, 0.0);
                 self.resolve_monitor();
                 self.retry();
                 self.resample();
@@ -356,7 +356,9 @@ impl Ui {
                         let amount = if matches!(key, Key::Edge(_)) {
                             f32::MAX
                         } else {
-                            (self.layout.height - 98.0).max(16.0)
+                            self.layout
+                                .viewport()
+                                .map_or(0.0, |(_, height)| (height - 22.0).max(16.0))
                         };
                         self.scroll(if forward { amount } else { -amount });
                         return Effect::None;
@@ -542,7 +544,7 @@ impl Ui {
     }
 
     fn scale(&self) -> f32 {
-        self.monitor.scale() * self.display.text
+        self.monitor.scale()
     }
 
     fn hover(&mut self, command: Option<Command>) {
@@ -608,10 +610,7 @@ impl Ui {
                 if let Some(drag) = &mut self.drag
                     && let Some(monitor) = Monitor::at(point)
                 {
-                    let size = (
-                        self.layout.width * self.display.text,
-                        self.layout.height * self.display.text,
-                    );
+                    let size = (self.layout.width, self.layout.height);
                     drag.update(point, &monitor, size);
                     if drag.destination.is_some() {
                         self.monitor = monitor;
@@ -669,9 +668,10 @@ impl Ui {
         }
         let view = projection.as_ref().or(self.view.as_ref()).ok_or(E_FAIL)?;
         let work = self.monitor.work;
+        let width = (work.right - work.left) as f32 / self.scale();
         let height = (work.bottom - work.top) as f32 / self.scale();
         let changed =
-            (refresh && self.view.as_ref() != Some(view)) || self.available_height != height;
+            (refresh && self.view.as_ref() != Some(view)) || self.available != (width, height);
         if changed {
             if let Some(problem) = self.state.persistence.problem {
                 self.tray.update(problem.label());
@@ -689,8 +689,14 @@ impl Ui {
                 Some(text) => text,
                 None => self.text.insert(Text::new()?),
             };
-            let mut next = Layout::measure(view, text)?;
-            self.available_height = height;
+            let mut next = Layout::measure_in(
+                view,
+                text,
+                (width, height),
+                self.display.text,
+                !self.display.contrast,
+            )?;
+            self.available = (width, height);
             let limit = if view.page == crate::app::Page::Summary {
                 height
             } else {
@@ -717,11 +723,7 @@ impl Ui {
             .as_ref()
             .and_then(|d| d.destination.as_ref())
             .unwrap_or(&self.state.prefs.anchor);
-        let bounds = self.monitor.place(
-            anchor,
-            layout.width * self.display.text,
-            layout.height * self.display.text,
-        );
+        let bounds = self.monitor.place(anchor, layout.width, layout.height);
         let size = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         let scale = self.scale();
         let radius = (scale * layout.radius).round() as i32;
