@@ -1,6 +1,11 @@
 //! Track the last acknowledged settings separately from tentative UI choices.
 //! Every accepted write is immutable until its matching result arrives.
 
+mod startup;
+
+use startup::StartupProblem;
+pub(crate) use startup::{Registration, StartupAction, StartupResult};
+
 use super::connection::{Connection, Location};
 use super::history::{Folder, History};
 use super::{AppState, Command, Page, Preferences};
@@ -19,7 +24,6 @@ pub(crate) enum Problem {
     Read(ReadError),
     Changed,
     Write,
-    Startup,
     Worker,
 }
 
@@ -31,7 +35,6 @@ impl Problem {
             Self::Read(ReadError::Unreadable) => "Couldn’t load settings. Data sources are off.",
             Self::Changed => "Saved settings changed or became unavailable. Data sources are off.",
             Self::Write => "Couldn’t save preferences. Changes may be lost on exit.",
-            Self::Startup => "Couldn’t change startup. Check Windows Startup Apps.",
             Self::Worker => "The local worker stopped. Restart WinPrompt to retry.",
         }
     }
@@ -88,7 +91,7 @@ pub(crate) enum Operation {
     Review,
     Apply,
     Save(Box<Preferences>),
-    Startup(bool),
+    Startup(StartupAction),
     Inspect(u64),
     Folder(u64),
     ClearIndex,
@@ -96,11 +99,11 @@ pub(crate) enum Operation {
 }
 
 pub(crate) enum Outcome {
-    Read(Result<Preferences, ReadError>, Option<bool>),
+    Read(Result<Preferences, ReadError>, Registration),
     Reviewed(Result<SavedAccess, ReadError>),
     Changed,
     Saved(bool),
-    Startup(Option<bool>),
+    Startup(StartupResult),
     Location(Result<Location, Failure>),
     Folder(Result<Folder, HistoryError>),
     Cleared(bool),
@@ -113,8 +116,9 @@ pub(crate) struct Persistence {
     acknowledged: Option<Preferences>,
     sending: Option<Operation>,
     pub(crate) problem: Option<Problem>,
-    pub(crate) registered: Option<bool>,
-    want_startup: Option<bool>,
+    pub(crate) registration: Registration,
+    want_startup: Option<StartupAction>,
+    startup_problem: Option<StartupProblem>,
     restoring: bool,
     reload: Reload,
 }
@@ -132,17 +136,8 @@ impl Persistence {
         self.acknowledged.is_some() && self.problem != Some(Problem::Worker)
     }
 
-    pub(super) fn toggle_startup(&mut self) {
-        if self.writable()
-            && !matches!(self.sending, Some(Operation::Startup(_)))
-            && let Some(enabled) = self.registered
-        {
-            self.want_startup = Some(!enabled);
-        }
-    }
-
     pub(super) fn retry(&mut self) {
-        if matches!(self.problem, Some(Problem::Write | Problem::Startup)) {
+        if self.problem == Some(Problem::Write) {
             self.problem = None;
         }
     }
@@ -242,9 +237,10 @@ impl Persistence {
                     }
                 }
             }
-            (Some(Operation::Read | Operation::Apply), Outcome::Read(result, registered)) => {
+            (Some(Operation::Read | Operation::Apply), Outcome::Read(result, registration)) => {
                 self.reload = Reload::Idle;
-                self.registered = registered;
+                self.registration = registration;
+                self.startup_problem = None;
                 match result {
                     Ok(loaded) => {
                         prefs.clone_from(&loaded);
@@ -266,18 +262,22 @@ impl Persistence {
                 }
             }
             (Some(Operation::Save(_)), Outcome::Saved(false)) => {
-                self.problem = Some(Problem::Write)
-            }
-            (Some(Operation::Startup(requested)), Outcome::Startup(actual)) => {
-                self.registered = actual.or(self.registered);
-                if actual == Some(requested) {
-                    prefs.startup = requested;
-                    if self.problem == Some(Problem::Startup) {
-                        self.problem = None;
-                    }
-                } else {
-                    self.problem = Some(Problem::Startup);
+                // Retrying a file save must never also change Windows startup.
+                if let Some(action @ (StartupAction::Enable | StartupAction::Disable)) =
+                    self.want_startup.take()
+                {
+                    self.startup_problem = Some(StartupProblem::Retry(action));
                 }
+                self.problem = Some(Problem::Write);
+            }
+            (Some(Operation::Startup(action)), Outcome::Startup(result)) => {
+                self.startup_result(action, result, prefs)?;
+            }
+            (Some(Operation::Startup(_)), Outcome::Changed) => {
+                // A registry commit may have raced the first settings creation.
+                // A later reset cannot rely on the pre-commit observation.
+                self.registration = Registration::Unreadable;
+                return Err(Problem::Changed);
             }
             (_, Outcome::Changed) => return Err(Problem::Changed),
             _ => return Err(Problem::Worker),
@@ -300,7 +300,7 @@ impl AppState {
         self.persistence = Persistence {
             // Windows owns the startup entry. Preserve its last observation
             // for a reset. A successful reload samples it again.
-            registered: self.persistence.registered,
+            registration: self.persistence.registration,
             problem: Some(problem),
             ..Default::default()
         };
@@ -346,8 +346,8 @@ impl AppState {
             return None;
         }
 
-        if let Some(enabled) = writes.want_startup {
-            return Some(Operation::Startup(enabled));
+        if let Some(action) = writes.want_startup {
+            return Some(Operation::Startup(action));
         }
         if writes.acknowledged.as_ref() != Some(&self.prefs) {
             return Some(Operation::Save(Box::new(self.prefs.clone())));
@@ -377,6 +377,9 @@ mod tests {
     use crate::app::view::Sample;
     use crate::app::{Command, Event};
     use crate::domain::period::Period;
+    use Registration::{Absent, Disabled, Enabled};
+    use StartupAction::{Check, Disable, Enable};
+    use StartupResult::{Applied, Denied, Observed};
 
     fn submit(state: &mut AppState, operation: Operation) {
         assert_eq!(state.pending(), Some(operation.clone()));
@@ -385,19 +388,16 @@ mod tests {
         assert!(!state.settled());
     }
 
-    fn loaded(prefs: Preferences, actual: bool) -> AppState {
+    fn loaded(prefs: Preferences, actual: Registration) -> AppState {
         let mut state = AppState::default();
         submit(&mut state, Operation::Read);
-        state.update(
-            Event::Completed(Outcome::Read(Ok(prefs), Some(actual))),
-            &[],
-        );
+        state.update(Event::Completed(Outcome::Read(Ok(prefs), actual)), &[]);
         state
     }
 
     #[test]
     fn acknowledged_edits_cannot_overwrite_newer_choices() {
-        let mut state = loaded(Preferences::default(), false);
+        let mut state = loaded(Preferences::default(), Absent);
         state.update(Event::Command(Command::Quiet), &[]);
         let first = state.prefs.clone();
         submit(&mut state, Operation::Save(Box::new(first.clone())));
@@ -416,20 +416,20 @@ mod tests {
 
     #[test]
     fn exit_finishes_accepted_preferences_without_reactivating_sources() {
-        let mut state = loaded(Preferences::default(), false);
+        let mut state = loaded(Preferences::default(), Absent);
         state.prefs.history = Some([7; 32]);
         let first = state.pending().unwrap();
         submit(&mut state, first);
         state.update(Event::Command(Command::Quiet), &[]);
-        state.update(Event::Command(Command::Startup), &[]);
+        state.update(Event::Command(Command::Startup(Enable)), &[]);
 
         state.update(Event::Command(Command::Exit), &[]);
         state.update(Event::Command(Command::Quiet), &[]);
         state.update(Event::Completed(Outcome::Saved(true)), &[]);
         assert!(state.history.plan().is_none());
         assert!(state.prefs.quiet);
-        submit(&mut state, Operation::Startup(true));
-        state.update(Event::Completed(Outcome::Startup(Some(true))), &[]);
+        submit(&mut state, Operation::Startup(Enable));
+        state.update(Event::Completed(Outcome::Startup(Applied(Enabled))), &[]);
 
         let final_save = Preferences {
             quiet: true,
@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn failed_writes_require_explicit_retry_and_never_advance_the_snapshot() {
-        let mut state = loaded(Preferences::default(), false);
+        let mut state = loaded(Preferences::default(), Absent);
         state.update(Event::Command(Command::Quiet), &[]);
         let requested = state.pending().unwrap();
         submit(&mut state, requested.clone());
@@ -471,7 +471,7 @@ mod tests {
                 history: Some([3; 32]),
                 ..Default::default()
             },
-            false,
+            Absent,
         );
         assert!(state.connection.bound.is_some() && state.history.plan().is_some());
 
@@ -487,13 +487,10 @@ mod tests {
         for error in [ReadError::Invalid, ReadError::Newer] {
             let mut state = AppState::default();
             submit(&mut state, Operation::Read);
-            state.update(
-                Event::Completed(Outcome::Read(Err(error), Some(false))),
-                &[],
-            );
+            state.update(Event::Completed(Outcome::Read(Err(error), Absent)), &[]);
 
             state.update(Event::Command(Command::Quiet), &[]);
-            state.update(Event::Command(Command::Startup), &[]);
+            state.update(Event::Command(Command::Startup(Enable)), &[]);
             assert_eq!(state.pending(), None);
             assert!(state.prefs.history.is_none() && state.prefs.account.is_none());
 
@@ -507,7 +504,7 @@ mod tests {
         let mut state = AppState::default();
         submit(&mut state, Operation::Read);
         state.update(
-            Event::Completed(Outcome::Read(Err(ReadError::Invalid), Some(false))),
+            Event::Completed(Outcome::Read(Err(ReadError::Invalid), Absent)),
             &[],
         );
         state.update(Event::Command(Command::RecoverPreferences), &[]);
@@ -515,7 +512,7 @@ mod tests {
         state.update(Event::Completed(Outcome::Saved(false)), &[]);
 
         state.update(Event::Command(Command::Quiet), &[]);
-        state.update(Event::Command(Command::Startup), &[]);
+        state.update(Event::Command(Command::Startup(Enable)), &[]);
         assert!(!state.persistence.writable());
         assert!(state.persistence.persisted().is_none());
         assert!(state.settled());
@@ -537,23 +534,83 @@ mod tests {
             startup: true,
             ..Default::default()
         };
-        let mut state = loaded(settings, false);
-        assert_eq!(state.persistence.registered, Some(false));
+        let mut state = loaded(settings, Absent);
+        assert_eq!(state.persistence.registration, Absent);
         assert_eq!(state.pending(), None);
 
-        state.update(Event::Command(Command::Startup), &[]);
-        submit(&mut state, Operation::Startup(true));
-        state.update(Event::Completed(Outcome::Startup(None)), &[]);
-        assert_eq!(state.persistence.problem, Some(Problem::Startup));
-        assert_eq!(state.persistence.registered, Some(false));
+        state.update(Event::Command(Command::Startup(Enable)), &[]);
+        submit(&mut state, Operation::Startup(Enable));
+        state.update(Event::Completed(Outcome::Startup(Observed(Disabled))), &[]);
+        assert_eq!(state.persistence.registration, Disabled);
+        assert_eq!(
+            state.persistence.startup_command(),
+            Some(Command::Startup(Check))
+        );
+        assert!(state.persistence.warning().is_some());
         assert!(state.settled());
+    }
+
+    #[test]
+    fn retry_saving_cannot_submit_a_queued_or_denied_startup_change() {
+        for denied in [false, true] {
+            let mut state = loaded(Preferences::default(), Absent);
+            if denied {
+                state.update(Event::Command(Command::Startup(Enable)), &[]);
+                submit(&mut state, Operation::Startup(Enable));
+                state.update(Event::Completed(Outcome::Startup(Denied(Absent))), &[]);
+            }
+            state.update(Event::Command(Command::Quiet), &[]);
+            let save = state.pending().unwrap();
+            submit(&mut state, save.clone());
+            if !denied {
+                state.update(Event::Command(Command::Startup(Enable)), &[]);
+            }
+            state.update(Event::Completed(Outcome::Saved(false)), &[]);
+            assert_eq!(state.persistence.startup_command(), None);
+
+            state.update(Event::Command(Command::RetryPreferences), &[]);
+            submit(&mut state, save);
+            state.update(Event::Completed(Outcome::Saved(true)), &[]);
+            assert!(state.settled());
+            assert!(!state.prefs.startup);
+            assert_eq!(
+                state.persistence.startup_command(),
+                Some(Command::RetryStartup(Enable))
+            );
+        }
+    }
+
+    #[test]
+    fn a_changed_registration_is_not_a_successful_write_even_if_it_matches_the_goal() {
+        let mut state = loaded(Preferences::default(), Absent);
+        state.update(Event::Command(Command::Startup(Enable)), &[]);
+        submit(&mut state, Operation::Startup(Enable));
+        state.update(Event::Completed(Outcome::Startup(Observed(Enabled))), &[]);
+
+        assert!(!state.prefs.startup);
+        assert_eq!(
+            state.persistence.startup_command(),
+            Some(Command::Startup(Disable))
+        );
+        assert!(state.persistence.warning().is_some());
+        state.update(Event::Command(Command::RetryStartup(Enable)), &[]);
+        state.update(Event::Command(Command::Startup(Enable)), &[]);
+        assert!(state.settled());
+
+        assert!(state.persistence.can_recheck_startup());
+        state.update(Event::Command(Command::Startup(Check)), &[]);
+        submit(&mut state, Operation::Startup(Check));
+        state.update(Event::Completed(Outcome::Startup(Observed(Enabled))), &[]);
+        assert!(state.settled());
+        assert_eq!(state.persistence.warning(), None);
+        assert!(!state.prefs.startup);
     }
 
     #[test]
     fn sample_mode_never_queues_reads_or_writes() {
         let mut state = AppState::new(Some(Sample::Standard), false);
         state.update(Event::Command(Command::Quiet), &[]);
-        state.update(Event::Command(Command::Startup), &[]);
+        state.update(Event::Command(Command::Startup(Enable)), &[]);
         assert_eq!(state.pending(), None);
     }
 }

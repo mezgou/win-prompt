@@ -318,7 +318,7 @@ fn app_icon_retains_its_edge_on_black() {
 #[ignore = "writes synthetic consent and account images to target/review"]
 fn draw_account_states() {
     use crate::app::connection::Location;
-    use crate::app::preferences::{Operation, Outcome};
+    use crate::app::preferences::{Operation, Outcome, Registration};
     use crate::app::{Binding, Preferences};
     use crate::domain::account::{
         AccountKind, AccountSnapshot, Bucket, Identity, Limits, Slot, Window,
@@ -339,7 +339,10 @@ fn draw_account_states() {
     };
     state.update(Event::Accepted(Operation::Read), &[]);
     state.update(
-        Event::Completed(Outcome::Read(Ok(Preferences::default()), Some(false))),
+        Event::Completed(Outcome::Read(
+            Ok(Preferences::default()),
+            Registration::Absent,
+        )),
         &[],
     );
     state.update(Event::Command(Command::Open), &[]);
@@ -461,7 +464,7 @@ fn draw(device: &ID2D1Device, frame: &Frame<'_>, contrast: bool) -> Result<Vec<u
 fn draw_history_states() {
     use crate::app::Preferences;
     use crate::app::history::{Folder, Observation};
-    use crate::app::preferences::{Operation, Outcome};
+    use crate::app::preferences::{Operation, Outcome, Registration};
     use crate::domain::period::Period;
     use crate::domain::usage::{Gap, Totals, UsageSnapshot};
 
@@ -478,7 +481,10 @@ fn draw_history_states() {
     state.clock.now.unix = instant.as_second();
     state.update(Event::Accepted(Operation::Read), &[]);
     state.update(
-        Event::Completed(Outcome::Read(Ok(Preferences::default()), Some(false))),
+        Event::Completed(Outcome::Read(
+            Ok(Preferences::default()),
+            Registration::Absent,
+        )),
         &[],
     );
     state.update(Event::Command(Command::EnableHistory), &[]);

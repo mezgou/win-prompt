@@ -4,7 +4,8 @@ use super::*;
 use crate::app::Preferences;
 use crate::app::connection::Location;
 use crate::app::history::Folder;
-use crate::app::preferences::{Operation, Outcome};
+use crate::app::preferences::StartupAction::{Check, Disable, Enable};
+use crate::app::preferences::{Operation, Outcome, Registration, StartupResult};
 use crate::app::presentation::Desktop;
 use crate::app::view::Sample;
 use crate::domain::account::{AccountKind, AccountSnapshot, Action, Failure};
@@ -25,7 +26,7 @@ fn complete(state: &mut AppState, outcome: Outcome) {
 
 fn failed(prefs: Preferences) -> AppState {
     let mut state = AppState::default();
-    complete(&mut state, Outcome::Read(Ok(prefs), Some(false)));
+    complete(&mut state, Outcome::Read(Ok(prefs), Registration::Absent));
     state.update(Event::DrawingFailed(true), &[]);
     state
 }
@@ -68,7 +69,7 @@ fn tray_offers_each_applicable_command_without_bypassing_confirmation() {
         Quiet,
         Lock,
         Reset,
-        Startup,
+        Startup(Enable),
         Exit,
     ] {
         assert!(available.contains(&action));
@@ -79,7 +80,14 @@ fn tray_offers_each_applicable_command_without_bypassing_confirmation() {
         ..Default::default()
     });
     let available = commands(&connected);
-    for action in [Open, Refresh, Disconnect, DisableHistory, Startup, Exit] {
+    for action in [
+        Open,
+        Refresh,
+        Disconnect,
+        DisableHistory,
+        Startup(Enable),
+        Exit,
+    ] {
         assert!(available.contains(&action));
     }
     for action in [
@@ -92,6 +100,114 @@ fn tray_offers_each_applicable_command_without_bypassing_confirmation() {
     ] {
         assert!(!available.contains(&action));
     }
+}
+
+fn startup_items(state: &AppState) -> Vec<(Command, &'static str, bool)> {
+    Ui::items(state)
+        .into_iter()
+        .flatten()
+        .filter(|(cmd, ..)| matches!(cmd, Command::Startup(_) | Command::RetryStartup(_)))
+        .collect()
+}
+
+#[test]
+fn tray_startup_uses_windows_state_even_when_the_saved_choice_disagrees() {
+    use Registration::*;
+
+    for (actual, action, label) in [
+        (Absent, Enable, "Start with Windows"),
+        (Enabled, Disable, "Start with Windows"),
+        (Disabled, Check, "Recheck startup (disabled by Windows)"),
+        (Blocked, Check, "Recheck startup (blocked by Windows)"),
+        (Foreign, Check, "Recheck startup (entry in use)"),
+        (Unreadable, Check, "Recheck startup (unavailable)"),
+    ] {
+        let prefs = Preferences {
+            startup: actual != Enabled,
+            ..Default::default()
+        };
+        let mut state = AppState::default();
+        complete(&mut state, Outcome::Read(Ok(prefs), actual));
+        let expected = [(Command::Startup(action), label, actual == Enabled)];
+        assert_eq!(startup_items(&state), expected);
+        state.update(Event::DrawingFailed(true), &[]);
+        assert_eq!(startup_items(&state), expected);
+        choose(&mut state, expected[0].0);
+        assert_eq!(state.pending(), Some(Operation::Startup(action)));
+        assert!(startup_items(&state).is_empty());
+    }
+}
+
+#[test]
+fn tray_startup_retry_keeps_the_check_until_a_verified_result() {
+    use Registration::*;
+    use StartupResult::*;
+
+    let mut state = AppState::default();
+    complete(
+        &mut state,
+        Outcome::Read(Ok(Preferences::default()), Enabled),
+    );
+    state.update(Event::DrawingFailed(true), &[]);
+    choose(&mut state, Command::Startup(Disable));
+    complete(&mut state, Outcome::Startup(Denied(Enabled)));
+
+    let retry = Command::RetryStartup(Disable);
+    let recheck = Command::Startup(Check);
+    assert_eq!(
+        startup_items(&state),
+        [
+            (recheck, "Recheck startup", false),
+            (retry, "Start with Windows (retry)", true)
+        ]
+    );
+    assert!(!commands(&state).contains(&Command::RetryPreferences));
+    choose(&mut state, retry);
+    complete(&mut state, Outcome::Startup(Observed(Disabled)));
+    assert_eq!(
+        startup_items(&state),
+        [(recheck, "Recheck startup (disabled by Windows)", false)]
+    );
+    choose(&mut state, retry);
+    assert!(state.settled());
+
+    choose(&mut state, recheck);
+    complete(&mut state, Outcome::Startup(Observed(Enabled)));
+    assert!(state.settled());
+    assert_eq!(
+        startup_items(&state),
+        [(Command::Startup(Disable), "Start with Windows", true)]
+    );
+}
+
+#[test]
+fn tray_startup_requires_a_new_observation_after_a_conflict_and_reset() {
+    let mut state = failed(Preferences::default());
+    choose(&mut state, Command::Startup(Enable));
+    complete(&mut state, Outcome::Changed);
+    assert!(startup_items(&state).is_empty());
+    assert!(commands(&state).contains(&Command::ReloadPreferences));
+
+    choose(&mut state, Command::ReloadPreferences);
+    complete(&mut state, Outcome::Reviewed(Err(ReadError::Newer)));
+    choose(&mut state, Command::RecoverPreferences);
+    complete(&mut state, Outcome::Saved(true));
+
+    let recheck = Command::Startup(Check);
+    assert_eq!(
+        startup_items(&state),
+        [(recheck, "Recheck startup (unavailable)", false)]
+    );
+    choose(&mut state, recheck);
+    complete(
+        &mut state,
+        Outcome::Startup(StartupResult::Observed(Registration::Enabled)),
+    );
+    assert_eq!(
+        startup_items(&state),
+        [(Command::Startup(Disable), "Start with Windows", true)]
+    );
+    assert!(state.settled());
 }
 
 fn location() -> Outcome {
@@ -472,7 +588,7 @@ fn replacing_settings_requires_a_current_explicit_confirmation() {
     for failed in [false, true] {
         for error in [ReadError::Invalid, ReadError::Newer] {
             let mut state = AppState::default();
-            complete(&mut state, Outcome::Read(Err(error), Some(false)));
+            complete(&mut state, Outcome::Read(Err(error), Registration::Absent));
             state.update(Event::DrawingFailed(failed), &[]);
 
             let command = Command::RecoverPreferences;
@@ -553,7 +669,9 @@ fn reload_discloses_the_actual_effects_and_never_uses_an_old_answer() {
                 Command::RetryPreferences,
                 Command::Connect,
                 Command::EnableHistory,
-                Command::Startup,
+                Command::Startup(Enable),
+                Command::Startup(Check),
+                Command::RetryStartup(Enable),
             ] {
                 assert!(!available.contains(&blocked));
             }

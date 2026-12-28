@@ -14,7 +14,7 @@ use crate::domain::period::Period;
 use crate::domain::usage::HistoryError;
 use connection::{Clock, Connection};
 use history::{History, Observation, Ticket};
-use preferences::{Operation, Outcome, Persistence};
+use preferences::{Operation, Outcome, Persistence, StartupAction};
 use schedule::Request;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +68,8 @@ pub(crate) enum Command {
     Quiet,
     Lock,
     Reset,
-    Startup,
+    Startup(StartupAction),
+    RetryStartup(StartupAction),
     RetryPreferences,
     RecoverPreferences,
     ReloadPreferences,
@@ -307,7 +308,9 @@ impl AppState {
                     self.stop_sources(problem);
                 }
             }
-            Event::Command(Startup) => self.persistence.toggle_startup(),
+            Event::Command(command @ (Startup(_) | RetryStartup(_))) => {
+                self.persistence.request_startup(command)
+            }
             Event::Command(RetryPreferences) => self.persistence.retry(),
             Event::Command(RecoverPreferences) => self.persistence.recover(&mut self.prefs),
             Event::Command(ReloadPreferences) if !self.desktop.suppressed() => {

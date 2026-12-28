@@ -3,6 +3,9 @@
 use std::os::windows::fs::OpenOptionsExt;
 
 use super::*;
+use crate::app::preferences::Registration::{Absent, Disabled, Enabled, Foreign, Unreadable};
+use crate::app::preferences::StartupAction::{Check, Disable, Enable};
+use crate::app::preferences::StartupResult::{Applied, Denied, Observed};
 use crate::app::preferences::{ReadError, SavedAccess, SavedHistory};
 
 const NEWER: &[u8] = br#"{"version":50,"new-data":"fixture-sentinel"}"#;
@@ -64,7 +67,7 @@ fn replace_bytes(directory: &Directory, data: &[u8]) {
 fn a_preference_edit_cannot_replace_newer_settings_or_restore_permissions() {
     fixture("save-conflict", |directory| {
         assert!(save(&directory, &authorized()));
-        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut workers = Workers::with_startup(directory.clone(), no_startup).unwrap();
         let mut state = AppState::default();
         round_trip(&mut state, &mut workers);
         assert!(state.connection.bound.is_some());
@@ -86,7 +89,7 @@ fn a_preference_edit_cannot_replace_newer_settings_or_restore_permissions() {
 fn an_old_confirmation_cannot_reset_a_different_settings_file() {
     fixture("recover-conflict", |directory| {
         directory.write_settings(b"{invalid").unwrap();
-        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut workers = Workers::with_startup(directory.clone(), no_startup).unwrap();
         let mut state = AppState::default();
         round_trip(&mut state, &mut workers);
         assert_eq!(
@@ -105,14 +108,189 @@ fn an_old_confirmation_cannot_reset_a_different_settings_file() {
 }
 
 #[test]
+fn failed_startup_enable_needs_a_real_retry() {
+    retry_startup("enable", false);
+}
+
+#[test]
+fn failed_startup_disable_needs_a_real_retry() {
+    retry_startup("disable", true);
+}
+
+fn startup_worker<const N: usize>(
+    directory: &Directory,
+    steps: [(StartupAction, StartupResult); N],
+) -> Workers {
+    let mut steps = steps.into_iter();
+    Workers::with_startup(directory.clone(), move |request| {
+        let (expected, result) = steps.next().expect("unexpected startup operation");
+        assert_eq!(request, expected);
+        result
+    })
+    .unwrap()
+}
+
+fn retry_startup(name: &str, enabled: bool) {
+    fixture(name, |directory| {
+        let (original, action, target) = if enabled {
+            (Enabled, Disable, Absent)
+        } else {
+            (Absent, Enable, Enabled)
+        };
+        let prefs = Preferences {
+            startup: enabled,
+            ..Default::default()
+        };
+        assert!(save(&directory, &prefs));
+        let before = directory.read_settings().unwrap();
+        let mut workers = startup_worker(
+            &directory,
+            [
+                (Check, Observed(original)),
+                (action, Denied(original)),
+                (action, Applied(target)),
+            ],
+        );
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+
+        state.update(Event::Command(Command::Startup(action)), &[]);
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.persistence.registration, original);
+        assert_eq!(directory.read_settings().unwrap(), before);
+        assert_eq!(state.prefs, prefs);
+
+        // Retrying file persistence cannot clear or replay a failed Windows write.
+        state.update(Event::Command(Command::RetryPreferences), &[]);
+        assert!(state.settled());
+        assert!(state.persistence.warning().is_some());
+        let retry = state.persistence.startup_command().unwrap();
+        assert_eq!(retry, Command::RetryStartup(action));
+        state.update(Event::Command(retry), &[]);
+        assert_eq!(state.pending(), Some(Operation::Startup(action)));
+        assert!(state.persistence.warning().is_some());
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+
+        assert_eq!(state.persistence.warning(), None);
+        assert_eq!(state.persistence.registration, target);
+        assert_eq!(load(&directory).unwrap().startup, !enabled);
+    });
+}
+
+#[test]
+fn startup_retry_retires_the_request_when_the_registration_changes() {
+    for changed in [Disabled, Foreign, Unreadable] {
+        fixture("startup-changed", |directory| {
+            let prefs = Preferences {
+                startup: true,
+                ..Default::default()
+            };
+            assert!(save(&directory, &prefs));
+            let before = directory.read_settings().unwrap();
+            let mut workers = startup_worker(
+                &directory,
+                [
+                    (Check, Observed(Enabled)),
+                    (Disable, Denied(Enabled)),
+                    (Disable, Observed(changed)),
+                    (Check, Observed(Enabled)),
+                ],
+            );
+            let mut state = AppState::default();
+            round_trip(&mut state, &mut workers);
+            for command in [Command::Startup(Disable), Command::RetryStartup(Disable)] {
+                assert_eq!(state.persistence.startup_command(), Some(command));
+                state.update(Event::Command(command), &[]);
+                round_trip(&mut state, &mut workers);
+            }
+            assert_eq!(state.persistence.registration, changed);
+            assert_eq!(
+                state.persistence.startup_command(),
+                Some(Command::Startup(Check))
+            );
+            assert!(state.persistence.warning().is_some());
+
+            state.update(Event::Command(Command::Startup(Check)), &[]);
+            round_trip(&mut state, &mut workers);
+            stop(workers);
+            assert_eq!(
+                state.persistence.startup_command(),
+                Some(Command::Startup(Disable))
+            );
+            state.update(Event::Command(Command::RetryStartup(Disable)), &[]);
+            assert!(state.settled());
+            assert_eq!(state.prefs, prefs);
+            assert_eq!(directory.read_settings().unwrap(), before);
+        });
+    }
+}
+
+#[test]
+fn startup_retry_cannot_cross_an_external_settings_replacement() {
+    fixture("startup-conflict", |directory| {
+        assert!(save(&directory, &Preferences::default()));
+        let mut workers = startup_worker(
+            &directory,
+            [(Check, Observed(Absent)), (Enable, Denied(Absent))],
+        );
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+        state.update(Event::Command(Command::Startup(Enable)), &[]);
+        round_trip(&mut state, &mut workers);
+        let retry = state.persistence.startup_command().unwrap();
+        assert_eq!(retry, Command::RetryStartup(Enable));
+
+        replace_bytes(&directory, NEWER);
+        state.update(Event::Command(retry), &[]);
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+        assert!(state.persistence.can_reload());
+        assert_eq!(state.persistence.startup_command(), None);
+        assert_eq!(directory.read_settings().unwrap().unwrap(), NEWER);
+    });
+}
+
+#[test]
+fn creating_settings_during_a_startup_attempt_invalidates_its_reply() {
+    fixture("startup-created", |directory| {
+        let writer = directory.clone();
+        let workers = Workers::with_startup(directory.clone(), move |action| {
+            if action == Check {
+                return Observed(Absent);
+            }
+            assert_eq!(action, Enable);
+            writer.write_settings(NEWER).unwrap();
+            Applied(Enabled)
+        })
+        .unwrap();
+        // Drain both launch replies before racing the first settings creation.
+        assert!(workers.submit(Operation::Read).is_some());
+        let read = next_reply(&workers);
+        let probe = next_reply(&workers);
+        assert!(workers.submit(Operation::Startup(Enable)).is_some());
+        let reply = next_reply(&workers);
+        stop(workers);
+
+        assert!(matches!(
+            read,
+            Reply::Preferences(Outcome::Read(Ok(_), Absent))
+        ));
+        assert!(matches!(probe, Reply::IndexStatus(Ok(false))));
+        assert!(matches!(reply, Reply::SettingsChanged(_)));
+        assert_eq!(directory.read_settings().unwrap().unwrap(), NEWER);
+    });
+}
+
+#[test]
 fn startup_registration_cannot_delay_publication_of_a_stale_grant() {
     fixture("registration-race", |directory| {
         assert!(save(&directory, &authorized()));
         let replace = directory.clone();
-        let mut workers = Workers::with_startup(directory, move |change| {
-            assert!(change.is_none());
+        let mut workers = Workers::with_startup(directory, move |action| {
+            assert_eq!(action, Check);
             replace.write_settings(NEWER).unwrap();
-            Some(false)
+            Observed(Absent)
         })
         .unwrap();
 
@@ -136,7 +314,7 @@ fn startup_registration_cannot_delay_publication_of_a_stale_grant() {
 fn conflicts_cancel_account_work_even_when_the_ui_is_not_draining() {
     fixture("pending-account", |directory| {
         assert!(save(&directory, &authorized()));
-        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut workers = Workers::with_startup(directory.clone(), no_startup).unwrap();
         let mut state = AppState::default();
         round_trip(&mut state, &mut workers);
 
@@ -227,7 +405,7 @@ fn live_replacement_closes_the_index_until_the_exact_file_is_reviewed() {
 #[test]
 fn missing_settings_are_observed_and_a_preview_is_never_an_account_grant() {
     fixture("review", |directory| {
-        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut workers = Workers::with_startup(directory.clone(), no_startup).unwrap();
         let mut state = AppState::default();
         until(&mut state, &mut workers, AppState::settled);
         let mut next = Preferences {
@@ -245,7 +423,9 @@ fn missing_settings_are_observed_and_a_preview_is_never_an_account_grant() {
             Command::RecoverPreferences,
             Command::Refresh,
             Command::ConfirmReload,
-            Command::Startup,
+            Command::Startup(Enable),
+            Command::RetryStartup(Enable),
+            Command::Startup(Check),
         ] {
             state.update(Event::Command(action), &[]);
             assert!(state.pending().is_none());
@@ -436,9 +616,9 @@ fn temporary_read_failure_requires_a_fresh_preview_and_never_offers_reset() {
 #[test]
 fn a_newer_file_found_on_reload_needs_a_separate_reset() {
     fixture("reload-newer", |directory| {
-        let mut workers = Workers::with_startup(directory.clone(), |change| {
-            assert!(change.is_none());
-            Some(true)
+        let mut workers = Workers::with_startup(directory.clone(), |action| {
+            assert_eq!(action, Check);
+            Observed(Enabled)
         })
         .unwrap();
         let mut state = AppState::default();
@@ -461,7 +641,7 @@ fn a_newer_file_found_on_reload_needs_a_separate_reset() {
         round_trip(&mut state, &mut workers);
         stop(workers);
         assert_eq!(load(&directory), Ok(Preferences::default()));
-        assert_eq!(state.persistence.registered, Some(true));
+        assert_eq!(state.persistence.registration, Enabled);
         assert!(state.connection.bound.is_none() && state.history.plan().is_none());
     });
 }

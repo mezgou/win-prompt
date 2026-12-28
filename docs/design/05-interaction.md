@@ -49,6 +49,8 @@ Primary tray activation opens the summary. Right-clicking the tray icon or eithe
 | Placement | **Lock position** and **Reset position**. |
 | Application | **Start with Windows** and **Exit WinPrompt**. Startup is off initially. Exit removes the tray icon. |
 
+Check **Start with Windows** only when Windows permits this installation’s exact command. If a write fails and the entry is unchanged, keep the current check mark and offer **Start with Windows (retry)**. **Recheck startup** reads the current state without making changes. It is the only startup action for a disabled, blocked, conflicting or unreadable entry. A change of command or Windows approval requires a new choice. **Retry saving settings** never changes startup.
+
 Account connection and local history require separate user choices. Keep recovery commands usable through the tray if drawing fails. Report failed preference changes and incomplete cleanup. See [consent and retention](../architecture/06-storage.md).
 
 ## Review changed settings

@@ -15,7 +15,7 @@ use super::mailbox::{self, Receiver, Sender};
 use super::sources;
 use crate::app::Binding;
 use crate::app::history::{Observation, Plan, Ticket};
-use crate::app::preferences::{Operation, Outcome, ReadError};
+use crate::app::preferences::{Operation, Outcome, ReadError, StartupAction, StartupResult};
 use crate::app::schedule::Request;
 use crate::app::{Event, Preferences};
 use crate::domain::account::{AccountRead, Failure};
@@ -63,30 +63,22 @@ impl Workers {
     pub(super) fn start(directory: Directory) -> io::Result<Self> {
         #[cfg(test)]
         if super::response::active() {
-            return Self::with_startup(directory, |change| {
-                assert!(change.is_none());
-                Some(false)
-            });
+            return Self::with_startup(directory, tests::no_startup);
         }
 
-        Self::with_startup(directory, |change| {
-            if let Some(enabled) = change {
-                startup::set(enabled).ok()?;
-            }
-            startup::registered().ok()
-        })
+        Self::with_startup(directory, startup::registration())
     }
 
     fn with_startup(
         directory: Directory,
-        registration: impl FnMut(Option<bool>) -> Option<bool> + Send + 'static,
+        registration: impl FnMut(StartupAction) -> StartupResult + Send + 'static,
     ) -> io::Result<Self> {
         Self::with_location(directory, registration, sources::home)
     }
 
     fn with_location(
         directory: Directory,
-        registration: impl FnMut(Option<bool>) -> Option<bool> + Send + 'static,
+        registration: impl FnMut(StartupAction) -> StartupResult + Send + 'static,
         location: impl Fn() -> io::Result<PathBuf> + Send + 'static,
     ) -> io::Result<Self> {
         let history = history::Control::default();
