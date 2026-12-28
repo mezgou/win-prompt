@@ -1177,3 +1177,69 @@ fn an_interrupted_source_purge_replays_a_returning_file_in_full() {
         files.verify_private();
     }
 }
+
+#[test]
+fn an_interrupted_first_inventory_still_has_a_trusted_clock_on_restart() {
+    let files = Files::new();
+    fs::write(&files.file, record(1)).unwrap();
+    let mut history = files.open();
+    for _ in 0..50 {
+        history.step(now(), || false).unwrap();
+        if history.snapshot()[0]
+            .totals
+            .is_some_and(|t| t.tokens == 14_600)
+        {
+            break;
+        }
+    }
+    assert!(history.busy());
+    assert_eq!(history.snapshot()[0].totals.unwrap().tokens, 14_600);
+    drop(history);
+
+    let index = rusqlite::Connection::open(&files.database).unwrap();
+    let reconciled: Option<i64> = index
+        .query_row("SELECT reconciled FROM meta", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(reconciled, None);
+    drop(index);
+
+    fs::remove_file(&files.file).unwrap();
+    let jump = "2027-03-01T00:00:00Z".parse().unwrap();
+    let mut history =
+        History::open(&files.home, &files.database, [2; 32], jump, TimeZone::UTC).unwrap();
+    settle_at(&mut history, jump);
+
+    assert!(history.delay(jump).is_some());
+    history.set_calendar(now(), TimeZone::UTC).unwrap();
+    assert_eq!(total(&mut history).tokens, 14_600);
+}
+
+#[test]
+fn continuous_notifications_do_not_block_retention_after_inventory() {
+    let files = Files::new();
+    fs::write(&files.file, record(1)).unwrap();
+    let mut history = files.open();
+    assert_eq!(total(&mut history).tokens, 14_600);
+
+    let later = "2027-03-01T00:00:00Z".parse().unwrap();
+    history.set_calendar(later, TimeZone::UTC).unwrap();
+    history.set_calendar(later, TimeZone::UTC).unwrap();
+    for _ in 0..40 {
+        history.changed(&files.file);
+        history.step(later, || false).unwrap();
+    }
+
+    let index = rusqlite::Connection::open(&files.database).unwrap();
+    let count = |sql| {
+        index
+            .query_row(sql, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(count("SELECT count(*) FROM fact"), 0);
+    assert_eq!(count("SELECT count(*) FROM source"), 1);
+    assert_eq!(count("SELECT reconciled FROM meta"), later.as_millisecond());
+    drop(index);
+
+    settle_at(&mut history, later);
+    assert_eq!(history.delay(later), None);
+}

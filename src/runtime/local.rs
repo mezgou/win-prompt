@@ -94,7 +94,7 @@ impl History {
         let calendar = Calendar::new(now, zone);
         let cutoff = calendar.cutoff_ms;
         let clock_check = index
-            .last_reconciled
+            .last_observed
             .filter(|last| cutoff.saturating_sub(*last) > CLOCK_JUMP_MS)
             .map(|last| ClockHold::new(last, cutoff));
         let mut queue = Queue::default();
@@ -256,7 +256,7 @@ impl History {
             return self.read_page(cursor);
         }
 
-        match self.queue.next() {
+        match self.queue.next(self.prune) {
             Work::Discover => {
                 self.validate_home()?;
                 self.queue.discovering(&self.home, &cancelled);
@@ -273,7 +273,7 @@ impl History {
                 }
                 self.queue.finished(&self.home, self.calendar.end);
             }
-            Work::Idle => self.settle()?,
+            Work::Settle => self.settle()?,
         }
 
         Ok(())
@@ -490,7 +490,7 @@ impl History {
 
     fn settle(&mut self) -> Result<(), HistoryError> {
         if self.prune {
-            let complete = !self.queue.gaps.contains(&Gap::Unreadable);
+            let complete = self.queue.can_expire_sources();
             let page = self
                 .index
                 .prune(self.calendar.cutoff_ms - RETENTION_MS, complete)?;

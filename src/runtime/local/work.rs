@@ -25,7 +25,7 @@ pub(super) enum Work {
     Start(PathBuf, bool),
     Read(Box<Task>, bool),
     Finish,
-    Idle,
+    Settle,
 }
 
 #[derive(Default)]
@@ -37,6 +37,7 @@ pub(super) struct Queue {
     older: Option<Box<Task>>,
     after_older: Option<PathBuf>,
     live_slices: u8,
+    since_prune: u8,
     finishing: bool,
     repeat: bool,
     pub(super) gaps: Vec<Gap>,
@@ -93,10 +94,28 @@ impl Queue {
             && (!self.hints.is_empty() || (self.older.is_none() && self.after_older.is_some()))
     }
 
-    pub(super) fn next(&mut self) -> Work {
-        if self.live_slices < 3
-            || (self.older.is_none() && self.candidates.is_empty() && self.inventory.is_none())
-        {
+    pub(super) fn can_expire_sources(&self) -> bool {
+        !self.finishing && !self.gaps.contains(&Gap::Unreadable)
+    }
+
+    pub(super) fn next(&mut self, prune: bool) -> Work {
+        // A stream of notifications has no end. Finish the bounded inventory
+        // once its own candidates are read and keep processing queued appends.
+        let drained =
+            self.older.is_none() && self.candidates.is_empty() && self.inventory.is_none();
+        if self.finishing && drained && self.live.is_none() {
+            return Work::Finish;
+        }
+
+        // Expire at most one page per three busy slices. An overlapping
+        // inventory postpones removal of missing-source checkpoints.
+        if prune && self.since_prune >= 3 {
+            self.since_prune = 0;
+            return Work::Settle;
+        }
+        self.since_prune = if prune { self.since_prune + 1 } else { 0 };
+
+        if self.live_slices < 3 || drained {
             if let Some(task) = self.live.take() {
                 self.live_slices = self.live_slices.saturating_add(1);
                 return Work::Read(task, true);
@@ -119,10 +138,9 @@ impl Queue {
             Work::Start(path, false)
         } else if self.inventory.is_some() {
             Work::Discover
-        } else if self.finishing {
-            Work::Finish
         } else {
-            Work::Idle
+            self.since_prune = 0;
+            Work::Settle
         }
     }
 

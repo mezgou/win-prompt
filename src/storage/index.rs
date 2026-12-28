@@ -44,7 +44,7 @@ pub(crate) struct Index {
     db: Connection,
     scope: Digest,
     touches: Vec<Digest>,
-    pub(crate) last_reconciled: Option<i64>,
+    pub(crate) last_observed: Option<i64>,
 }
 
 impl Index {
@@ -101,12 +101,20 @@ impl Index {
             tx.commit()?;
         }
 
-        let last_reconciled = validate_meta(&db, &scope)?;
+        // The first import can be interrupted before its inventory completes.
+        // Its committed cursors still carry the last observed retention clock.
+        let tx = db.transaction()?;
+        let last_observed = match validate_meta(&tx, &scope)? {
+            Some(at) => Some(at),
+            None => tx.query_row("SELECT max(seen) FROM source", [], |row| row.get(0))?,
+        };
+        tx.commit()?;
+
         Ok(Self {
             db,
             scope,
             touches: Vec::new(),
-            last_reconciled,
+            last_observed,
         })
     }
 
@@ -160,7 +168,7 @@ impl Index {
         validate_meta(&tx, &self.scope)?;
         tx.execute("UPDATE meta SET reconciled=?1 WHERE id=1", [now_ms])?;
         tx.commit()?;
-        self.last_reconciled = Some(now_ms);
+        self.last_observed = Some(now_ms);
 
         Ok(())
     }
