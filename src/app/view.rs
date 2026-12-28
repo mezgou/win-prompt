@@ -42,6 +42,23 @@ impl Period {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Service {
+    WinPrompt,
+    ChatGpt,
+    ApiKey,
+}
+
+impl Service {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::WinPrompt => "WinPrompt",
+            Self::ChatGpt => "ChatGPT",
+            Self::ApiKey => "API key",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct Limit {
     pub(crate) label: String,
@@ -88,7 +105,7 @@ pub(crate) struct View {
     pub(crate) compact: bool,
     pub(crate) sample: bool,
     pub(crate) stale: bool,
-    pub(crate) chatgpt: bool,
+    pub(crate) service: Service,
     pub(crate) notice: Notice,
     pub(crate) local: Notice,
     pub(crate) bucket: Option<(usize, String)>,
@@ -110,7 +127,7 @@ impl View {
             compact: state.presentation().form == super::Form::Compact,
             sample: state.sample.is_some(),
             stale: false,
-            chatgpt: state.sample.is_some(),
+            service: Service::WinPrompt,
             notice: Notice::default(),
             local: Notice::default(),
             bucket: None,
@@ -140,6 +157,7 @@ impl View {
     fn populate_sample(&mut self, sample: Sample) {
         use Block::*;
 
+        self.service = Service::ChatGpt;
         let weekly = sample == Sample::Weekly;
         let partial = sample == Sample::Partial;
         self.stale = sample == Sample::Stale;
@@ -237,14 +255,16 @@ impl View {
     }
 
     pub(crate) fn description(&self) -> String {
-        let mut parts = vec![
-            if self.sample {
-                "WinPrompt · Sample"
-            } else {
-                "WinPrompt"
-            }
-            .into(),
-        ];
+        let mut title = String::from("WinPrompt");
+        if self.sample {
+            title.push_str(" · Sample");
+        }
+        if self.service != Service::WinPrompt {
+            title.push_str(" · ");
+            title.push_str(self.service.label());
+        }
+
+        let mut parts = vec![title];
         if let Some((_, name)) = &self.bucket {
             parts.push(format!("Limits · {name}"));
         }
@@ -274,7 +294,9 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::Event;
+    use crate::app::preferences::{Operation, Outcome};
+    use crate::app::{Binding, Event, Preferences};
+    use crate::domain::account::{AccountKind, AccountSnapshot, Identity, Limits};
 
     #[test]
     fn sample_is_explicit_and_period_changes_only_usage() {
@@ -290,5 +312,53 @@ mod tests {
         assert!(week.description().contains("Partial"));
         assert_eq!(today.usage.unwrap().cost, "≈ $9.15");
         assert_eq!(week.usage.unwrap().tokens, "6.83M");
+    }
+
+    #[test]
+    fn only_a_confirmed_key_session_uses_the_api_key_label() {
+        for (kind, expected) in [
+            (AccountKind::ApiKey, Service::ApiKey),
+            (AccountKind::ChatGpt, Service::ChatGpt),
+            (AccountKind::Unsupported, Service::WinPrompt),
+            (AccountKind::SignedOut, Service::WinPrompt),
+        ] {
+            let mut state = AppState::default();
+            let prefs = Preferences {
+                account: Some(Binding {
+                    home: [1; 32],
+                    cli: [2; 32],
+                }),
+                ..Default::default()
+            };
+            state.update(Event::Accepted(Operation::Read), &[]);
+            state.update(Event::Completed(Outcome::Read(Ok(prefs), Some(false))), &[]);
+            let request = state.connection.account.due(state.clock.now).unwrap();
+            state.update(Event::Started(request), &[]);
+            assert_eq!(View::new(&state).service, Service::WinPrompt);
+            let snapshot = AccountSnapshot {
+                kind,
+                identity: Identity::default(),
+                plan: Some("Synthetic".into()),
+                limits: Ok(Limits::default()),
+                activity: None,
+            };
+
+            state.update(Event::Observed(request, Ok(snapshot)), &[]);
+            state.update(Event::Command(Command::Account), &[]);
+            let view = View::new(&state);
+
+            assert_eq!(view.service, expected);
+            assert!(view.description().contains(expected.label()));
+            assert_eq!(view.plan.is_some(), expected == Service::ChatGpt);
+            assert_eq!(
+                view.details.iter().any(|row| matches!(row,
+                    Block::Pair(name, value) if name == "Service" && value == "API key"
+                )),
+                expected == Service::ApiKey
+            );
+
+            state.update(Event::Command(Command::Disconnect), &[]);
+            assert_eq!(View::new(&state).service, Service::WinPrompt);
+        }
     }
 }

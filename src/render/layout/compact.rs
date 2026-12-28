@@ -1,5 +1,6 @@
 use super::{Box2, Ink, Layout, Paint, Result, Style, Symbol, Text, View};
 use crate::app::Command;
+use crate::app::view::Service;
 
 impl Layout {
     pub(super) fn compact(&mut self, view: &View, text: &mut Text) -> Result<()> {
@@ -9,7 +10,7 @@ impl Layout {
         let mut width: f32 = if dual { 368.0 } else { 336.0 };
         let mut api: f32 = if dual { 242.0 } else { 192.0 };
 
-        if view.chatgpt {
+        if view.service == Service::ChatGpt {
             self.item(
                 Box2::new(8.0, if view.sample { 0.0 } else { 6.0 }, 48.0, 48.0),
                 Paint::Symbol(Symbol::Blossom),
@@ -37,10 +38,8 @@ impl Layout {
             } else {
                 short
             }
-        } else if view.chatgpt {
-            "ChatGPT".to_owned()
         } else {
-            "WinPrompt".to_owned()
+            view.service.label().to_owned()
         };
         let mut start = 64.0;
         if view.stale || view.restriction.is_some() {

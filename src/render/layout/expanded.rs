@@ -1,5 +1,5 @@
 use super::{Box2, Ink, Layout, Paint, Result, Style, Symbol, Target, Text, View};
-use crate::app::view::Block;
+use crate::app::view::{Block, Service};
 use crate::app::{Command, Page};
 use crate::domain::period::Period;
 
@@ -91,7 +91,7 @@ impl Layout {
 
     fn header(&mut self, view: &View, text: &mut Text) -> Result<()> {
         let mut account = "Account details".to_string();
-        let width = if view.chatgpt {
+        let width = if view.service == Service::ChatGpt {
             self.item(
                 Box2::new(20.0, 20.0, 117.5, 36.0),
                 Paint::Symbol(Symbol::Lockup),
@@ -117,11 +117,14 @@ impl Layout {
             );
             self.line(
                 text,
-                "WinPrompt",
+                view.service.label(),
                 Style::Header,
                 Box2::new(58.0, 20.0, 130.0, 36.0),
                 Ink::Primary,
             )?;
+            if view.service == Service::ApiKey {
+                account.push_str(" · API key");
+            }
             account.push_str(" · ");
             account.push_str(&view.notice.title);
             130.0

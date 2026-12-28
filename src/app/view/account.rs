@@ -1,7 +1,7 @@
 //! Present observations for the active account and selected bucket only.
 
 use super::allowance::{credits, name, when};
-use super::{AppState, Block, Command, Notice, Page, View};
+use super::{AppState, Block, Command, Notice, Page, Service, View};
 use crate::app::connection::{BUCKETS_PER_PAGE, DAYS_PER_PAGE};
 use crate::domain::account::{AccountKind, Action, Cap, Failure};
 
@@ -142,12 +142,16 @@ fn resets(count: u64) -> String {
 impl View {
     pub(super) fn account(&mut self, state: &AppState) {
         let source = &state.connection;
-        self.chatgpt = source.chatgpt();
         self.notice = notice(state);
-        if let Some(snapshot) = source.account.snapshot()
-            && self.chatgpt
-        {
-            self.plan.clone_from(&snapshot.plan);
+        if let Some(snapshot) = source.account.snapshot() {
+            self.service = match snapshot.kind {
+                AccountKind::ChatGpt => {
+                    self.plan.clone_from(&snapshot.plan);
+                    Service::ChatGpt
+                }
+                AccountKind::ApiKey => Service::ApiKey,
+                _ => Service::WinPrompt,
+            };
         }
 
         if let Some(limits) = source.limits() {
@@ -238,8 +242,9 @@ impl View {
 
         let source = &state.connection;
         let account = &source.account;
-        if self.chatgpt {
-            self.details.push(Pair("Service".into(), "ChatGPT".into()));
+        if self.service != Service::WinPrompt {
+            self.details
+                .push(Pair("Service".into(), self.service.label().into()));
         }
         if let Some(plan) = &self.plan {
             self.details.push(Pair("Plan".into(), plan.clone()));
@@ -306,7 +311,7 @@ impl View {
             self.details
                 .push(Button(Command::Refresh, "Refresh".into()));
         }
-        if self.chatgpt {
+        if self.service == Service::ChatGpt {
             self.details
                 .push(Button(Command::Activity, "Account activity".into()));
         }
