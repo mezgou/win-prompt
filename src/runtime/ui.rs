@@ -19,6 +19,7 @@ use crate::platform::Display;
 use crate::platform::desktop::DesktopObserver;
 use crate::platform::local::Directory;
 use crate::platform::placement::{Drag, Monitor};
+use crate::platform::session::Session;
 use crate::platform::shell::{MenuItem, Tray};
 use crate::platform::window::{self, DESKTOP, Host, Key, Pointer};
 use crate::render::{Frame, Layout, Renderer, Text};
@@ -29,6 +30,7 @@ pub(super) struct Ui {
     renderer: Renderer,
     tray: Tray,
     host: Host,
+    session: Session,
     state: AppState,
     start: Instant,
     zone: TimeZone,
@@ -64,6 +66,7 @@ impl Ui {
             renderer: Renderer::new(window::MATERIAL),
             tray,
             host,
+            session: Session::read(),
             state,
             start: Instant::now(),
             zone: system_zone(),
@@ -278,13 +281,12 @@ impl Ui {
                 self.dispatch(Event::ClockChanged);
                 self.resample();
             }
-            Input::Lock(locked) => {
-                if !locked {
+            Input::Session(change) => {
+                self.session.change(change);
+                if !self.session.blocked() {
                     self.zone = system_zone();
                 }
-                let mut next = self.state.desktop;
-                next.locked = locked;
-                self.observe(next);
+                self.resample();
             }
             Input::Suspend(suspended) => {
                 if !suspended {
@@ -296,6 +298,9 @@ impl Ui {
             }
             Input::Menu(point) => return self.menu(point),
             Input::Command(command) => {
+                if command == Command::Open {
+                    self.session.resolve_unknown();
+                }
                 self.resample();
                 return self.dispatch(Event::Command(command));
             }
@@ -344,6 +349,7 @@ impl Ui {
     }
 
     fn observe(&mut self, mut observation: crate::app::presentation::Desktop) {
+        observation.locked = self.session.blocked();
         let current = self.observer.resample(self.monitor.bounds);
         observation.desktop = current.desktop;
         observation.fullscreen = current.fullscreen;

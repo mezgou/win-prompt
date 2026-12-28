@@ -26,12 +26,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_GESTURE,
     WM_GETOBJECT, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
-    WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
-    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
 use super::accessibility::{Accessibility, Ticket};
+use super::session::Change;
 use super::signal::{Signal, millis};
 use crate::app::Command;
 
@@ -54,7 +53,7 @@ pub(crate) enum Event {
     Display,
     Repaint,
     Clock,
-    Lock(bool),
+    Session(Change),
     Suspend(bool),
     Pointer(Pointer, POINT),
     Wheel(i16),
@@ -380,12 +379,9 @@ extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             WM_ENDSESSION if wp.0 != 0 => Event::Command(Command::Exit),
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED => Event::Display,
             WM_TIMECHANGE => Event::Clock,
-            WM_WTSSESSION_CHANGE => match wp.0 as u32 {
-                WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
-                    Event::Lock(true)
-                }
-                WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => Event::Lock(false),
-                _ => return LRESULT(0),
+            WM_WTSSESSION_CHANGE => match Change::from_message(wp.0 as u32) {
+                Some(change) => Event::Session(change),
+                None => return LRESULT(0),
             },
             WM_POWERBROADCAST => match wp.0 as u32 {
                 PBT_APMSUSPEND => Event::Suspend(true),
@@ -404,7 +400,9 @@ extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
             }
         };
-        if matches!(event, Event::Lock(true) | Event::Suspend(true)) {
+        if matches!(event, Event::Session(change) if change.interrupts())
+            || matches!(event, Event::Suspend(true))
+        {
             // SAFETY: Only dismiss this thread's active modal menu, if any.
             let _ = unsafe { EndMenu() };
         }
@@ -449,4 +447,42 @@ extern "system" fn widget_callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
     })
     .unwrap_or_else(fail)
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
+        WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    };
+
+    use super::*;
+    use crate::platform::session::Session;
+
+    #[test]
+    fn reconnect_must_not_clear_a_lock() {
+        let mut session = Session::default();
+        for (code, blocked) in [
+            (WTS_SESSION_LOCK, true),
+            (WTS_CONSOLE_DISCONNECT, true),
+            (WTS_REMOTE_CONNECT, true),
+            (WTS_SESSION_UNLOCK, false),
+            (WTS_REMOTE_DISCONNECT, true),
+            (WTS_SESSION_LOCK, true),
+            (WTS_SESSION_UNLOCK, true),
+            (WTS_CONSOLE_CONNECT, false),
+        ] {
+            callback(
+                HWND::default(),
+                WM_WTSSESSION_CHANGE,
+                WPARAM(code as usize),
+                LPARAM(0),
+            );
+            let Some(Event::Session(change)) = EVENTS.with_borrow_mut(VecDeque::pop_front) else {
+                panic!("missing session change");
+            };
+            session.change(change);
+            assert_eq!(session.blocked(), blocked);
+        }
+    }
 }

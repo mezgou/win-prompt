@@ -5,6 +5,7 @@ pub(crate) mod history;
 pub(crate) mod local;
 pub(crate) mod placement;
 pub(crate) mod process;
+pub(crate) mod session;
 pub(crate) mod shell;
 pub(crate) mod signal;
 pub(crate) mod startup;
