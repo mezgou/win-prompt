@@ -1,6 +1,7 @@
 //! Only explicit preferences and opaque permissions enter this versioned schema.
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::app::preferences::ReadError;
 use crate::app::presentation::Anchor;
@@ -10,8 +11,26 @@ use crate::domain::period::Period;
 const VERSION: u32 = 1;
 
 #[derive(Deserialize)]
-struct Header {
+struct Header<'a> {
     version: u32,
+    #[serde(borrow)]
+    anchor: Option<&'a RawValue>,
+    #[serde(borrow)]
+    period: Option<&'a RawValue>,
+    #[serde(borrow)]
+    account: Option<&'a RawValue>,
+}
+
+impl Header<'_> {
+    // Serde also accepts positional structs and externally tagged unit variants.
+    // Check the JSON shapes without losing duplicate keys in a generic value tree.
+    fn valid_shapes(&self) -> bool {
+        let object = |raw: &RawValue| raw.get().starts_with('{');
+
+        self.anchor.is_some_and(object)
+            && self.account.is_none_or(object)
+            && self.period.is_some_and(|raw| raw.get().starts_with('"'))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,9 +94,17 @@ impl Settings {
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
-    let header: Header = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
+    if !bytes.trim_ascii_start().starts_with(b"{") {
+        return Err(ReadError::Invalid);
+    }
+
+    let header: Header<'_> = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
     if header.version > VERSION {
         return Err(ReadError::Newer);
+    }
+
+    if !header.valid_shapes() {
+        return Err(ReadError::Invalid);
     }
 
     let stored: Settings = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
@@ -227,6 +254,74 @@ mod tests {
             Err(ReadError::Invalid)
         );
         assert_eq!(decode(&bytes[..bytes.len() - 1]), Err(ReadError::Invalid));
+    }
+
+    fn consented() -> Preferences {
+        Preferences {
+            account: Some(Binding {
+                home: [1; 32],
+                cli: [2; 32],
+            }),
+            history: Some([3; 32]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn malformed_field_shapes_cannot_authorize_either_source() {
+        let saved = encode(&consented()).unwrap();
+        let base: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let account = &base["account"];
+
+        for (field, invalid) in [
+            ("account", json!([account["home"], account["cli"]])),
+            ("anchor", json!(["", true, true, 24, 24])),
+            ("period", json!({"today": null})),
+        ] {
+            let mut malformed = base.clone();
+            malformed[field] = invalid;
+            let bytes = serde_json::to_vec(&malformed).unwrap();
+
+            assert_eq!(decode(&bytes), Err(ReadError::Invalid), "{field}");
+        }
+    }
+
+    #[test]
+    fn only_a_named_version_can_identify_a_newer_document() {
+        assert_eq!(decode(b"[2]"), Err(ReadError::Invalid));
+        assert_eq!(decode(b"[2,null,null,null]"), Err(ReadError::Invalid));
+        assert_eq!(
+            decode(br#"{"version":2,"anchor":[],"account":false}"#),
+            Err(ReadError::Newer)
+        );
+    }
+
+    #[test]
+    fn nested_fields_remain_unique_and_allowlisted() {
+        let prefs = Preferences {
+            history_paused: true,
+            period: Period::SevenDays,
+            ..consented()
+        };
+        let document = String::from_utf8(encode(&prefs).unwrap()).unwrap();
+        let home = json!(prefs.account.unwrap().home);
+        let duplicate = format!(r#""h\u006fme":{home},"#);
+        let valid = format!("\n  {}", document.replace("seven_days", r"seven\u005fdays"));
+
+        assert_eq!(decode(valid.as_bytes()), Ok(prefs));
+
+        for (name, extra) in [
+            ("account", r#""other":0,"#),
+            ("account", duplicate.as_str()),
+            ("anchor", r#""other":0,"#),
+            ("anchor", r#""\u0078":24,"#),
+        ] {
+            let start = format!(r#""{name}": {{"#);
+            let invalid = document.replace(&start, &format!("{start}{extra}"));
+
+            assert_ne!(document, invalid);
+            assert_eq!(decode(invalid.as_bytes()), Err(ReadError::Invalid));
+        }
     }
 
     #[test]
