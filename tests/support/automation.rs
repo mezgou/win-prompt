@@ -32,6 +32,8 @@ const CHILD: &str = "WINPROMPT_UIA_TEST_TARGET";
 const STATUS: &str = "Synthetic limit status";
 const DETACH: u32 = WM_APP + 38;
 const RESIZE: u32 = WM_APP + 39;
+const LARGE_TEXT: u32 = WM_APP + 40;
+const DISPLAY_PERCENT: [usize; 4] = [100, 125, 150, 200];
 
 #[test]
 fn shared_retry_has_one_identity_and_one_tab_stop() -> Result<()> {
@@ -158,7 +160,8 @@ fn serve(hwnd: HWND, accessibility: &Accessibility, message: u32, name: &str) ->
     let mut text = Text::new()?;
     let mut layout = Layout::measure(&View::new(&state), &mut text)?;
     let mut small = false;
-    publish(hwnd, accessibility, &state, &layout)?;
+    let mut display = None;
+    publish(hwnd, accessibility, &state, &layout, display)?;
 
     let test = concat!(module_path!(), "::external_client_operates_the_widget");
     let (_, test) = test.split_once("::").unwrap();
@@ -218,13 +221,15 @@ fn serve(hwnd: HWND, accessibility: &Accessibility, message: u32, name: &str) ->
             accessibility.disconnect();
             continue;
         }
-        if msg.hwnd == hwnd && msg.message == RESIZE {
-            small = !small;
-            layout = Layout::measure(&View::new(&state), &mut text)?;
-            if small {
-                layout.fit(234.0, 0.0, View::new(&state).focus);
+        if msg.hwnd == hwnd && matches!(msg.message, RESIZE | LARGE_TEXT) {
+            if msg.message == LARGE_TEXT {
+                assert!(DISPLAY_PERCENT.contains(&msg.wParam.0));
+                display = Some(msg.wParam.0 as f32 / 100.0);
+            } else {
+                small = !small;
             }
-            publish(hwnd, accessibility, &state, &layout)?;
+            layout = measure(&state, &mut text, small, display.is_some())?;
+            publish(hwnd, accessibility, &state, &layout, display)?;
             continue;
         }
         if msg.hwnd != hwnd || msg.message != message {
@@ -244,39 +249,50 @@ fn serve(hwnd: HWND, accessibility: &Accessibility, message: u32, name: &str) ->
             } else {
                 let event = input(&layout, action).expect("mapped synthetic control");
                 state.update(event, &layout.tabs);
-                layout = Layout::measure(&View::new(&state), &mut text)?;
                 small |= action == Action::Invoke(3);
-                if small {
-                    layout.fit(234.0, 0.0, View::new(&state).focus);
-                }
+                layout = measure(&state, &mut text, small, display.is_some())?;
             }
-            publish(hwnd, accessibility, &state, &layout)?;
+            publish(hwnd, accessibility, &state, &layout, display)?;
         }
     }
 
     use Action::{Focus, Invoke, ScrollBy, ScrollTo};
-    assert_eq!(
-        calls,
-        [
-            Invoke(1),
-            Invoke(11),
-            Focus(5),
-            Invoke(5),
-            Focus(33),
-            Invoke(6),
-            Invoke(4),
-            Invoke(6),
-            Invoke(2),
-            Invoke(6),
-            Invoke(3),
-            Invoke(1),
-            ScrollBy(32.0),
-            ScrollTo(166.0),
-            ScrollTo(0.0),
-            ScrollTo(162.0),
-        ]
-    );
+    let mut expected = vec![
+        Invoke(1),
+        Invoke(11),
+        Focus(5),
+        Invoke(5),
+        Focus(33),
+        Invoke(6),
+        Invoke(4),
+        Invoke(6),
+        Invoke(2),
+        Invoke(6),
+        Invoke(3),
+        Invoke(1),
+        ScrollBy(32.0),
+        ScrollTo(166.0),
+        ScrollTo(0.0),
+        ScrollTo(162.0),
+    ];
+    for _ in DISPLAY_PERCENT {
+        expected.extend([Focus(11), Focus(5), Focus(2)]);
+    }
+    assert_eq!(calls, expected);
     Ok(())
+}
+
+fn measure(state: &AppState, text: &mut Text, small: bool, large: bool) -> Result<Layout> {
+    let view = View::new(state);
+    let mut layout = if large {
+        Layout::measure_in(&view, text, (320.0, 234.0), 2.0, false)?
+    } else {
+        Layout::measure(&view, text)?
+    };
+    if small || large {
+        layout.fit(234.0, 0.0, view.focus);
+    }
+    Ok(layout)
 }
 
 fn publish(
@@ -284,12 +300,13 @@ fn publish(
     accessibility: &Accessibility,
     state: &AppState,
     layout: &Layout,
+    display: Option<f32>,
 ) -> Result<()> {
     let view = View::new(state);
-    // Simulate three display scales and a negative monitor origin. No
+    // Simulate display scales and a negative monitor origin. No
     // display changes or queries of the user's monitor layout are needed.
     let (scale, left, top) = if layout.scrollable() {
-        (2.0, -860, -560)
+        (display.unwrap_or(2.0), -860, -560)
     } else if view.page != Page::Summary {
         (1.0, 80, 40)
     } else {

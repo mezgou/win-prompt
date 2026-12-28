@@ -51,7 +51,7 @@ pub(super) fn inspect(pid: u32, hwnd: HWND) -> Result<()> {
     });
 
     let client = Client::new(hwnd, pid)?;
-    let watch = super::events::Watch::new(&client.automation, &client.root)?;
+    let mut watch = super::events::Watch::new(&client.automation, &client.root)?;
     let compact = client.wait(&[1], None)?;
     // SAFETY: All client references stay on this MTA while the provider STA
     // services requests. The button belongs to the validated private HWND.
@@ -82,6 +82,7 @@ pub(super) fn inspect(pid: u32, hwnd: HWND) -> Result<()> {
     client.verify_allowances(&summary)?;
     client.select_week(&summary)?;
     let week = client.wait(SUMMARY, Some(11))?;
+    watch.wait_for_focus(1);
 
     // SAFETY: Only inspect the live addresses returned by this client's root.
     // The provider owns logical focus. The widget is never shown or activated.
@@ -98,6 +99,7 @@ pub(super) fn inspect(pid: u32, hwnd: HWND) -> Result<()> {
     }
 
     let focused = client.wait(SUMMARY, Some(5))?;
+    watch.wait_for_focus(2);
     invoke(&focused[8])?;
     for (opener, index, section) in [(5, 7, 34), (4, 0, 33), (2, 1, 6)] {
         let order = if opener == 2 { ACCOUNT } else { USAGE };
@@ -126,6 +128,7 @@ pub(super) fn inspect(pid: u32, hwnd: HWND) -> Result<()> {
                 if opener == 5 {
                     details[2].SetFocus()?;
                     client.wait(USAGE, Some(33))?;
+                    watch.wait_for_focus(3);
                 }
                 for item in &details[2..=3] {
                     assert_eq!(item.CurrentControlType()?, UIA_TextControlTypeId);
@@ -156,6 +159,7 @@ pub(super) fn inspect(pid: u32, hwnd: HWND) -> Result<()> {
     client.verify_scrolling(&small)?;
     client.verify_resize(hwnd, &small[8])?;
     watch.verify();
+    client.verify_large_text(hwnd, &small)?;
 
     // SAFETY: Post a payload-free fixture message to the validated HWND only.
     // Keep the event listener and client references alive through detachment.
@@ -440,6 +444,49 @@ impl Client {
                     );
                     thread::sleep(Duration::from_millis(10));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_large_text(&self, hwnd: HWND, children: &[IUIAutomationElement]) -> Result<()> {
+        // SAFETY: The private fixture changes only its own layout. The same
+        // validated provider references survive every synthetic scale change.
+        unsafe {
+            for percent in super::DISPLAY_PERCENT {
+                let px = |dip: f32| (dip * percent as f32 / 100.0).round() as i32;
+                let bounds = RECT {
+                    left: -860,
+                    top: -560,
+                    right: -860 + px(320.0),
+                    bottom: -560 + px(234.0),
+                };
+                PostMessageW(Some(hwnd), super::LARGE_TEXT, WPARAM(percent), LPARAM(0))?;
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while self.root.CurrentBoundingRectangle()? != bounds {
+                    assert!(Instant::now() < deadline, "display resize timed out");
+                    thread::sleep(Duration::from_millis(10));
+                }
+
+                let collapse = children[1].CurrentBoundingRectangle()?;
+                assert_eq!(collapse.left, bounds.left + px(264.0));
+                assert_eq!(collapse.right, bounds.left + px(300.0));
+                assert!((collapse.bottom - collapse.top - px(36.0)).abs() <= 1);
+                for (index, id) in [(5, 11), (8, 5)] {
+                    children[index].SetFocus()?;
+                    let focused = self.wait(SUMMARY, Some(id))?;
+
+                    let target = focused[index].CurrentBoundingRectangle()?;
+                    assert!(!focused[index].CurrentIsOffscreen()?.as_bool());
+                    assert_eq!(target.left, bounds.left + px(26.0));
+                    assert_eq!(target.right, bounds.left + px(294.0));
+                    assert!(target.top > collapse.bottom);
+                    assert!(target.bottom <= bounds.bottom - px(16.0));
+                    assert!(target.bottom - target.top >= px(44.0));
+                    assert_eq!(children[1].CurrentBoundingRectangle()?, collapse);
+                }
+                children[0].SetFocus()?;
+                self.wait(SUMMARY, Some(2))?;
             }
         }
         Ok(())

@@ -140,6 +140,37 @@ pub(super) struct Watch<'a> {
     root: &'a IUIAutomationElement,
     group: IUIAutomationEventHandlerGroup,
     received: Receiver<Change>,
+    observed: Observed,
+}
+
+#[derive(Debug, Default)]
+struct Observed {
+    trees: usize,
+    selection: usize,
+    status: usize,
+    revealed: usize,
+    selected: [usize; 2],
+    focused: [usize; 2],
+    offscreen: [usize; 2],
+    scroll_item: [usize; 2],
+    bounds: usize,
+}
+
+impl Observed {
+    fn record(&mut self, change: Change) {
+        match change {
+            Change::Tree => self.trees += 1,
+            Change::Selection => self.selection += 1,
+            Change::Status => self.status += 1,
+            Change::Revealed => self.revealed += 1,
+            Change::Selected(value) => self.selected[usize::from(value)] += 1,
+            Change::Focused(value) => self.focused[usize::from(value)] += 1,
+            Change::Offscreen(value) => self.offscreen[usize::from(value)] += 1,
+            Change::ScrollItem(value) => self.scroll_item[usize::from(value)] += 1,
+            Change::Bounds => self.bounds += 1,
+            Change::Unexpected => panic!("unexpected status"),
+        }
+    }
 }
 
 impl<'a> Watch<'a> {
@@ -196,46 +227,61 @@ impl<'a> Watch<'a> {
                 root,
                 group,
                 received,
+                observed: Observed::default(),
             })
         }
     }
 
-    pub(super) fn verify(&self) {
+    // UIA can deliver callbacks after a synchronous property read has already
+    // observed the new state. Keep each sending fragment alive until delivery.
+    pub(super) fn wait_for_focus(&mut self, transitions: usize) {
         let deadline = Instant::now() + Duration::from_secs(3);
-        let mut counts = [0; 4];
-        let mut selected = [0; 2];
-        let mut focused = [0; 2];
-        let mut offscreen = [0; 2];
-        let mut scroll_item = [0; 2];
-        let mut bounds = 0;
+        while self.observed.selection == 0
+            || self.observed.selected.contains(&0)
+            || self
+                .observed
+                .focused
+                .iter()
+                .any(|&count| count < transitions)
+        {
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            let change = self.received.recv_timeout(timeout).unwrap_or_else(|error| {
+                panic!(
+                    "UIA transition {transitions} incomplete ({error}): {:?}",
+                    self.observed
+                )
+            });
+            self.observed.record(change);
+        }
+    }
+
+    pub(super) fn verify(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let seen = &mut self.observed;
         loop {
             let mut timeout = deadline.saturating_duration_since(Instant::now());
             // After the last scroll, drain any duplicate notifications already in flight.
-            if counts[3] > 0 && scroll_item == [9, 9] {
+            if seen.revealed > 0
+                && seen.scroll_item == [9, 9]
+                && seen.trees == 9
+                && seen.status == 1
+            {
                 timeout = timeout.min(Duration::from_millis(100));
             }
             let Ok(change) = self.received.recv_timeout(timeout) else {
                 break;
             };
-            match change {
-                Change::Tree => counts[0] += 1,
-                Change::Selection => counts[1] += 1,
-                Change::Status => counts[2] += 1,
-                Change::Revealed => counts[3] += 1,
-                Change::Selected(value) => selected[usize::from(value)] += 1,
-                Change::Focused(value) => focused[usize::from(value)] += 1,
-                Change::Offscreen(value) => offscreen[usize::from(value)] += 1,
-                Change::ScrollItem(value) => scroll_item[usize::from(value)] += 1,
-                Change::Bounds => bounds += 1,
-                Change::Unexpected => panic!("unexpected status"),
-            }
+            seen.record(change);
         }
-        assert_eq!(counts, [9, 1, 1, 1]);
-        assert_eq!(selected, [1, 1]);
-        assert_eq!(focused, [3, 3]);
-        assert_eq!(scroll_item, [9, 9]);
-        assert!(offscreen.iter().all(|count| *count > 0));
-        assert!(bounds > 0);
+        assert_eq!(seen.trees, 9);
+        assert_eq!(seen.selection, 1);
+        assert_eq!(seen.status, 1);
+        assert_eq!(seen.revealed, 1);
+        assert_eq!(seen.selected, [1, 1]);
+        assert_eq!(seen.focused, [3, 3]);
+        assert_eq!(seen.scroll_item, [9, 9]);
+        assert!(seen.offscreen.iter().all(|count| *count > 0));
+        assert!(seen.bounds > 0);
     }
 }
 
