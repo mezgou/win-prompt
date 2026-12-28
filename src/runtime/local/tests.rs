@@ -416,17 +416,25 @@ fn cancellation_during_a_slice_cannot_publish_or_commit_pending_facts() {
     use std::cell::Cell;
 
     let files = Files::new();
+    let mut history = files.open();
+    assert_eq!(total(&mut history).tokens, 0);
+
     let content: String = (0..500).map(record).collect();
     fs::write(&files.file, content).unwrap();
-    let mut history = files.open();
-    let polls = Cell::new(0);
+    history.changed(&files.file);
+    history.step(now(), || false).unwrap();
 
-    while polls.get() < 64 {
+    // Discovery is settled and the live reader is open. The first poll admits
+    // this step and the second admits the first record. Cancel at the next
+    // record or the pre-commit check, even if the time budget just expired.
+    let polls = Cell::new(0);
+    while polls.get() < 3 {
         assert!(history.busy());
+        polls.set(0);
         history
             .step(now(), || {
                 polls.set(polls.get() + 1);
-                polls.get() >= 64
+                polls.get() >= 3
             })
             .unwrap();
     }
