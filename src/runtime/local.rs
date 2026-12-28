@@ -1,5 +1,6 @@
 //! Single-owner, cooperative local worker state. Drop it before deleting the index or its key.
 
+mod cleanup;
 mod work;
 
 use std::io;
@@ -22,6 +23,7 @@ use crate::usage::reader::Reader;
 use crate::usage::{Keys, catalog};
 
 pub(crate) use crate::domain::usage::HistoryError;
+pub(crate) use cleanup::{Quarantine, clear_index, inspect_index};
 
 const CLOCK_JUMP_MS: i64 = 48 * 60 * 60 * 1000;
 const CLOCK_RECHECK: Duration = Duration::from_secs(5);

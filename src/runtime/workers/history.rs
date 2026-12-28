@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
-use super::{Operation, Outcome, Receiver, Reply, Sender, load, save, sources};
+use super::{Operation, Outcome, Preferences, Receiver, Reply, Sender, load, save, sources};
 use crate::app::Event;
 use crate::app::history::{Observation, Plan, Ticket};
 use crate::domain::usage::{Digest, HistoryError};
 use crate::platform::local::Directory;
 use crate::platform::watch::{Changes, Watch};
-use crate::runtime::local::History;
+use crate::runtime::local::{History, Quarantine, clear_index, inspect_index};
 
 const QUIET: Duration = Duration::from_millis(250);
 const MAX_DELAY: Duration = Duration::from_secs(2);
@@ -294,9 +294,95 @@ fn rebuild(
 
     // Keep the reviewed destination and its ancestors stable through deletion.
     let _root = sources::Root::approved(location, next)?;
-    directory
-        .clear_index()
-        .map_err(|_| HistoryError::RebuildRequired)
+    clear_index(directory)
+}
+
+/// Keep private index maintenance independent of Codex access. Preference
+/// acknowledgments always leave the worker before a potentially slow probe.
+#[derive(Default)]
+struct Maintenance {
+    quarantine: Quarantine,
+    refresh: bool,
+    cleared: Option<Result<bool, HistoryError>>,
+    reported: Option<Result<bool, HistoryError>>,
+}
+
+impl Maintenance {
+    fn preferences(&mut self, prefs: Option<&Preferences>) {
+        let Some(prefs) = prefs.filter(|prefs| !prefs.pending_cleanup) else {
+            // An unsupported settings file grants no automatic cleanup. A
+            // pending removal belongs exclusively to the explicit clear path.
+            *self = Self::default();
+            return;
+        };
+
+        self.cleared = None;
+        self.refresh = true;
+        if prefs.history.is_some() {
+            self.reported = None;
+        }
+    }
+
+    fn clear(&mut self, directory: &Directory) -> bool {
+        let prefs = load(directory);
+        self.preferences(prefs.as_ref().ok());
+        if !prefs.is_ok_and(|prefs| prefs.pending_cleanup && prefs.history.is_none()) {
+            return false;
+        }
+
+        let result = clear_index(directory);
+        self.cleared = Some(result.map(|()| false));
+        result.is_ok()
+    }
+
+    fn update(&mut self, directory: &Directory) -> Option<Result<bool, HistoryError>> {
+        let status = if let Some(result) = self.cleared.take() {
+            result
+        } else {
+            self.probe(directory)?
+        };
+
+        if self.reported == Some(status) {
+            return None;
+        }
+        self.reported = Some(status);
+
+        Some(status)
+    }
+
+    fn probe(&mut self, directory: &Directory) -> Option<Result<bool, HistoryError>> {
+        let requested = std::mem::take(&mut self.refresh);
+        let now = Timestamp::now();
+        if !requested && self.quarantine.delay(now) != Some(Duration::ZERO) {
+            return None;
+        }
+
+        // Recheck the latest persisted decision before expiry, including after
+        // a long sleep or an external replacement of the settings file.
+        let Ok(prefs) = load(directory) else {
+            *self = Self::default();
+            return None;
+        };
+        if prefs.pending_cleanup {
+            *self = Self::default();
+            return None;
+        }
+
+        let change = self.quarantine.check(directory, now);
+        if prefs.history.is_some() {
+            self.reported = None;
+            return None;
+        }
+        if !requested && change == Ok(false) {
+            return None;
+        }
+
+        Some(change.and_then(|_| inspect_index(directory)))
+    }
+
+    fn delay(&self) -> Option<Duration> {
+        self.quarantine.delay(Timestamp::now())
+    }
 }
 
 pub(super) fn serve(
@@ -308,6 +394,7 @@ pub(super) fn serve(
     location: impl Fn() -> io::Result<PathBuf>,
 ) -> io::Result<()> {
     let mut scan: Option<Scan> = None;
+    let mut maintenance = Maintenance::default();
     while !shared.closed.load(Ordering::Acquire) {
         let request = shared
             .desired
@@ -328,6 +415,7 @@ pub(super) fn serve(
                 };
                 if let Err(error) = result {
                     scan = None;
+                    maintenance.refresh |= error == HistoryError::RebuildRequired;
                     out.complete(Reply::HistoryFailed(ticket, error));
                 }
             }
@@ -343,25 +431,44 @@ pub(super) fn serve(
                         .map_err(|_| HistoryError::ScopeChanged)
                         .and_then(|path| sources::history_folder(&path)),
                 ),
-                Operation::Read => Outcome::Read(load(&directory), registration(None)),
-                Operation::Save(prefs) => Outcome::Saved(save(&directory, &prefs)),
+                Operation::Read => {
+                    let result = load(&directory);
+                    maintenance.preferences(result.as_ref().ok());
+                    Outcome::Read(result, registration(None))
+                }
+                Operation::Save(prefs) => {
+                    let saved = save(&directory, &prefs);
+                    if saved {
+                        maintenance.preferences(Some(&prefs));
+                    }
+                    Outcome::Saved(saved)
+                }
                 Operation::Startup(enabled) => Outcome::Startup(registration(Some(enabled))),
                 Operation::Rebuild { previous, next } => {
                     drop(scan.take());
-                    Outcome::Rebuilt(rebuild(&directory, &location, previous, next))
+                    let result = rebuild(&directory, &location, previous, next);
+                    if result.is_ok() {
+                        maintenance = Maintenance::default();
+                    }
+                    Outcome::Rebuilt(result)
                 }
                 Operation::ClearIndex => {
                     drop(scan.take());
-                    Outcome::Cleared(
-                        load(&directory)
-                            .is_ok_and(|prefs| prefs.pending_cleanup && prefs.history.is_none())
-                            && directory.clear_index().is_ok(),
-                    )
+                    Outcome::Cleared(maintenance.clear(&directory))
                 }
             };
             if !out.complete(Reply::Preferences(outcome)) {
                 return Ok(());
             }
+        }
+
+        if shared.closed.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(status) = maintenance.update(&directory)
+            && !out.complete(Reply::IndexStatus(status))
+        {
+            return Ok(());
         }
 
         if let Some(current) = &mut scan {
@@ -374,11 +481,12 @@ pub(super) fn serve(
                 scan = None;
                 if error == HistoryError::RebuildRequired {
                     let _ = directory.quarantine_index();
+                    maintenance.refresh = true;
                 }
                 out.complete(Reply::HistoryFailed(ticket, error));
                 continue;
             }
-            let timeout = current.delay();
+            let timeout = current.delay().into_iter().chain(maintenance.delay()).min();
             if inbox
                 .signal()
                 .wait(current.watch.as_ref().map(Watch::handle), timeout)?
@@ -386,7 +494,7 @@ pub(super) fn serve(
                 current.notified();
             }
         } else {
-            inbox.signal().wait(None, None)?;
+            inbox.signal().wait(None, maintenance.delay())?;
         }
     }
     Ok(())

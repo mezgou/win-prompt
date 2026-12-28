@@ -26,6 +26,7 @@ use crate::storage::settings;
 
 enum Reply {
     Preferences(Outcome),
+    IndexStatus(Result<bool, HistoryError>),
     Usage(Observation),
     HistoryFailed(Ticket, HistoryError),
     Account(Request, AccountRead),
@@ -206,6 +207,11 @@ impl Workers {
                 }
                 Reply::Usage(result) => events.push(Event::UsageObserved(result)),
                 Reply::Preferences(outcome) => events.push(Event::Completed(outcome)),
+                Reply::IndexStatus(status) => {
+                    if self.commands.is_some() {
+                        events.push(Event::IndexStatus(status));
+                    }
+                }
                 Reply::Stopped(success) => {
                     self.commands = None;
                     let joined = self

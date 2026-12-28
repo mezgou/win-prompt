@@ -25,7 +25,7 @@ enum Subject {
         previous: Option<Digest>,
         selected: Option<Digest>,
     },
-    Removal((u64, u64), Digest),
+    Removal((u64, u64), Option<Digest>),
 }
 
 #[derive(PartialEq, Eq)]
@@ -137,9 +137,13 @@ impl Question {
                     folder.map(|f| f.path.as_str()),
                 )
             }
-            Page::HistoryRemoval => (
-                Subject::Removal(state.history.inspection(), state.prefs.history?),
-                "WinPrompt · Disable local history",
+            Page::HistoryRemoval if state.may_clear_history() => (
+                Subject::Removal(state.history.inspection(), state.prefs.history),
+                if state.prefs.history.is_some() {
+                    "WinPrompt · Disable local history"
+                } else {
+                    "WinPrompt · Clear saved history data"
+                },
                 Command::ConfirmRemoval,
                 None,
             ),

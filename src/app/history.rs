@@ -44,6 +44,7 @@ pub(crate) struct History {
     pub(super) rebuild: Option<Digest>,
     pub(super) from_details: bool,
     pub(crate) cleanup_failed: bool,
+    pub(crate) residual: Option<Result<(), HistoryError>>,
     pub(crate) problem: Option<HistoryError>,
     pub(crate) latest: Option<Observation>,
     scope: Option<Digest>,
@@ -152,8 +153,37 @@ impl AppState {
         Some(Duration::from_secs(wait as u64))
     }
 
+    pub(super) fn index_status(&mut self, status: Result<bool, HistoryError>) {
+        // The worker never authorizes access. Its probe can finish after the
+        // user chooses a folder or requests removal.
+        if self.prefs.history.is_some()
+            || self.prefs.pending_cleanup
+            || !self.persistence.writable()
+        {
+            return;
+        }
+
+        self.history.residual = match status {
+            Ok(false) => None,
+            Ok(true) => Some(Ok(())),
+            Err(error) => Some(Err(error)),
+        };
+        if self.page == Page::HistoryRemoval && !self.may_clear_history() {
+            self.finish_history_consent();
+        }
+    }
+
+    pub(crate) fn may_clear_history(&self) -> bool {
+        !self.prefs.pending_cleanup
+            && !self.desktop.suppressed()
+            && self.persistence.writable()
+            && self.sample.is_none()
+            && (self.prefs.history.is_some() || self.history.residual == Some(Ok(())))
+    }
+
     pub(crate) fn may_enable_history(&self) -> bool {
         !self.prefs.pending_cleanup
+            && !matches!(self.history.residual, Some(Err(_)))
             && self.history.rebuild.is_none()
             && (self.prefs.history.is_none()
                 || self.prefs.history_paused
@@ -262,6 +292,12 @@ impl AppState {
         let shown = self.widget_visible();
         let paused = self.desktop.locked || self.desktop.suspended;
         let source = &mut self.history;
+        if self.prefs.history.is_some()
+            || self.prefs.pending_cleanup
+            || !self.persistence.writable()
+        {
+            source.residual = None;
+        }
         if scope != source.scope {
             source.invalidate();
             source.scope = scope;

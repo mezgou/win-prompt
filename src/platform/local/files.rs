@@ -10,10 +10,10 @@ use std::ptr;
 
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_READ, FileDispositionInfo, FileIdInfo,
-    FileRenameInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    SetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_BASIC_INFO, FILE_DISPOSITION_INFO,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_READ, FileBasicInfo,
+    FileDispositionInfo, FileIdInfo, FileRenameInfo, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, SetFileInformationByHandle,
 };
 
 use super::{check_entry, key, permissions};
@@ -41,6 +41,22 @@ pub(super) fn identity(file: &File) -> io::Result<FileId> {
     id[..8].copy_from_slice(&info.VolumeSerialNumber.to_le_bytes());
     id[8..].copy_from_slice(&info.FileId.Identifier);
     Ok(id)
+}
+
+pub(super) fn change_time(file: &File) -> io::Result<i64> {
+    let mut info = FILE_BASIC_INFO::default();
+
+    // SAFETY: FileBasicInfo writes to this exact record during the call on a borrowed handle.
+    unsafe {
+        GetFileInformationByHandleEx(
+            handle(file),
+            FileBasicInfo,
+            ptr::from_mut(&mut info).cast(),
+            size_of_val(&info) as u32,
+        )?;
+    }
+
+    Ok(info.ChangeTime)
 }
 
 pub(super) fn verify(file: &File) -> io::Result<()> {
@@ -169,18 +185,31 @@ pub(super) fn isolate(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn remove(root: &Path, names: impl Iterator<Item = &'static str>) -> io::Result<()> {
-    // Acquire every entry exclusively before deleting any. A busy database,
-    // a redirected sidecar or an unexpected ACL leaves the entire set intact.
-    let mut files = Vec::new();
-    for name in names {
-        if let Some(file) = checked(&root.join(name), GENERIC_READ.0 | DELETE.0, 0)? {
-            files.push(file);
+pub(super) fn exclusive(path: &Path) -> io::Result<Option<File>> {
+    let file = checked(path, GENERIC_READ.0 | DELETE.0, 0)?;
+    if let Some(current) = &file
+        && current.metadata()?.permissions().readonly()
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+
+    Ok(file)
+}
+
+pub(super) fn remove(files: Vec<File>) -> io::Result<()> {
+    // All handles stay exclusive until the whole set has accepted deletion.
+    // Undo earlier dispositions on failure and always close the key last.
+    for (index, file) in files.iter().enumerate() {
+        if let Err(error) = delete_on_close(file, true) {
+            for earlier in &files[..index] {
+                let _ = delete_on_close(earlier, false);
+            }
+            return Err(error);
         }
     }
 
     for file in files {
-        delete_on_close(&file, true)?;
+        drop(file);
     }
     Ok(())
 }

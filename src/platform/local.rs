@@ -1,6 +1,7 @@
 //! Keep a private local directory and its exclusive instance lock alive through worker shutdown.
 
 mod files;
+mod index;
 mod key;
 mod permissions;
 
@@ -21,6 +22,8 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::core::{HSTRING, PCWSTR};
+
+pub(crate) use index::{IndexFiles, IndexStamp};
 
 const SETTINGS: &str = "settings.json";
 const SETTINGS_LIMIT: usize = 64 * 1024;
@@ -120,11 +123,11 @@ impl Directory {
     /// Validate the database and SQLite's possible adjacent files before opening a connection.
     pub(crate) fn database(&self) -> io::Result<PathBuf> {
         let root = self.root()?;
-        if files::open(&root.join(QUARANTINE))?.is_some() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         let database = root.join(DATABASE);
         let exists = files::open(&database)?.is_some();
+        if files::open(&root.join(QUARANTINE))?.is_some() && !exists {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         for name in SIDECARS {
             if files::open(&root.join(name))?.is_some() && !exists {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -151,20 +154,10 @@ impl Directory {
         files::publish(root, INDEX_KEY, false, |file| key::create(file, &self.0.id))
     }
 
-    /// Isolate a closed, unusable index. Its companions stay private until
-    /// the user approves removing or rebuilding this set.
+    /// Isolate a closed, unusable index until cleanup or expiry. Never overwrite a quarantine.
     pub(crate) fn quarantine_index(&self) -> io::Result<()> {
         let root = self.root()?;
         files::isolate(&root.join(DATABASE), &root.join(QUARANTINE))
-    }
-
-    /// Close SQLite first. Keep the key until all its index files are gone.
-    pub(crate) fn clear_index(&self) -> io::Result<()> {
-        let root = self.root()?;
-        let names = SIDECARS
-            .into_iter()
-            .chain([DATABASE, QUARANTINE, INDEX_KEY]);
-        files::remove(root, names)
     }
 }
 

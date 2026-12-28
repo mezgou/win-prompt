@@ -92,6 +92,7 @@ pub(crate) enum Event {
     DrawingFailed(bool),
     UsageObserved(Observation),
     HistoryFailed(Ticket, HistoryError),
+    IndexStatus(Result<bool, HistoryError>),
     Started(Request),
     Observed(Request, AccountRead),
     Accepted(Operation),
@@ -223,6 +224,7 @@ impl AppState {
             Event::ClockChanged => self.history.clock_changed(),
             Event::UsageObserved(observed) => self.usage_observed(observed),
             Event::HistoryFailed(ticket, error) => self.history_problem(ticket, error),
+            Event::IndexStatus(status) => self.index_status(status),
             Event::Command(EnableHistory) if self.may_enable_history() => {
                 self.history.inspect(self.page);
                 return self.open(EnableHistory);
@@ -232,14 +234,12 @@ impl AppState {
             {
                 self.grant_history()
             }
-            Event::Command(DisableHistory)
-                if self.prefs.history.is_some() && !self.desktop.suppressed() =>
-            {
+            Event::Command(DisableHistory) if self.may_clear_history() => {
                 self.history.from_details = self.page == Page::Usage;
                 return self.open(DisableHistory);
             }
             Event::Command(ConfirmRemoval)
-                if self.page == Page::HistoryRemoval && self.prefs.history.is_some() =>
+                if self.page == Page::HistoryRemoval && self.may_clear_history() =>
             {
                 self.clear_history()
             }

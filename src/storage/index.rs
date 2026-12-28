@@ -2,6 +2,7 @@
 
 mod prune;
 mod query;
+mod version;
 mod write;
 
 use std::path::Path;
@@ -13,6 +14,7 @@ use rusqlite::{Connection, Error, ErrorCode, OpenFlags, OptionalExtension, param
 use crate::domain::usage::{Checkpoint, Digest, HistoryError, ScanState, Stamp};
 
 pub(crate) use query::Cursor;
+pub(crate) use version::{check_version, check_wal};
 pub(crate) use write::Update;
 
 const SCHEMA: i64 = 1;
@@ -54,7 +56,7 @@ impl Index {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let mut db = Connection::open_with_flags(path, flags)?;
+        let mut db = connect(path, flags)?;
         db.busy_timeout(Duration::ZERO)?;
         db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         db.execute_batch(
@@ -74,6 +76,7 @@ impl Index {
                         row.get(0)
                     })?;
                 if occupied {
+                    version::check_metadata(&db)?;
                     return Err(HistoryError::RebuildRequired);
                 }
 
@@ -174,15 +177,39 @@ impl Index {
     }
 }
 
+fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
+    // The default Windows VFS has a MAX_PATH-sized buffer. Use SQLite's
+    // locking long-path VFS for deep profile paths and their encoded URIs.
+    if path.as_os_str().len() >= 260 {
+        Connection::open_with_flags_and_vfs(path, flags, c"win32-longpath")
+    } else {
+        Connection::open_with_flags(path, flags)
+    }
+}
+
 /// Validate ownership in the same SQLite snapshot as the facts or mutation it protects.
 fn validate_meta(db: &Connection, scope: &Digest) -> Result<Option<i64>, HistoryError> {
+    let result = read_meta(db, scope);
+    if result == Err(HistoryError::RebuildRequired) {
+        // An unfamiliar or partially damaged table can still identify a newer revision.
+        version::check_metadata(db)?;
+    }
+
+    result
+}
+
+fn read_meta(db: &Connection, scope: &Digest) -> Result<Option<i64>, HistoryError> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > SCHEMA {
+        return Err(HistoryError::NewerIndex);
+    }
+
     let (stored, format, decoder, reconciled): (Digest, i64, i64, Option<i64>) = db
         .prepare_cached("SELECT scope,format,decoder,reconciled FROM meta WHERE id=1")?
         .query_row([], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
-    if version > SCHEMA || format > SCHEMA || decoder > DECODER {
+    if format > SCHEMA || decoder > DECODER {
         return Err(HistoryError::NewerIndex);
     }
     if version != SCHEMA || format != SCHEMA || decoder != DECODER || scope != &stored {

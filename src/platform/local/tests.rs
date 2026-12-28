@@ -162,13 +162,24 @@ fn cleanup_is_exclusive_repeatable_and_keeps_settings_and_unrelated_files() {
 
     let path = directory.database().unwrap();
     let busy = File::open(path).unwrap();
-    assert!(directory.clear_index().is_err());
+    assert!(
+        directory
+            .index_files()
+            .and_then(IndexFiles::remove)
+            .is_err()
+    );
     assert!(names.clone().all(|name| root.join(name).exists()));
     assert!(root.join(INDEX_KEY).exists());
     drop(busy);
 
-    directory.clear_index().unwrap();
-    directory.clear_index().unwrap();
+    directory
+        .index_files()
+        .and_then(IndexFiles::remove)
+        .unwrap();
+    directory
+        .index_files()
+        .and_then(IndexFiles::remove)
+        .unwrap();
     assert!(
         names
             .chain([INDEX_KEY])
@@ -200,7 +211,12 @@ fn refuses_hard_links_without_touching_the_target_or_other_index_files() {
         fs::hard_link(&target, &path).unwrap();
 
         assert!(directory.database().is_err());
-        assert!(directory.clear_index().is_err());
+        assert!(
+            directory
+                .index_files()
+                .and_then(IndexFiles::remove)
+                .is_err()
+        );
         assert!(directory.index_key().unwrap() == key);
         fs::remove_file(&path).unwrap();
     }
@@ -302,7 +318,12 @@ fn rejects_redirected_roots_ancestors_and_files() {
     assert!(directory.read_settings().is_err());
     assert!(directory.write_settings(b"new").is_err());
     assert!(directory.database().is_err());
-    assert!(directory.clear_index().is_err());
+    assert!(
+        directory
+            .index_files()
+            .and_then(IndexFiles::remove)
+            .is_err()
+    );
     assert_eq!(fs::read(target.join("data")).unwrap(), b"keep");
     assert!(!target.join("new").exists());
 }
@@ -379,7 +400,10 @@ fn settings_follow_long_unicode_profiles() {
     assert_eq!(scope_id(&path).unwrap(), id);
     assert_eq!(directory.read_settings().unwrap().unwrap(), b"second");
     assert!(directory.index_key().unwrap() == key);
-    directory.clear_index().unwrap();
+    directory
+        .index_files()
+        .and_then(IndexFiles::remove)
+        .unwrap();
 }
 
 #[test]
@@ -409,6 +433,52 @@ fn multiple_simultaneous_first_key_attempts() {
         assert!(attempts.iter().any(|a| a.is_ok()));
         assert!(attempts.into_iter().flatten().all(|key| key == actual));
         assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
-        directory.clear_index().unwrap();
+        directory
+            .index_files()
+            .and_then(IndexFiles::remove)
+            .unwrap();
     }
+}
+
+#[test]
+fn a_new_sidecar_invalidates_previously_inspected_files() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+    let root = fixture.path();
+    let key = directory.index_key().unwrap();
+    let path = root.join(DATABASE);
+    fs::write(&path, b"preserve").unwrap();
+
+    let preview = directory.index_files().unwrap();
+    assert!(fs::write(&path, b"replaced").is_err());
+    assert!(fs::rename(&path, root.join("moved")).is_err());
+    fs::write(root.join(SIDECARS[0]), b"new").unwrap();
+
+    assert!(preview.remove().is_err());
+    assert_eq!(fs::read(path).unwrap(), b"preserve");
+    assert_eq!(fs::read(root.join(SIDECARS[0])).unwrap(), b"new");
+    assert!(directory.index_key().unwrap() == key);
+}
+
+#[test]
+fn read_only_quarantine_leaves_the_entire_set_intact() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+    let root = fixture.path();
+    let key = directory.index_key().unwrap();
+    let archive = root.join(QUARANTINE);
+    fs::write(&archive, b"archive").unwrap();
+    fs::write(root.join(SIDECARS[0]), b"journal").unwrap();
+    let original = archive.metadata().unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&archive, read_only).unwrap();
+
+    let result = directory.quarantine_files().unwrap().remove();
+    fs::set_permissions(&archive, original).unwrap();
+
+    assert!(result.is_err());
+    assert_eq!(fs::read(archive).unwrap(), b"archive");
+    assert_eq!(fs::read(root.join(SIDECARS[0])).unwrap(), b"journal");
+    assert!(directory.index_key().unwrap() == key);
 }

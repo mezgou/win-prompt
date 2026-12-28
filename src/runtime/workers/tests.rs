@@ -575,3 +575,5 @@ fn a_future_record_reaches_the_ui_without_more_writes_or_notifications() {
         assert!(observation.summaries[0].cutoff_ms > future.as_millisecond());
     });
 }
+
+mod cleanup;

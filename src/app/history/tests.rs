@@ -132,6 +132,70 @@ fn disabled_is_durable_before_deletion_and_failed_cleanup_retries_on_restart() {
 }
 
 #[test]
+fn a_saved_index_is_removable_without_granting_history_access() {
+    let mut state = load(Preferences::default());
+    assert!(!state.may_clear_history());
+    state.update(Event::IndexStatus(Ok(true)), &[]);
+    state.update(Event::Command(Command::Tokens), &[]);
+    assert!(state.may_clear_history());
+    assert!(state.history.plan().is_none());
+    assert!(state.pending().is_none());
+    assert!(View::new(&state).details.iter().any(|block| {
+        let Block::Button(Command::DisableHistory, label) = block else {
+            return false;
+        };
+        label == "Clear saved history data…"
+    }));
+
+    state.update(Event::Command(Command::ConfirmRemoval), &[]);
+    assert!(state.pending().is_none());
+    state.update(Event::Command(Command::DisableHistory), &[]);
+    assert_eq!(state.page, Page::HistoryRemoval);
+    state.update(Event::Escape, &[]);
+    assert_eq!(state.page, Page::Usage);
+    assert!(state.pending().is_none());
+
+    state.update(Event::Command(Command::DisableHistory), &[]);
+    state.update(Event::Command(Command::ConfirmRemoval), &[]);
+    let Some(Operation::Save(saved)) = state.pending() else {
+        panic!("make removal durable first")
+    };
+    assert!(saved.pending_cleanup && saved.history.is_none());
+    state.update(Event::IndexStatus(Ok(true)), &[]);
+    assert!(!state.may_clear_history());
+    finish(&mut state, Outcome::Saved(true));
+    assert_eq!(state.pending(), Some(Operation::ClearIndex));
+    finish(&mut state, Outcome::Cleared(true));
+    finish(&mut state, Outcome::Saved(true));
+    assert!(state.settled());
+    assert!(!state.may_clear_history());
+    assert!(state.history.plan().is_none());
+    assert_eq!(state.prefs.history, None);
+}
+
+#[test]
+fn a_late_or_incompatible_probe_cannot_authorize_removal_or_reading() {
+    let mut connected = enabled();
+    connected.update(Event::IndexStatus(Err(HistoryError::NewerIndex)), &[]);
+    assert!(connected.history.residual.is_none());
+    assert_eq!(connected.history.plan().unwrap().scope, ROOT);
+
+    for error in [HistoryError::NewerIndex, HistoryError::Unavailable] {
+        let mut state = load(Preferences::default());
+        state.update(Event::IndexStatus(Ok(true)), &[]);
+        state.update(Event::Command(Command::DisableHistory), &[]);
+        state.update(Event::IndexStatus(Err(error)), &[]);
+        assert!(!state.may_clear_history());
+        assert!(!state.may_enable_history());
+        state.update(Event::Command(Command::ConfirmRemoval), &[]);
+        assert!(state.pending().is_none());
+        assert!(state.history.plan().is_none());
+        state.update(Event::IndexStatus(Ok(false)), &[]);
+        assert!(state.may_enable_history());
+    }
+}
+
+#[test]
 fn changed_home_pauses_across_restart_and_new_consent_cannot_mix_indices() {
     let mut state = enabled();
     let ticket = state.history.ticket;

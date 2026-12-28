@@ -44,10 +44,20 @@ fn status(state: &AppState) -> Notice {
         );
     }
     if state.prefs.history.is_none() {
-        return Notice::new("Local history is off", "—").with(
-            "Count tokens and estimate API costs on this PC.",
-            state.may_enable_history().then_some(ENABLE),
-        );
+        let body = match source.residual {
+            Some(Ok(())) => {
+                "A saved index or key remains on this PC. You can clear it while history is off."
+            }
+            Some(Err(HistoryError::NewerIndex)) => {
+                "The saved index requires a newer version of WinPrompt."
+            }
+            Some(Err(_)) => {
+                "WinPrompt couldn’t check its saved index. Check folder access and restart."
+            }
+            None => "Count tokens and estimate API costs on this PC.",
+        };
+        return Notice::new("Local history is off", "—")
+            .with(body, state.may_enable_history().then_some(ENABLE));
     }
     match source.problem {
         Some(HistoryError::NewerIndex) => Notice::new("History unavailable", "—")
@@ -110,6 +120,17 @@ impl View {
 
         match self.page {
             Page::HistoryConsent => self.explain_history(state),
+            Page::HistoryRemoval if state.prefs.history.is_none() => {
+                self.details.push(Text(
+                    concat!(
+                        "Remove the saved WinPrompt index and key? This cannot be undone. ",
+                        "Local history stays off. Codex files and your account stay unchanged."
+                    )
+                    .into(),
+                ));
+                self.details
+                    .push(Button(Command::ConfirmRemoval, "Clear saved data".into()));
+            }
             Page::HistoryRemoval => {
                 self.details.push(Text(
                     concat!(
@@ -156,9 +177,14 @@ impl View {
                     self.details
                         .push(Button(Command::Refresh, "Refresh".into()));
                 }
-                if state.prefs.history.is_some() {
+                if state.may_clear_history() {
+                    let label = if state.prefs.history.is_some() {
+                        CLEAR
+                    } else {
+                        "Clear saved history data…"
+                    };
                     self.details
-                        .push(Button(Command::DisableHistory, CLEAR.into()));
+                        .push(Button(Command::DisableHistory, label.into()));
                 }
             }
             _ => {}

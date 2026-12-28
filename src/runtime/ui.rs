@@ -484,7 +484,7 @@ impl Ui {
             };
             items.push(Some((EnableHistory, title, false)));
         }
-        if prefs.history.is_some() {
+        if state.may_clear_history() {
             if items
                 .last()
                 .is_none_or(|last| !matches!(last, Some((EnableHistory, _, _))))
@@ -493,7 +493,11 @@ impl Ui {
             }
             items.push(Some((
                 DisableHistory,
-                "Disable and clear local history…",
+                if prefs.history.is_some() {
+                    "Disable and clear local history…"
+                } else {
+                    "Clear saved history data…"
+                },
                 false,
             )));
         } else if state.history.cleanup_failed {

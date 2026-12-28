@@ -232,6 +232,34 @@ fn only_an_explicit_retry_can_restart_a_failed_inspection() {
 }
 
 #[test]
+fn clearing_a_leftover_index_in_the_tray_never_enables_a_source() {
+    let mut state = failed(Preferences::default());
+    state.update(Event::IndexStatus(Ok(true)), &[]);
+    assert!(commands(&state).contains(&Command::DisableHistory));
+    choose(&mut state, Command::DisableHistory);
+    let expired = question(&state, 1);
+    assert!(
+        expired
+            .current
+            .as_ref()
+            .unwrap()
+            .body
+            .contains("Local history stays off")
+    );
+    state.update(Event::IndexStatus(Ok(false)), &[]);
+    assert_eq!(expired.answer(&state, 1, true), None);
+    assert!(state.pending().is_none());
+
+    state.update(Event::IndexStatus(Ok(true)), &[]);
+    choose(&mut state, Command::DisableHistory);
+    let action = question(&state, 2).answer(&state, 2, true).unwrap();
+    choose(&mut state, action);
+    assert!(state.prefs.history.is_none() && state.prefs.account.is_none());
+    assert!(state.history.plan().is_none());
+    assert!(matches!(state.pending(), Some(Operation::Save(p)) if p.pending_cleanup));
+}
+
+#[test]
 fn local_index_requires_independent_consent_and_explicit_clear() {
     let mut state = failed(Preferences::default());
     choose(&mut state, Command::EnableHistory);
