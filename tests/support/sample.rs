@@ -178,7 +178,7 @@ impl Sample {
     }
 
     /// Upper bound to observing the first different HWND height, including polling delay.
-    pub(super) fn transition(&self, expand: bool) -> f64 {
+    pub(super) fn resize(&self, expand: bool) -> f64 {
         let before = self.bounds().expect("sample must stay visible");
         let start = Instant::now();
         if expand {
@@ -192,7 +192,11 @@ impl Sample {
             let delta = (rect.bottom - rect.top) - (before.bottom - before.top);
             (if expand { delta > 0 } else { delta < 0 }).then_some(())
         });
-        let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0;
+        start.elapsed().as_secs_f64() * 1_000.0
+    }
+
+    pub(super) fn transition(&self, expand: bool) -> f64 {
+        let elapsed_ms = self.resize(expand);
         self.wait(Duration::from_millis(250));
         elapsed_ms
     }
@@ -202,7 +206,8 @@ impl Sample {
         // SAFETY: The wait borrows the handle of this one child until it exits.
         let result = unsafe { WaitForSingleObject(self.handle(), 5_000) };
         assert_eq!(result, WAIT_OBJECT_0, "graceful sample exit timed out");
-        assert!(self.child.wait().unwrap().success());
+        let status = self.child.wait().unwrap();
+        assert!(status.success(), "sample failed on exit with {status}");
         assert!(!self.has_icon(), "stale notification area icon");
     }
 }

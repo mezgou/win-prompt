@@ -118,6 +118,21 @@ fn sample_smoke() {
 }
 
 #[test]
+#[ignore = "rapid exits on an interactive Windows 11 desktop with Explorer"]
+fn sample_exit_after_resize() {
+    let _session = release_session();
+    for delay_ms in [0, 1, 5, 10, 16, 25].repeat(2) {
+        let sample = Sample::launch(false);
+        sample.resize(true);
+        sample.resize(false);
+
+        // Close before the usual settling delay, at different points in a frame.
+        sample.wait(Duration::from_millis(delay_ms));
+        sample.close();
+    }
+}
+
+#[test]
 #[ignore = "dedicated Windows 11 desktop, release build, about 100 minutes"]
 fn sample_idle() {
     let _session = release_session();

@@ -1,6 +1,8 @@
 //! A single retained Composition target backed by a BGRA Direct2D drawing surface.
 
 #[cfg(test)]
+mod lifetime;
+#[cfg(test)]
 mod tests;
 
 use std::mem::DropGuard;
@@ -131,6 +133,10 @@ impl Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
+        // Direct2D releases cached SVGs and bitmaps through their drawing device.
+        // Field destruction would run after Close invalidates the composition surface.
+        self.images = Images::default();
+
         let _ = self.target.Close();
         let _ = self.compositor.Close();
     }
