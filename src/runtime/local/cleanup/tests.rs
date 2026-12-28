@@ -136,6 +136,16 @@ fn a_damaged_newer_header_and_an_uncheckpointed_wal_are_preserved() {
     assert_eq!(fs::read(&database).unwrap(), original);
     assert_eq!(fs::read(root.join(WAL)).unwrap(), wal);
     assert!(!root.join(SHM).exists());
+
+    // A surviving WAL can be the only remaining copy of a committed revision.
+    fs::remove_file(&database).unwrap();
+    let files = directory.index_files().unwrap();
+    assert_eq!(database_for_open(files), Err(HistoryError::Unavailable));
+    assert_eq!(inspect_index(&directory), Err(HistoryError::Unavailable));
+    assert_eq!(clear_index(&directory), Err(HistoryError::Unavailable));
+    assert_eq!(fs::read(root.join(WAL)).unwrap(), wal);
+    assert!(!database.exists());
+    assert!(!root.join(KEY).exists());
 }
 
 #[test]

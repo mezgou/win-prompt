@@ -1,4 +1,4 @@
-//! Exercise the real local mailbox with no source location or account access.
+//! Exercise private index recovery and removal with disposable local workers.
 
 use super::*;
 
@@ -123,6 +123,118 @@ fn recovery_reports_preserved_files_and_never_adopts_a_newer_index() {
         ));
         assert_eq!(fs::read(path).unwrap(), original);
         stop(workers);
+    });
+}
+
+fn startup_error(directory: &Directory, home: &std::path::Path) -> HistoryError {
+    let prefs = Preferences {
+        history: Some(sources::history_folder(home).unwrap().scope),
+        ..Default::default()
+    };
+    assert!(save(directory, &prefs));
+
+    let mut state = AppState::default();
+    let mut workers = local_worker(directory.clone(), home);
+    until(&mut state, &mut workers, |s| s.history.problem.is_some());
+    stop(workers);
+
+    assert!(state.history.latest.is_none());
+    state.history.problem.unwrap()
+}
+
+#[test]
+fn a_damaged_newer_header_stays_in_place_on_consented_startup() {
+    with_history(|directory, home, _| {
+        let path = directory.database().unwrap();
+        let key = directory.index_key().unwrap();
+        let mut header = [0; 64];
+        header[..16].copy_from_slice(b"SQLite format 3\0");
+        header[60..].copy_from_slice(&12_u32.to_be_bytes());
+        fs::write(&path, header).unwrap();
+
+        let problem = startup_error(&directory, &home);
+
+        assert!(path.exists());
+        assert!(!path.with_extension("sqlite3.invalid").exists());
+        assert_eq!(problem, HistoryError::NewerIndex);
+        assert_eq!(fs::read(path).unwrap(), header);
+        assert!(directory.index_key().unwrap() == key);
+    });
+}
+
+#[test]
+fn consented_startup_does_not_checkpoint_a_newer_wal() {
+    with_history(|directory, home, _| {
+        let path = directory.database().unwrap();
+        let key = directory.index_key().unwrap();
+        let wal = path.with_extension("sqlite3-wal");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=1; PRAGMA journal_mode=WAL;
+             PRAGMA wal_autocheckpoint=0; PRAGMA user_version=9;",
+        )
+        .unwrap();
+        let original = fs::read(&path).unwrap();
+        let committed = fs::read(&wal).unwrap();
+        assert_eq!(&original[60..64], &1_u32.to_be_bytes());
+        drop(db);
+        fs::write(&path, &original).unwrap();
+        fs::write(&wal, &committed).unwrap();
+
+        let problem = startup_error(&directory, &home);
+
+        assert!(fs::read(&path).unwrap() == original);
+        assert!(fs::read(wal).unwrap() == committed);
+        assert!(!path.with_extension("sqlite3-shm").exists());
+        assert_eq!(problem, HistoryError::Unavailable);
+        assert!(directory.index_key().unwrap() == key);
+    });
+}
+
+#[test]
+fn consented_startup_recovers_a_hot_journal_beside_a_newer_quarantine() {
+    with_history(|directory, home, file| {
+        let path = directory.database().unwrap();
+        let journal = path.with_extension("sqlite3-journal");
+        let archive = path.with_extension("sqlite3.invalid");
+        fs::write(&file, record(1)).unwrap();
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory.clone(), &home);
+        allow(&mut state, &mut workers);
+        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        stop(workers);
+        fs::remove_file(file).unwrap();
+
+        // Capture SQLite's own uncommitted pages and hot rollback journal.
+        let original = fs::read(&path).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE; UPDATE meta SET scope=zeroblob(32)")
+            .unwrap();
+        db.cache_flush().unwrap();
+        let pending = fs::read(&path).unwrap();
+        let rollback = fs::read(&journal).unwrap();
+        assert!(pending != original);
+        drop(db);
+        fs::write(&path, pending).unwrap();
+        fs::write(&journal, rollback).unwrap();
+
+        rusqlite::Connection::open(&archive)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=9")
+            .unwrap();
+        let protected = fs::read(&archive).unwrap();
+
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory, &home);
+        until(&mut state, &mut workers, |s| {
+            total(s).is_some() || s.history.problem.is_some()
+        });
+        stop(workers);
+
+        assert_eq!(state.history.problem, None);
+        assert_eq!(total(&state), Some(14_600));
+        assert!(!journal.exists());
+        assert!(fs::read(&archive).unwrap() == protected);
     });
 }
 

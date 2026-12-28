@@ -1,5 +1,6 @@
 //! Recover private index files independently of source access and saved history consent.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -9,12 +10,21 @@ use crate::domain::usage::RETENTION_MS;
 use crate::platform::local::{Directory, IndexFiles, IndexStamp};
 use crate::storage::index::{check_version, check_wal};
 
+/// Inspect the pinned files before SQLite can recover or checkpoint them. A
+/// separate quarantine does not prevent use of a compatible live database.
+pub(crate) fn database_for_open(files: IndexFiles) -> Result<PathBuf, HistoryError> {
+    let path = files.database_path();
+    check_versions(&files, path.as_deref())?;
+
+    path.ok_or(HistoryError::RebuildRequired)
+}
+
 /// Probe only WinPrompt's fixed set of private files. Never read a Codex home or decrypt a key.
 pub(crate) fn inspect_index(directory: &Directory) -> Result<bool, HistoryError> {
     let files = directory
         .index_files()
         .map_err(|_| HistoryError::Unavailable)?;
-    check_versions(&files)?;
+    check_versions(&files, None)?;
 
     Ok(!files.is_empty())
 }
@@ -25,18 +35,18 @@ pub(crate) fn clear_index(directory: &Directory) -> Result<(), HistoryError> {
     let files = directory
         .index_files()
         .map_err(|_| HistoryError::Unavailable)?;
-    check_versions(&files)?;
+    check_versions(&files, None)?;
 
     files.remove().map_err(|_| HistoryError::Unavailable)
 }
 
-fn check_versions(files: &IndexFiles) -> Result<(), HistoryError> {
-    let mut present = false;
+fn check_versions(files: &IndexFiles, active: Option<&Path>) -> Result<(), HistoryError> {
     for (path, file) in files.databases() {
-        check_version(&path, file)?;
-        present = true;
+        if active.is_none_or(|selected| selected == path) {
+            check_version(&path, file)?;
+        }
     }
-    if present && let Some(wal) = files.wal() {
+    if let Some(wal) = files.wal() {
         check_wal(wal)?;
     }
 
@@ -73,7 +83,7 @@ impl Quarantine {
 
         let previous = previous.filter(|old| old.archive == archive);
         if previous.is_none() {
-            check_versions(&files)?;
+            check_versions(&files, None)?;
         }
 
         let wall = now.as_millisecond();
@@ -86,7 +96,7 @@ impl Quarantine {
         } else {
             let Some(hold) = ClockHold::observe(previous.and_then(|old| old.hold), modified, wall)
             else {
-                check_versions(&files)?;
+                check_versions(&files, None)?;
                 files.remove().map_err(|_| HistoryError::Unavailable)?;
                 return Ok(true);
             };

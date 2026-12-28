@@ -110,21 +110,11 @@ impl Directory {
         Ok(path)
     }
 
-    /// Validate the database and SQLite's possible adjacent files before opening a connection.
+    #[cfg(test)]
     pub(crate) fn database(&self) -> io::Result<PathBuf> {
-        let root = self.root()?;
-        let database = root.join(DATABASE);
-        let exists = files::open(&database)?.is_some();
-        if files::open(&root.join(QUARANTINE))?.is_some() && !exists {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        for name in SIDECARS {
-            if files::open(&root.join(name))?.is_some() && !exists {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-        }
-
-        Ok(database)
+        self.index_files()?
+            .database_path()
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 
     /// Call only after consent. Never mint a new key for an existing index.

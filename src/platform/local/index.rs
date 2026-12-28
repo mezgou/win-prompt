@@ -105,6 +105,20 @@ impl IndexFiles {
         self.entries.is_empty()
     }
 
+    /// Do not start a fresh index alongside an orphaned sidecar or quarantine.
+    pub(crate) fn database_path(&self) -> Option<PathBuf> {
+        if !matches!(self.selection, Selection::All) {
+            return None;
+        }
+        if self.entries.iter().all(|e| e.name != DATABASE)
+            && self.entries.iter().any(|e| e.name != INDEX_KEY)
+        {
+            return None;
+        }
+
+        Some(self.directory.0.path.join(DATABASE))
+    }
+
     pub(crate) fn archive(&self) -> Option<IndexStamp> {
         self.entries
             .iter()

@@ -23,7 +23,7 @@ use crate::usage::reader::Reader;
 use crate::usage::{Keys, catalog};
 
 pub(crate) use crate::domain::usage::HistoryError;
-pub(crate) use cleanup::{Quarantine, clear_index, inspect_index};
+pub(crate) use cleanup::{Quarantine, clear_index, database_for_open, inspect_index};
 
 const CLOCK_JUMP_MS: i64 = 48 * 60 * 60 * 1000;
 const CLOCK_RECHECK: Duration = Duration::from_secs(5);

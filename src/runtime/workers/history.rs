@@ -18,7 +18,7 @@ use crate::app::history::{Observation, Plan, Ticket};
 use crate::domain::usage::{Digest, HistoryError};
 use crate::platform::local::Directory;
 use crate::platform::watch::{Changes, Watch};
-use crate::runtime::local::{History, Quarantine, clear_index, inspect_index};
+use crate::runtime::local::{History, Quarantine, clear_index, database_for_open, inspect_index};
 
 const QUIET: Duration = Duration::from_millis(250);
 const MAX_DELAY: Duration = Duration::from_secs(2);
@@ -179,7 +179,7 @@ impl Scan {
         let root = sources::Root::approved(location, follow.plan.scope)?;
         let home = root.path;
         let watch = Watch::start(&home).ok();
-        let database = data.database().map_err(index_error)?;
+        let database = database_for_open(data.index_files().map_err(index_error)?)?;
         let key = data.index_key().map_err(index_error)?;
         let history = History::open(
             &home,
