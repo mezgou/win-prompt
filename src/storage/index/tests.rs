@@ -221,10 +221,10 @@ fn retention_keeps_active_cursors_and_excludes_expired_replay() {
     let later = NOW + RETENTION_MS + 1;
     index.checkpoint([5; 32], later).unwrap();
     index.reconciled(later).unwrap();
-    assert!(!index.prune(later - RETENTION_MS, true).unwrap());
+    assert!(!index.prune(later - RETENTION_MS, true).unwrap().more);
 
     assert_eq!(counts(&index), (1, 0, 0));
-    assert!(!index.prune(later + 1, true).unwrap());
+    assert!(!index.prune(later + 1, true).unwrap().more);
     assert_eq!(counts(&index), (0, 0, 0));
 }
 
@@ -348,7 +348,15 @@ fn alternate_times_are_paged_idempotently_and_expire_with_the_fact() {
             .all(|(reason, _)| *reason == Gap::Attribution)
     );
 
-    assert!(!index.prune(NOW + 1, true).unwrap());
+    let before = index.db.total_changes();
+    assert!(index.prune(NOW + 1, true).unwrap().more);
+    assert_eq!(index.db.total_changes() - before, PAGE as u64);
+    assert_eq!(counts(&index), (1, 1, 0));
+    drop(index);
+
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    assert!(!index.prune(NOW + 1, true).unwrap().more);
+    assert_eq!(counts(&index), (0, 0, 0));
     for sql in [
         "SELECT count(*) FROM source_day",
         "SELECT count(*) FROM alternate_time",
@@ -423,6 +431,142 @@ fn an_existing_response_ordered_index_still_opens_and_deduplicates() {
     assert_eq!(size, 4096);
     assert!(delta.added.is_empty());
     assert_eq!(page.facts.len(), 10);
-    assert!(!restored.prune(NOW, true).unwrap());
+    assert!(!restored.prune(NOW, true).unwrap().more);
     assert_eq!(counts(&restored), (1, 0, 0));
+}
+
+#[test]
+fn one_page_limits_all_foreign_key_children_even_across_a_restart() {
+    let files = Fixture::new();
+    let path = files.0.join("usage.sqlite3");
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    let mut records = batch(0);
+    records.issues.clear();
+
+    let mut previous = None;
+    for chunk in 0..3 {
+        records.issues = (0..200)
+            .map(|n| {
+                let mut reference = [7; 32];
+                reference[..4].copy_from_slice(&(chunk * 200_u32 + n).to_le_bytes());
+                Issue {
+                    reason: Gap::Unmatched,
+                    at_ms: None,
+                    reference: Some(reference),
+                }
+            })
+            .collect();
+        let mut next = update(&records);
+        next.previous = previous;
+        previous = Some(next.next);
+        index.commit(next, &|| false).unwrap().unwrap();
+    }
+
+    let tx = index.db.transaction().unwrap();
+    for day in 1..=600 {
+        tx.execute(
+            "INSERT INTO source_day(source_key,generation,day_ms) VALUES(?1,1,?2)",
+            params![[5_u8; 32], NOW + day * DAY_MS],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+
+    let before = NOW + 1;
+    assert!(!index.prune(before, false).unwrap().more);
+    assert_eq!(counts(&index), (1, 0, 600));
+
+    let start = index.db.total_changes();
+    assert!(index.prune(before, true).unwrap().more);
+    assert_eq!(index.db.total_changes() - start, PAGE as u64);
+    drop(index);
+
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    let checkpoint = index.checkpoint([5; 32], NOW).unwrap().unwrap();
+    assert_eq!(checkpoint.state, ScanState::Reading);
+    assert_eq!(checkpoint.offset, 0);
+    let mut pages = 0;
+    loop {
+        let start = index.db.total_changes();
+        let more = index.prune(before, true).unwrap().more;
+        pages += 1;
+
+        assert!((1..=PAGE as u64).contains(&(index.db.total_changes() - start)));
+        if !more {
+            break;
+        }
+    }
+
+    assert_eq!(pages, 4);
+    assert_eq!(counts(&index), (0, 0, 0));
+    let days: i64 = index
+        .db
+        .query_row("SELECT count(*) FROM source_day", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(days, 0);
+}
+
+#[test]
+fn pruning_keeps_earliest_retained_copy_and_quarantines_conflicts() {
+    let files = Fixture::new();
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    let mut records = batch(3);
+    records.issues.clear();
+    for id in 0..3 {
+        let mut later = Fact {
+            at_ms: NOW,
+            ..records.facts[id]
+        };
+        if id == 2 {
+            later.model = [42; 32];
+        }
+        records.facts.push(later);
+    }
+    records.facts.push(Fact {
+        at_ms: NOW + 1,
+        ..records.facts[1]
+    });
+    index.commit(update(&records), &|| false).unwrap().unwrap();
+
+    let page = index.prune(NOW, true).unwrap();
+    assert!(page.promoted && !page.more);
+    let current = index.page(Cursor::from_ms(NOW), NOW + 2).unwrap();
+
+    assert_eq!(current.facts.len(), 3);
+    assert!(current.facts.iter().all(|row| row.fact.at_ms == NOW));
+    assert!(!current.facts[0].attribution);
+    assert!(current.facts[1].attribution);
+    assert!(current.facts[2].conflict);
+}
+
+#[test]
+fn an_interrupted_purge_rolls_back_the_source_and_its_coverage() {
+    let files = Fixture::new();
+    let path = files.0.join("usage.sqlite3");
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    let mut records = batch(1);
+    records.issues[0].at_ms = None;
+    index.commit(update(&records), &|| false).unwrap().unwrap();
+    index
+        .db
+        .execute_batch(
+            "CREATE TRIGGER stop_delete BEFORE DELETE ON gap
+         BEGIN SELECT RAISE(ABORT,'test failure'); END;",
+        )
+        .unwrap();
+
+    assert!(index.prune(NOW + 1, true).is_err());
+    drop(index);
+    let mut reopened = Index::open(&path, [1; 32]).unwrap();
+
+    assert_eq!(counts(&reopened), (1, 1, 1));
+    let previous = reopened.checkpoint([5; 32], NOW).unwrap().unwrap();
+    assert_eq!(previous.offset, 10_000);
+    assert_eq!(previous.state, ScanState::Complete);
+    reopened
+        .db
+        .execute_batch("DROP TRIGGER stop_delete")
+        .unwrap();
+    assert!(!reopened.prune(NOW + 1, true).unwrap().more);
+    assert_eq!(counts(&reopened), (0, 0, 0));
 }

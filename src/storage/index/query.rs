@@ -155,6 +155,7 @@ impl Index {
         let mut rows = statement.query(params![row, PAGE])?;
         let mut gaps = Vec::new();
         let mut next = Cursor::Gaps(0);
+        let mut obsolete = Vec::new();
 
         for index in 1..=PAGE {
             let Some(entry) = rows.next()? else {
@@ -169,17 +170,31 @@ impl Index {
 
             // Do not publish gaps for expired parent facts while pruning is still pending.
             let first: i64 = entry.get(3)?;
+            let at = entry.get(1)?;
+            if at < first {
+                // A reimport replaced an expired observation without cascading
+                // through every old copy in the same commit.
+                obsolete.push(entry.get::<_, i64>(0)?);
+                continue;
+            }
             if !(floor..cutoff).contains(&first) {
                 continue;
             }
 
-            let at = entry.get(1)?;
             let reason = if entry.get::<_, bool>(2)? {
                 Gap::Conflict
             } else {
                 Gap::Attribution
             };
             gaps.push((reason, Some(at)));
+        }
+
+        drop(rows);
+        if !obsolete.is_empty() {
+            let mut remove = db.prepare_cached("DELETE FROM alternate_time WHERE rowid=?1")?;
+            for id in obsolete {
+                remove.execute([id])?;
+            }
         }
 
         Ok(Page {

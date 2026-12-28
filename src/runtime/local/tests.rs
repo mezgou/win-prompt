@@ -904,6 +904,11 @@ fn expired_duplicate_evidence_matches_a_fresh_reload() {
         History::open(&files.home, &files.database, [2; 32], later, TimeZone::UTC).unwrap();
 
     assert_eq!(observed, settle_at(&mut reopened, later));
+    assert_eq!(observed[0].totals.unwrap().tokens, 0);
+    for period in &observed[1..] {
+        assert_eq!(period.totals.unwrap().tokens, 29_200);
+        assert!(period.gaps.is_empty());
+    }
 }
 
 fn admit_small_file(history: &mut History, files: &Files) {
@@ -1064,4 +1069,111 @@ fn an_unstable_clock_rearms_the_hold_and_keeps_old_evidence() {
     history.set_calendar(now(), TimeZone::UTC).unwrap();
     assert_eq!(total(&mut history).tokens, 14_600);
     assert_eq!(history.delay(now()), None);
+}
+
+#[test]
+fn replacing_an_expired_response_before_pruning_keeps_the_new_fact() {
+    for archive in [false, true] {
+        let files = Files::new();
+        let expired: String = (0..600)
+            .map(|n| {
+                record(1)
+                    .replace("2026-12-27", "2026-11-23")
+                    .replace("01:00:00.001", &format!("01:00:00.{n:03}"))
+            })
+            .collect();
+        if archive {
+            files.archive(&expired);
+        } else {
+            fs::write(&files.file, &expired).unwrap();
+        }
+
+        let mut history = files.open();
+        assert_eq!(total(&mut history).tokens, 0);
+        let fresh = record(1)
+            .replace("2026-12-27", "2026-12-29")
+            .replace(":12000,", ":12001,")
+            .replace(":14600}", ":14601}");
+        if archive {
+            files.archive(&fresh);
+        } else {
+            files.append(&fresh);
+        }
+
+        let later = "2026-12-29T02:00:00Z".parse().unwrap();
+        history.set_calendar(later, TimeZone::UTC).unwrap();
+        let observed = settle_at(&mut history, later);
+        drop(history);
+
+        for period in &observed {
+            assert_eq!(period.totals.unwrap().tokens, 14_601);
+            assert!(period.gaps.is_empty());
+        }
+        let db = rusqlite::Connection::open(&files.database).unwrap();
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM alternate_time", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        drop(db);
+
+        let mut reopened =
+            History::open(&files.home, &files.database, [2; 32], later, TimeZone::UTC).unwrap();
+        assert_eq!(settle_at(&mut reopened, later), observed);
+        files.verify_private();
+    }
+}
+
+#[test]
+fn an_interrupted_source_purge_replays_a_returning_file_in_full() {
+    for archive in [false, true] {
+        let files = Files::new();
+        let template = SAMPLE
+            .lines()
+            .nth(4)
+            .unwrap()
+            .replace("2026-12-27", "2027-02-01");
+        let body: String = (0..600)
+            .map(|n| {
+                template.replace("resp_PRIVATE_SENTINEL", &format!("PRIVATE_SENTINEL_{n}")) + "\n"
+            })
+            .collect();
+        let path = if archive {
+            files.archive(&body)
+        } else {
+            fs::write(&files.file, body).unwrap();
+            files.file.clone()
+        };
+
+        let mut history = files.open();
+        assert_eq!(total(&mut history).tokens, 0);
+        let hidden = files.fixture.0.join("moved");
+        fs::rename(&path, &hidden).unwrap();
+
+        let later = "2027-02-01T02:00:00Z".parse().unwrap();
+        history.set_calendar(later, TimeZone::UTC).unwrap();
+        history.set_calendar(later, TimeZone::UTC).unwrap();
+        let db = rusqlite::Connection::open(&files.database).unwrap();
+        let count = || {
+            db.query_row("SELECT count(*) FROM gap", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(count(), 600);
+        while count() == 600 {
+            assert!(history.busy());
+            history.step(later, || false).unwrap();
+            assert!(history.snapshot()[0].partial_history());
+        }
+        assert!(count() > 0);
+        drop(history);
+
+        fs::rename(&hidden, &path).unwrap();
+        let mut reopened =
+            History::open(&files.home, &files.database, [2; 32], later, TimeZone::UTC).unwrap();
+        let [today, _, _] = settle_at(&mut reopened, later);
+
+        assert_eq!(count(), 600);
+        assert!(today.totals.is_none());
+        assert_eq!(today.gaps, [Gap::Unmatched]);
+        files.verify_private();
+    }
 }

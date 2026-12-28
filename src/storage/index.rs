@@ -1,5 +1,6 @@
 //! Single-owner SQLite index. Never convert SQL errors into user-visible strings.
 
+mod prune;
 mod query;
 mod write;
 
@@ -162,39 +163,6 @@ impl Index {
         self.last_reconciled = Some(now_ms);
 
         Ok(())
-    }
-
-    /// Dated evidence expires even if part of the current inventory cannot be read.
-    pub(crate) fn prune(&mut self, before_ms: i64, complete: bool) -> Result<bool, HistoryError> {
-        let tx = self.db.transaction()?;
-        validate_meta(&tx, &self.scope)?;
-        let facts = tx.execute(
-            "DELETE FROM fact WHERE response IN
-             (SELECT response FROM fact WHERE at_ms < ?1 LIMIT ?2)",
-            params![before_ms, PAGE],
-        )?;
-        let gaps = tx.execute(
-            "DELETE FROM gap WHERE rowid IN
-             (SELECT rowid FROM gap WHERE at_ms >= 0 AND at_ms < ?1 LIMIT ?2)",
-            params![before_ms, PAGE],
-        )?;
-        let days = tx.execute(
-            "DELETE FROM source_day WHERE (source_key,generation,day_ms) IN
-             (SELECT source_key,generation,day_ms FROM source_day WHERE day_ms < ?1 LIMIT ?2)",
-            params![before_ms.saturating_sub(before_ms.rem_euclid(DAY_MS)), PAGE],
-        )?;
-        let sources = if complete {
-            tx.execute(
-                "DELETE FROM source WHERE key IN
-                 (SELECT key FROM source WHERE seen < ?1 LIMIT ?2)",
-                params![before_ms, PAGE],
-            )?
-        } else {
-            0
-        };
-        tx.commit()?;
-
-        Ok([facts, gaps, days, sources].contains(&PAGE))
     }
 }
 

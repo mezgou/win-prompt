@@ -491,9 +491,11 @@ impl History {
     fn settle(&mut self) -> Result<(), HistoryError> {
         if self.prune {
             let complete = !self.queue.gaps.contains(&Gap::Unreadable);
-            self.prune = self
+            let page = self
                 .index
                 .prune(self.calendar.cutoff_ms - RETENTION_MS, complete)?;
+            self.prune = page.more;
+            self.corrected |= page.promoted;
             self.refresh_gaps = true;
         } else if self.corrected {
             self.query_all();

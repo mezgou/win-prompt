@@ -2,6 +2,7 @@
 
 use rusqlite::{Transaction, params};
 
+use super::prune::{promote, retained};
 use super::query::StoredFact;
 use super::{DAY_MS, Index, lookup, validate_meta};
 use crate::domain::usage::{
@@ -118,20 +119,53 @@ fn insert_facts(tx: &Transaction<'_>, batch: &Batch, floor: i64) -> Result<Delta
             delta.gaps_changed |= resolved.execute([fact.response])? != 0;
             delta.added.push(*fact);
         } else {
-            delta.corrected |= reconcile_duplicate(tx, fact)?;
+            delta.corrected |= reconcile_duplicate(tx, fact, floor)?;
         }
     }
 
     Ok(delta)
 }
 
-fn reconcile_duplicate(tx: &Transaction<'_>, fact: &Fact) -> Result<bool, HistoryError> {
+fn reconcile_duplicate(
+    tx: &Transaction<'_>,
+    fact: &Fact,
+    floor: i64,
+) -> Result<bool, HistoryError> {
     let mut lookup = tx.prepare_cached(
         "SELECT response,at_ms,attribution,model,input,reads,writes,output,
                 reasoning,total,conflict
          FROM fact WHERE response=?1",
     )?;
-    let old = lookup.query_row([fact.response], StoredFact::read)?;
+    let mut old = lookup.query_row([fact.response], StoredFact::read)?;
+
+    // An append can beat retention maintenance to this response. Keep only
+    // retained evidence, leaving expired timestamps for the paged requery.
+    let expired = old.fact.at_ms < floor;
+    if expired {
+        let Some((at, ambiguous)) = retained(tx, fact.response, floor)? else {
+            let c = fact.counts;
+            tx.prepare_cached(
+                "UPDATE fact SET at_ms=?1,attribution=0,model=?2,input=?3,reads=?4,writes=?5,
+                 output=?6,reasoning=?7,total=?8,conflict=0 WHERE response=?9",
+            )?
+            .execute(params![
+                fact.at_ms,
+                fact.model,
+                c.input,
+                c.reads,
+                c.writes,
+                c.output,
+                c.reasoning,
+                c.total,
+                fact.response,
+            ])?;
+            return Ok(true);
+        };
+
+        promote(tx, fact.response, at, ambiguous)?;
+        old.fact.at_ms = at;
+        old.attribution = ambiguous;
+    }
 
     let conflict = old.conflict || old.fact.counts != fact.counts || old.fact.model != fact.model;
     let earliest = fact.at_ms.min(old.fact.at_ms);
@@ -152,7 +186,7 @@ fn reconcile_duplicate(tx: &Transaction<'_>, fact: &Fact) -> Result<bool, Histor
     }
 
     if earliest == old.fact.at_ms && attribution == old.attribution && conflict == old.conflict {
-        return Ok(additional_time);
+        return Ok(expired || additional_time);
     }
 
     tx.execute(
