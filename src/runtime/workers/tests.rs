@@ -590,5 +590,66 @@ fn a_future_record_reaches_the_ui_without_more_writes_or_notifications() {
     });
 }
 
+#[test]
+#[ignore = "Wait for a live worker to revalidate the retention clock after a long absence"]
+fn calendar_notifications_cannot_release_the_worker_retention_hold_early() {
+    use jiff::Timestamp;
+    use jiff::tz::TimeZone;
+
+    use crate::app::view::View;
+    use crate::runtime::local::History;
+
+    with_history(|directory, home, file| {
+        let prefs = Preferences {
+            history: Some(sources::history_folder(&home).unwrap().scope),
+            ..Default::default()
+        };
+        assert!(save(&directory, &prefs));
+        let database = directory.database().unwrap();
+        let key = directory.index_key().unwrap();
+        let old = Timestamp::now()
+            .checked_sub(Duration::from_secs(36 * 86_400))
+            .unwrap();
+        fs::write(&file, record_at(1, old)).unwrap();
+        let mut history = History::open(&home, &database, key, old, TimeZone::UTC).unwrap();
+        while history.busy() {
+            history.step(old, || false).unwrap();
+        }
+        drop(history);
+        fs::remove_file(file).unwrap();
+
+        let count = || {
+            rusqlite::Connection::open(&database)
+                .unwrap()
+                .query_row("SELECT count(*) FROM fact", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(count(), 1);
+        let start = Instant::now();
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory, &home);
+        until(&mut state, &mut workers, |s| s.history.latest.is_some());
+        for _ in 0..3 {
+            state.update(Event::ClockChanged, &[]);
+            assert!(state.history.latest.is_none());
+            until(&mut state, &mut workers, |s| s.history.latest.is_some());
+            let view = View::new(&state);
+
+            assert_eq!(view.local.title, "Indexing history…");
+            assert_eq!(view.usage.unwrap().tokens, "—");
+            assert_eq!(count(), 1);
+        }
+
+        until(&mut state, &mut workers, |s| total(s) == Some(0));
+        let elapsed = start.elapsed();
+        stop(workers);
+
+        assert!(elapsed >= Duration::from_secs(5));
+        assert_eq!(count(), 0);
+        assert_eq!(View::new(&state).usage.unwrap().tokens, "0");
+        println!("Confirmed history expiry after {elapsed:?}");
+    });
+}
+
 mod cleanup;
 mod preferences;

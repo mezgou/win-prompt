@@ -5,7 +5,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -39,11 +40,12 @@ pub(crate) fn handles() -> u32 {
 
 fn settle(history: &mut History, when: Timestamp, expected: usize) -> u128 {
     let mut worst = 0;
-    while history.busy() {
+    while history.delay(when) == Some(Duration::ZERO) {
         let start = Instant::now();
         history.step(when, || false).unwrap();
         worst = worst.max(start.elapsed().as_micros());
     }
+    assert_eq!(history.delay(when), None);
     let snapshot = history.snapshot();
     let totals = snapshot[0].totals.unwrap();
     assert_eq!(totals.tokens, 14_600 * expected as u64);
@@ -190,6 +192,33 @@ fn write_live(history: &mut History, path: &Path, item: &str) {
     history.changed(path);
 }
 
+/// Follow the worker's real deadline. Keep the hold and the first inventory
+/// separate from the cost of the confirmed reconciliation and deletion.
+fn wait_for_recheck(history: &mut History, jump: Timestamp) -> (Timestamp, Duration) {
+    let start = Instant::now();
+    history.set_calendar(jump, TimeZone::UTC).unwrap();
+    while history.busy() {
+        history.step(jump, || false).unwrap();
+    }
+
+    assert!(
+        history
+            .snapshot()
+            .iter()
+            .all(|s| s.indexing && s.totals.is_none())
+    );
+    let delay = history.delay(jump).expect("pending retention check");
+    assert!(delay <= Duration::from_secs(5));
+    thread::sleep(delay);
+    assert_eq!(history.delay(jump), Some(Duration::ZERO));
+
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_secs(5));
+    let when =
+        Timestamp::from_millisecond(jump.as_millisecond() + elapsed.as_millis() as i64).unwrap();
+    (when, elapsed)
+}
+
 /// Timestamps and response hashes have independent orderings. After the first
 /// batch, append to that source and time 100 notifications for another file.
 #[test]
@@ -282,11 +311,10 @@ fn dense_history_with_live_appends_and_pruning() {
         let restart_io = read_bytes() - initial_io;
         assert_eq!(history.snapshot(), snapshot);
 
+        let (checked, hold) = wait_for_recheck(&mut history, later);
         let start = Instant::now();
         let initial = io_counters();
-        history.set_calendar(later, TimeZone::UTC).unwrap();
-        history.set_calendar(later, TimeZone::UTC).unwrap();
-        let prune_worst = settle(&mut history, later, 0);
+        let prune_worst = settle(&mut history, checked, 0);
         let prune = start.elapsed().as_micros();
         let finished = io_counters();
         let prune_io = finished.ReadTransferCount - initial.ReadTransferCount;
@@ -301,9 +329,11 @@ fn dense_history_with_live_appends_and_pruning() {
         println!(
             "run={iteration} index_us={indexing} indexed_read={import_io} indexed_write={import_write} \
              worst_step_us={longest} live_p95_us={} live_worst_us={} reopen_us={restart} \
-             reopen_read={restart_io} prune_us={prune} prune_read={prune_io} \
+             reopen_read={restart_io} hold_us={} prune_us={prune} prune_read={prune_io} \
              prune_write={prune_write} prune_worst_us={prune_worst}",
-            live_latency[94], live_latency[99]
+            live_latency[94],
+            live_latency[99],
+            hold.as_micros()
         );
 
         fs::remove_file(&live).unwrap();

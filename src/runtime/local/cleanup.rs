@@ -84,15 +84,13 @@ impl Quarantine {
         let hold = if wall < deadline_ms {
             None
         } else {
-            match previous.and_then(|old| old.hold) {
-                Some(hold) if !hold.delay().is_zero() => Some(hold),
-                Some(hold) if hold.confirms(wall) => {
-                    check_versions(&files)?;
-                    files.remove().map_err(|_| HistoryError::Unavailable)?;
-                    return Ok(true);
-                }
-                _ => Some(ClockHold::new(modified, wall)),
-            }
+            let Some(hold) = ClockHold::observe(previous.and_then(|old| old.hold), modified, wall)
+            else {
+                check_versions(&files)?;
+                files.remove().map_err(|_| HistoryError::Unavailable)?;
+                return Ok(true);
+            };
+            Some(hold)
         };
 
         self.pending = Some(Expiry {

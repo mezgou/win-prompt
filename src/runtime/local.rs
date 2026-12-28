@@ -48,12 +48,19 @@ impl ClockHold {
         CLOCK_RECHECK.saturating_sub(self.since.elapsed())
     }
 
-    fn confirms(&self, now_ms: i64) -> bool {
-        let expected = self
-            .candidate_ms
-            .saturating_add(self.since.elapsed().as_millis() as i64);
+    /// Return the outstanding hold, or None once both clocks confirm the advance.
+    /// Consistent notifications must neither release the hold early nor restart it.
+    fn observe(previous: Option<Self>, trusted_ms: i64, wall_ms: i64) -> Option<Self> {
+        if let Some(hold) = previous {
+            let elapsed = hold.since.elapsed();
+            let expected = hold.candidate_ms.saturating_add(elapsed.as_millis() as i64);
+            // A stationary wall clock cannot confirm a full recheck interval.
+            if wall_ms.abs_diff(expected) < CLOCK_RECHECK.as_millis() as u64 {
+                return (elapsed < CLOCK_RECHECK).then_some(hold);
+            }
+        }
 
-        now_ms.abs_diff(expected) <= 5_000
+        Some(Self::new(trusted_ms, wall_ms))
     }
 }
 
@@ -139,12 +146,9 @@ impl History {
         self.validate_home()?;
         let current = Calendar::new(now, zone);
         let trusted = self.retention_time();
-        let confirmed = self
-            .clock_check
-            .as_ref()
-            .is_some_and(|hold| hold.confirms(current.cutoff_ms));
-        if current.cutoff_ms.saturating_sub(trusted) > CLOCK_JUMP_MS && !confirmed {
-            self.clock_check = Some(ClockHold::new(trusted, current.cutoff_ms));
+        if current.cutoff_ms.saturating_sub(trusted) > CLOCK_JUMP_MS {
+            self.clock_check =
+                ClockHold::observe(self.clock_check.take(), trusted, current.cutoff_ms);
             self.prune = false;
         } else {
             self.clock_check = None;

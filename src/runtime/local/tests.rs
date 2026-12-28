@@ -466,7 +466,56 @@ fn fast_forward_holds_destructive_pruning_until_the_clock_is_rechecked() {
     history.set_calendar(forward, TimeZone::UTC).unwrap();
     settle_at(&mut history, forward);
     history.set_calendar(now(), TimeZone::UTC).unwrap();
+    assert_eq!(total(&mut history).tokens, 14_600);
+
+    history.set_calendar(forward, TimeZone::UTC).unwrap();
+    let checked = advance_hold(&mut history, forward);
+    settle_at(&mut history, checked);
+    history.set_calendar(now(), TimeZone::UTC).unwrap();
     assert_eq!(total(&mut history).tokens, 0);
+}
+
+#[test]
+fn repeated_calendar_events_cannot_skip_or_extend_a_restart_hold() {
+    let files = Files::new();
+    fs::write(&files.file, record(1)).unwrap();
+    assert_eq!(total(&mut files.open()).tokens, 14_600);
+
+    let jump = "2027-03-01T00:00:00Z".parse().unwrap();
+    let mut history =
+        History::open(&files.home, &files.database, [2; 32], jump, TimeZone::UTC).unwrap();
+    let since = history.clock_check.as_ref().unwrap().since;
+    for zone in [TimeZone::UTC, TimeZone::get("America/New_York").unwrap()] {
+        history.set_calendar(jump, zone).unwrap();
+        let held = settle_at(&mut history, jump);
+
+        assert!(held.iter().all(|s| s.indexing && s.totals.is_none()));
+        assert_eq!(history.clock_check.as_ref().unwrap().since, since);
+        assert_eq!(history.index.last_observed, Some(now().as_millisecond()));
+    }
+
+    let checked = advance_hold(&mut history, jump);
+    let settled = settle_at(&mut history, checked);
+
+    assert_eq!(history.delay(checked), None);
+    assert_eq!(history.index.last_observed, Some(checked.as_millisecond()));
+    assert!(settled.iter().all(|s| !s.partial_history()));
+}
+
+#[test]
+fn a_second_jump_restarts_the_wait_before_the_first_deadline() {
+    let trusted = now().as_millisecond();
+    let jump = trusted + RETENTION_MS;
+    let changed = jump + 60_000;
+    let hold = ClockHold::new(trusted, jump);
+
+    let mut pending = ClockHold::observe(Some(hold), trusted, changed).unwrap();
+    assert_eq!(pending.trusted_ms, trusted);
+    assert_eq!(pending.candidate_ms, changed);
+
+    pending.since = Instant::now() - CLOCK_RECHECK;
+    let frozen = ClockHold::observe(Some(pending), trusted, changed).unwrap();
+    assert!(!frozen.delay().is_zero());
 }
 
 #[test]
@@ -574,15 +623,20 @@ fn clock_jump_cannot_acknowledge_unseen_work_outside_a_false_retention_window() 
     assert_eq!(total(&mut history).tokens, 14_600);
 
     let forward = "2027-03-01T00:00:00Z".parse().unwrap();
+    history.step(forward, || false).unwrap();
     history.set_calendar(forward, TimeZone::UTC).unwrap();
     files.append(&record(2));
     history.changed(&files.file);
     settle_at(&mut history, forward);
+    fs::remove_file(&files.file).unwrap();
 
     history.set_calendar(now(), TimeZone::UTC).unwrap();
     assert_eq!(total(&mut history).tokens, 29_200);
     drop(history);
-    assert_eq!(total(&mut files.open()).tokens, 29_200);
+
+    let totals = total(&mut files.open());
+    assert_eq!(totals.tokens, 29_200);
+    assert_eq!(totals.trillionths, Some(92_600_000_000));
 }
 
 #[test]
@@ -658,8 +712,8 @@ fn expire_observations_even_if_the_history_directory_disappeared() {
     fs::rename(files.home.join("sessions"), files.home.join("other")).unwrap();
     let forward = "2027-03-01T00:00:00Z".parse().unwrap();
     history.set_calendar(forward, TimeZone::UTC).unwrap();
-    history.set_calendar(forward, TimeZone::UTC).unwrap();
-    let [today, _, _] = settle_at(&mut history, forward);
+    let checked = advance_hold(&mut history, forward);
+    let [today, _, _] = settle_at(&mut history, checked);
     drop(history);
 
     assert_eq!(today.gaps, [Gap::Missing]);
@@ -1151,7 +1205,7 @@ fn an_interrupted_source_purge_replays_a_returning_file_in_full() {
 
         let later = "2027-02-01T02:00:00Z".parse().unwrap();
         history.set_calendar(later, TimeZone::UTC).unwrap();
-        history.set_calendar(later, TimeZone::UTC).unwrap();
+        let later = advance_hold(&mut history, later);
         let db = rusqlite::Connection::open(&files.database).unwrap();
         let count = || {
             db.query_row("SELECT count(*) FROM gap", [], |row| row.get::<_, i64>(0))
@@ -1223,7 +1277,7 @@ fn continuous_notifications_do_not_block_retention_after_inventory() {
 
     let later = "2027-03-01T00:00:00Z".parse().unwrap();
     history.set_calendar(later, TimeZone::UTC).unwrap();
-    history.set_calendar(later, TimeZone::UTC).unwrap();
+    let later = advance_hold(&mut history, later);
     for _ in 0..40 {
         history.changed(&files.file);
         history.step(later, || false).unwrap();
