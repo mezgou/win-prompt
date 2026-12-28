@@ -84,7 +84,7 @@ fn notice(state: &AppState) -> Notice {
     if let Some(error) = account.failure() {
         let explanation = match error {
             Failure::MissingCli => "Install the official Codex CLI for Windows and try again.",
-            Failure::UnsupportedVersion => "WinPrompt supports Codex CLI 0.180.0.",
+            Failure::UnsupportedVersion => "Check for Codex CLI and WinPrompt updates.",
             Failure::IdentityChanged => "The account or workspace changed during the check.",
             _ => "Check your Codex connection and try again.",
         };

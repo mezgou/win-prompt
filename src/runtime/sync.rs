@@ -77,7 +77,7 @@ pub(crate) fn run(
 
 fn probe(budget: &Budget, launch: Launch) -> Result<(), Failure> {
     let mut connection = Connection::attach(budget, launch)?;
-    if connection.pipes.receive()? != codex::VERSION {
+    if !codex::supports_cli(&connection.pipes.receive()?) {
         return Err(Failure::UnsupportedVersion);
     }
 

@@ -238,7 +238,7 @@ fn inherited_output(exe: &Path, home: &Path) {
 }
 
 #[test]
-#[ignore = "requires the signed Codex CLI 0.180.0 installation and a disposable home"]
+#[ignore = "requires a compatible signed Codex CLI installation and a disposable home"]
 fn installed_cli_signed_out() {
     use crate::domain::account::AccountKind;
 
@@ -289,6 +289,9 @@ fn synthetic_profile_and_server_boundaries() {
         let version = |mode| probe(&limit, process::fixture(exe, home, mode).unwrap());
 
         assert_eq!(version("version"), Ok(()));
+        assert_eq!(version("version-patch"), Ok(()));
+        assert_eq!(version("version-next"), Ok(()));
+        assert_eq!(version("version-old"), Err(Failure::UnsupportedVersion));
         assert_eq!(version("version-error"), Err(Failure::Transport));
         let start = Instant::now();
         assert_eq!(version("version-stall"), Err(Failure::Transport));

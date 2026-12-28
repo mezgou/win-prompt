@@ -6,11 +6,30 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::{Transport, read};
+use super::{Transport, read, supports_cli};
 use crate::domain::account::{AccountKind, AccountSnapshot, Action, Cap, Failure, Slot};
 
 const HOME: &str = r"C:\Synthetic\Codex";
 const SENTINEL: &str = "SECRET-NEVER-FORWARD";
+
+#[test]
+fn cli_profile_requires_a_stable_release_and_an_exact_version_line() {
+    assert!(supports_cli(b"codex-cli 0.180.0+build.2"));
+    assert!(supports_cli(b"codex-cli 0.1000.0"));
+
+    for line in [
+        "codex-cli 0.99.99",
+        "codex-cli 0.181.0-alpha.1",
+        "codex-cli 1.0.0",
+        "codex-cli 0.180",
+        "codex-cli 0.0180.0",
+        "codex-cli 0.180.0 extra",
+        "other-cli 0.180.0",
+    ] {
+        assert!(!supports_cli(line.as_bytes()), "{line}");
+    }
+    assert!(!supports_cli(b"codex-cli 0.180.0\xff"));
+}
 
 #[derive(Default)]
 struct Peer {
@@ -359,6 +378,30 @@ fn independently_requested_activity_preserves_dates_and_unfamiliar_plans() {
     assert_eq!(activity.lifetime_tokens, Some(9001));
     assert_eq!(activity.current_streak_days, None);
     assert_eq!(activity.daily.unwrap(), [("2024-02-29".to_string(), 3)]);
+}
+
+#[test]
+fn missing_activity_method_keeps_verified_limits() {
+    let mut peer = Peer::authenticated();
+    peer.reply(4, json!({"rateLimits":{"primary":{"usedPercent":26}}}));
+    peer.failure(5, -32601, Value::Null);
+    peer.reply(6, account("one"));
+
+    let snapshot = read(
+        &mut peer,
+        Path::new(HOME),
+        Action::Activity,
+        |_| unreachable!(),
+    )
+    .result
+    .unwrap();
+
+    assert!(matches!(
+        snapshot.activity,
+        Some(Err(Failure::UnsupportedVersion))
+    ));
+    let limits = snapshot.limits.unwrap();
+    assert_eq!(limits.buckets[0].windows[0].remaining, Some(74));
 }
 
 #[test]

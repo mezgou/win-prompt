@@ -15,6 +15,9 @@ fn main() -> io::Result<()> {
             assert!(args.next().is_none());
             println!("codex-cli 0.180.0");
         }
+        Some("version-patch") => println!("codex-cli 0.180.1"),
+        Some("version-next") => println!("codex-cli 0.181.0"),
+        Some("version-old") => println!("codex-cli 0.179.9"),
         Some("version-error") => {
             println!("codex-cli 0.180.0");
             io::stdout().flush()?;
