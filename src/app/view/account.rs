@@ -71,10 +71,14 @@ fn notice(state: &AppState) -> Notice {
         return Notice::new("Saving permission…", "Saving…");
     }
     if source.signing_in() {
-        return Notice::new("Continue in your browser", "Signing in…").with(
-            "Finish signing in in your browser.",
-            Some((Command::CancelSignIn, "Cancel sign-in")),
-        );
+        let cancel = Some((Command::CancelSignIn, "Cancel sign-in"));
+        if account.sign_in_queued() {
+            return Notice::new("Preparing sign-in…", "Preparing…")
+                .with("You can cancel while you wait.", cancel);
+        }
+
+        return Notice::new("Continue in your browser", "Signing in…")
+            .with("Finish signing in in your browser.", cancel);
     }
     if source.signed_out() {
         let title = account.failure().map_or("Sign in required", failure);

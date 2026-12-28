@@ -437,6 +437,10 @@ fn recovery_does_not_schedule_hidden_reads_or_automatic_sign_in() {
     assert_eq!(review.answer(&state, 3, true), Some(Command::SignIn));
     assert_eq!(review.answer(&state, 2, true), None);
     choose(&mut state, Command::SignIn);
+    assert_eq!(review.answer(&state, 3, true), None);
+    assert!(tip(&state).contains("Preparing"));
+    assert!(commands(&state).contains(&Command::CancelSignIn));
+    assert!(!commands(&state).contains(&Command::SignIn));
     let login = state.connection.account.due(state.clock.now).unwrap();
     assert_eq!(login.action, Action::SignIn);
     state.update(Event::Started(login), &[]);
@@ -516,6 +520,9 @@ fn a_queued_refresh_cannot_start_a_child_in_a_locked_session() {
             account: Some(BINDING),
             ..Default::default()
         });
+        choose(&mut state, Command::Refresh);
+        assert!(state.connection.account.due(state.clock.now).is_some());
+
         state.update(
             Event::Desktop {
                 observation,
@@ -523,6 +530,7 @@ fn a_queued_refresh_cannot_start_a_child_in_a_locked_session() {
             },
             &[],
         );
+        assert!(state.connection.account.due(state.clock.now).is_none());
 
         choose(&mut state, Command::Refresh);
         assert!(state.connection.account.due(state.clock.now).is_none());

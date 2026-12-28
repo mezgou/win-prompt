@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::preferences::{Operation, Outcome};
+use crate::app::presentation::Desktop;
 use crate::app::view::{Block, View};
 use crate::app::{Event, Preferences};
 use crate::domain::account::{AccountSnapshot, Credits, Identity, Slot, Window};
@@ -163,15 +164,126 @@ fn selected_limit_follows_only_the_confirmed_owner_and_bucket() {
     }
 }
 
-#[test]
-fn sign_in_is_explicit_and_never_resurrected_by_a_late_browser_reply() {
+fn signed_out() -> AppState {
     let mut state = loaded(Some(BINDING));
     let first = begin(&mut state);
-    let mut reply = snapshot("A");
-    reply.kind = AccountKind::SignedOut;
-    reply.limits = Err(Failure::UnsupportedProvider);
+    let reply = AccountSnapshot {
+        kind: AccountKind::SignedOut,
+        plan: None,
+        identity: Identity::default(),
+        limits: Err(Failure::UnsupportedProvider),
+        activity: None,
+    };
     state.update(Event::Observed(first, Ok(reply).into()), &[]);
+    state
+}
 
+fn queued_retry(state: &mut AppState) -> Request {
+    state.update(Event::Command(Command::SignIn), &[]);
+    let old = begin(state);
+    state.update(Event::Command(Command::CancelSignIn), &[]);
+
+    // The worker still owns the cancelled process until its terminal reply.
+    state.update(Event::Command(Command::SignIn), &[]);
+    assert_eq!(state.connection.account.active(), None);
+    let queued = state.connection.account.due(state.clock.now).unwrap();
+    assert_eq!(queued.action, Action::SignIn);
+    old
+}
+
+#[test]
+fn a_queued_sign_in_can_be_cancelled_before_the_worker_is_ready() {
+    let mut state = signed_out();
+    let old = queued_retry(&mut state);
+
+    state.update(Event::Command(Command::CancelSignIn), &[]);
+    state.update(Event::Observed(old, Err(Failure::Cancelled).into()), &[]);
+
+    assert_eq!(state.connection.account.due(state.clock.now), None);
+    assert!(state.connection.signed_out());
+    assert!(!state.connection.signing_in());
+}
+
+#[test]
+fn a_queued_sign_in_exposes_cancel_instead_of_another_login() {
+    let mut state = signed_out();
+    let old = queued_retry(&mut state);
+
+    assert!(state.connection.signing_in());
+    let notice = View::new(&state).notice;
+    assert_eq!(notice.title, "Preparing sign-in…");
+    assert_eq!(
+        notice.action,
+        Some((Command::CancelSignIn, "Cancel sign-in"))
+    );
+
+    state.update(Event::Observed(old, Err(Failure::Cancelled).into()), &[]);
+    let current = begin(&mut state);
+    assert_eq!(current.action, Action::SignIn);
+    assert!(current.id > old.id);
+    assert_eq!(View::new(&state).notice.title, "Continue in your browser");
+}
+
+#[test]
+fn desktop_suppression_discards_a_queued_sign_in_even_when_already_hidden() {
+    for observation in [
+        Desktop {
+            locked: true,
+            ..Default::default()
+        },
+        Desktop {
+            suspended: true,
+            ..Default::default()
+        },
+        Desktop {
+            presenting: true,
+            ..Default::default()
+        },
+        Desktop {
+            fullscreen: true,
+            ..Default::default()
+        },
+    ] {
+        for hide in [
+            Event::Command(Command::Quiet),
+            Event::Command(Command::TrayOnly),
+            Event::DrawingFailed(true),
+        ] {
+            let mut state = signed_out();
+            state.update(hide, &[]);
+            assert!(!state.widget_visible());
+            let old = queued_retry(&mut state);
+
+            state.update(
+                Event::Desktop {
+                    observation,
+                    external_change: false,
+                },
+                &[],
+            );
+            state.update(Event::Observed(old, Err(Failure::Cancelled).into()), &[]);
+            state.update(Event::Command(Command::SignIn), &[]);
+
+            assert_eq!(
+                state.connection.account.due(state.clock.now),
+                None,
+                "{observation:?}"
+            );
+            state.update(
+                Event::Desktop {
+                    observation: Desktop::default(),
+                    external_change: false,
+                },
+                &[],
+            );
+            assert_eq!(state.connection.account.due(state.clock.now), None);
+        }
+    }
+}
+
+#[test]
+fn sign_in_is_explicit_and_never_resurrected_by_a_late_browser_reply() {
+    let mut state = signed_out();
     assert_eq!(state.connection.account.next(state.clock.now), None);
     assert!(state.connection.signed_out());
     state.update(Event::Command(Command::SignIn), &[]);

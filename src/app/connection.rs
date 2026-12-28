@@ -75,9 +75,11 @@ impl Connection {
     }
 
     pub(crate) fn signing_in(&self) -> bool {
-        self.account
-            .active()
-            .is_some_and(|r| r.action == Action::SignIn)
+        self.account.sign_in_queued()
+            || self
+                .account
+                .active()
+                .is_some_and(|request| request.action == Action::SignIn)
     }
 
     pub(crate) fn signed_out(&self) -> bool {
@@ -192,6 +194,13 @@ impl AppState {
         if self.page != Page::Consent {
             self.connection.dismiss();
         }
+
+        // A tray action may be waiting for a cancelled child while the widget
+        // is already hidden. Retire queued work without cancelling an active login.
+        if self.desktop.suppressed() {
+            self.connection.account.discard_pending();
+        }
+
         let visible = self.widget_visible();
         self.connection.account.visible(visible, self.clock.now);
 

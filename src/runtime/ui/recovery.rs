@@ -44,7 +44,9 @@ impl Question {
 
         match command {
             Command::SignIn
-                if state.connection.signed_out() && state.connection.account.active().is_none() =>
+                if state.connection.signed_out()
+                    && !state.connection.signing_in()
+                    && state.connection.account.active().is_none() =>
             {
                 Some(Self {
                     subject: Subject::SignIn(state.connection.bound?),
@@ -195,7 +197,11 @@ impl Recovery {
 
 pub(super) fn tip(state: &AppState) -> &'static str {
     if state.connection.signing_in() {
-        "WinPrompt · Finish signing in in your browser."
+        if state.connection.account.active().is_none() {
+            "WinPrompt · Preparing sign-in…"
+        } else {
+            "WinPrompt · Finish signing in in your browser."
+        }
     } else if state.connection.signed_out() {
         "WinPrompt · Sign in with ChatGPT from the tray."
     } else if state.prefs.history_paused {

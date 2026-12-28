@@ -113,8 +113,12 @@ impl Account {
                 let resume = self.last_dispatch.saturating_add(DEBOUNCE);
                 self.retry.local = (resume > now.elapsed).then_some(resume);
             }
-            self.dirty |= self.pending.take() == Some(Action::Refresh);
+            self.discard_pending();
         }
+    }
+
+    pub(super) fn discard_pending(&mut self) {
+        self.dirty |= self.pending.take() == Some(Action::Refresh);
     }
 
     pub(crate) fn manual(&mut self, action: Action, now: Now) {
@@ -395,6 +399,10 @@ impl Account {
 
     pub(crate) fn active(&self) -> Option<Request> {
         self.active
+    }
+
+    pub(super) fn sign_in_queued(&self) -> bool {
+        self.pending == Some(Action::SignIn)
     }
 
     /// Absolute monotonic retry deadline, including any server delay. Only
