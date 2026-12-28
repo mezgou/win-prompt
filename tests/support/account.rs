@@ -9,6 +9,8 @@ use std::thread;
 use serde_json::json;
 
 use super::*;
+use crate::app::schedule::{Account, Now};
+use crate::platform::process::resources::{self, Witness};
 
 fn budget(duration: Duration) -> Budget {
     Budget {
@@ -22,15 +24,34 @@ fn connect<'a>(exe: &Path, home: &Path, scenario: &str, budget: &'a Budget) -> C
     Connection::attach(budget, launch).unwrap()
 }
 
-#[test]
-fn exercises_private_pipes_deadlines_and_job_ownership() {
-    let root = std::env::temp_dir().join(format!("WinPrompt-account-{}", std::process::id()));
+fn with_peer(name: &str, run: impl FnOnce(&Path, &Path)) {
+    let root = std::env::temp_dir().join(format!("WinPrompt-{name}-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
-    let _cleanup = DropGuard::new(&root, |root| {
+    let cleanup = DropGuard::new(&root, |root| {
         let _ = std::fs::remove_dir_all(root);
     });
     let home = root.join("disposable home");
     std::fs::create_dir(&home).unwrap();
+
+    let local = root.join(r"profile\AppData\Local\Temp");
+    let parent = root.join("parent");
+    for folder in [
+        local.clone(),
+        root.join(r"profile\AppData\Roaming"),
+        parent.join(r".agents\plugins"),
+        parent.join(r".codex\plugins"),
+    ] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    for file in [
+        "input",
+        "codex.exe",
+        r".agents\plugins\sentinel",
+        r".codex\plugins\sentinel",
+    ] {
+        std::fs::write(parent.join(file), b"SYNTHETIC-PRIVATE").unwrap();
+    }
+
     let helper = root.join("fake-codex.exe");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_codex.rs");
     let compiled = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
@@ -42,10 +63,27 @@ fn exercises_private_pipes_deadlines_and_job_ownership() {
         .unwrap();
     assert!(compiled.success());
 
+    run(&helper, &home);
+
+    assert_eq!(std::fs::read_dir(local).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(home).unwrap().count(), 0);
+    drop(cleanup);
+    assert!(!root.try_exists().unwrap(), "fixture cleanup failed");
+}
+
+#[test]
+fn exercises_private_pipes_deadlines_and_job_ownership() {
+    with_peer("account", exercise_pipes);
+}
+
+fn exercise_pipes(helper: &Path, home: &Path) {
     // This copy of the exact same program does not belong to any of our jobs.
-    let independent = Command::new(&helper)
+    let independent = process::fixture_command(helper, home)
+        .unwrap()
         .arg("stall")
         .creation_flags(0x0800_0000)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
@@ -54,13 +92,14 @@ fn exercises_private_pipes_deadlines_and_job_ownership() {
         let _ = child.wait();
     });
 
-    complete_request(&helper, &home);
-    interrupted_login(&helper, &home);
-    interrupted_browser_handoff(&helper, &home);
-    interrupted_pipes(&helper, &home);
-    blocked_writer(&helper, &home);
-    cancelled_reader(&helper, &home);
-    inherited_output(&helper, &home);
+    complete_request(helper, home);
+    interrupted_login(helper, home);
+    interrupted_browser_handoff(helper, home);
+    std::fs::remove_file(home.join("cancelled")).unwrap();
+    interrupted_pipes(helper, home);
+    blocked_writer(helper, home);
+    cancelled_reader(helper, home);
+    inherited_output(helper, home);
 
     assert!(witness.try_wait().unwrap().is_none());
 }
@@ -97,7 +136,7 @@ fn interrupted_browser_handoff(exe: &Path, home: &Path) {
         let marker = home.join("cancelled");
         std::fs::remove_file(&marker).unwrap();
         let limit = budget(REFRESH);
-        let mut connection = connect(exe, home, "login", &limit);
+        let mut connection = connect(exe, home, "login-storm", &limit);
         let (browser, response) = std::sync::mpsc::sync_channel::<bool>(1);
 
         let result = codex::read(&mut connection.pipes, home, Action::SignIn, |_| {
@@ -217,4 +256,170 @@ fn installed_cli_signed_out() {
         "Verified signed-out burst and cleanup in {:?}",
         start.elapsed()
     );
+}
+
+fn checked_read(exe: &Path, home: &Path, mode: &str) -> (Result<AccountSnapshot, Failure>, u128) {
+    let limit = budget(REFRESH);
+    let mut connection = connect(exe, home, mode, &limit);
+    let witness = Witness::new(connection.process.as_ref().unwrap());
+
+    let result = codex::read(&mut connection.pipes, home, Action::Refresh, |_| {
+        panic!("non-interactive operation attempted login")
+    });
+    drop(connection);
+
+    (result, witness.clean_exit())
+}
+
+#[test]
+fn synthetic_profile_and_server_boundaries() {
+    with_peer("privacy", |exe, home| {
+        let guard = process::hold_directory(home).unwrap();
+        let limit = budget(REFRESH);
+        let version = |mode| probe(&limit, process::fixture(exe, home, mode).unwrap());
+
+        assert_eq!(version("version"), Ok(()));
+        assert_eq!(version("version-error"), Err(Failure::Transport));
+        let start = Instant::now();
+        assert_eq!(version("version-stall"), Err(Failure::Transport));
+        assert!(start.elapsed() < GRACE + Duration::from_secs(3));
+
+        assert_eq!(
+            checked_read(exe, home, "wrong-home").0,
+            Err(Failure::HomeChanged)
+        );
+        assert_eq!(
+            checked_read(exe, home, "gateway").0,
+            Err(Failure::UnsupportedProvider)
+        );
+        verify_observations(exe, home);
+        interrupt_storm(exe, home);
+        drop(guard);
+    });
+}
+
+fn now(seconds: u64) -> Now {
+    Now {
+        unix: seconds as i64,
+        elapsed: Duration::from_secs(seconds),
+    }
+}
+
+fn verify_observations(exe: &Path, home: &Path) {
+    let mut account = Account::default();
+    let read = |state: &mut Account, mode: &str, at: Now| {
+        let request = state.due(at).unwrap();
+        assert_eq!(request.action, Action::Refresh);
+        state.started(request, at);
+        let (response, _) = checked_read(exe, home, mode);
+        assert!(!format!("{response:?}").contains("SYNTHETIC-PRIVATE"));
+        assert!(state.finish(request, response, at));
+    };
+
+    account.connect(now(0));
+    assert_eq!(account.due(now(0)), None);
+    account.visible(true, now(1));
+    read(&mut account, "storm", now(1));
+    assert_eq!(account.last_success(), Some(1));
+
+    account.visible(false, now(2));
+    for second in 3..602 {
+        assert_eq!(account.next(now(second)), None);
+    }
+    account.visible(true, now(602));
+    read(&mut account, "stale", now(602));
+    assert!(account.stale());
+    assert_eq!(account.last_success(), Some(1));
+    let limits = account.snapshot().unwrap().limits.as_ref().unwrap();
+    assert_eq!(limits.buckets[0].windows[0].remaining, Some(74));
+
+    account.manual(Action::Refresh, now(610));
+    account.visible(false, now(612));
+    account.manual(Action::Refresh, now(640));
+    assert_eq!(account.next(now(640)), None);
+    account.visible(true, now(650));
+    assert_eq!(account.next(now(650)), Some(Duration::from_secs(132)));
+    read(&mut account, "ambiguous", now(782));
+    assert!(!account.stale());
+    assert_eq!(account.last_success(), None);
+    assert!(account.snapshot().unwrap().limits.is_err());
+
+    read(&mut account, "burst", now(962));
+    assert_eq!(account.last_success(), Some(962));
+    account.manual(Action::Refresh, now(970));
+    read(&mut account, "changed", now(970));
+    assert_eq!(account.snapshot(), None);
+    assert_eq!(account.failure(), Some(Failure::IdentityChanged));
+}
+
+fn interrupt_storm(exe: &Path, home: &Path) {
+    struct Counted<'a, 'b> {
+        pipe: &'a mut Pipes<'b>,
+        limit: &'b Budget,
+        account: &'a mut Account,
+        frames: usize,
+    }
+
+    impl Transport for Counted<'_, '_> {
+        fn send(&mut self, message: serde_json::Value) -> Result<(), Failure> {
+            self.pipe.send(message)
+        }
+
+        fn receive(&mut self) -> Result<Vec<u8>, Failure> {
+            let frame = self.pipe.receive()?;
+            self.frames += 1;
+            if self.frames == 128 {
+                self.account.visible(false, now(1));
+                if self.account.active().is_none() {
+                    self.limit.cancelled.store(true, Ordering::Release);
+                }
+            }
+            Ok(frame)
+        }
+
+        fn cancel(&mut self, _: serde_json::Value) {
+            panic!("refresh attempted to cancel a login");
+        }
+    }
+
+    let mut account = Account::default();
+    account.connect(now(0));
+    account.visible(true, now(0));
+    let request = account.due(now(0)).unwrap();
+    account.started(request, now(0));
+
+    let limit = budget(REFRESH);
+    let mut connection = connect(exe, home, "cancel-storm", &limit);
+    let mut counted = Counted {
+        pipe: &mut connection.pipes,
+        limit: &limit,
+        account: &mut account,
+        frames: 0,
+    };
+    let start = Instant::now();
+
+    let result = codex::read(&mut counted, home, Action::Refresh, |_| unreachable!());
+
+    assert_eq!(result, Err(Failure::Cancelled));
+    assert_eq!(counted.frames, 128);
+    drop(connection);
+    assert!(start.elapsed() < GRACE);
+    assert!(!account.finish(request, result, now(2)));
+    assert_eq!(account.next(now(2)), None);
+    assert!(account.snapshot().is_none());
+}
+
+/// Run alone. This measures the peer and host-side burst path without an installed CLI.
+#[test]
+#[ignore = "release only, use --test-threads=1 and --nocapture"]
+fn account_refresh_resources() {
+    with_peer("account-load", |exe, home| {
+        resources::measure(|| {
+            let (response, child_ticks) = checked_read(exe, home, "burst");
+            let limits = response.unwrap().limits.unwrap();
+            assert_eq!(limits.buckets[0].windows[0].remaining, Some(74));
+
+            child_ticks
+        });
+    });
 }

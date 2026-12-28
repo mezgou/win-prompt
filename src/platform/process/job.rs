@@ -8,7 +8,7 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::ptr;
 use std::time::Duration;
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -32,11 +32,12 @@ pub(crate) struct Process {
 
 impl Process {
     /// Give stdin EOF a bounded chance to end the direct child before closing the job.
-    pub(crate) fn finish(self, grace: Duration) {
+    pub(crate) fn finish(mut self, grace: Duration) -> bool {
         let timeout = grace.as_millis().min(u128::from(u32::MAX - 1)) as u32;
 
         // SAFETY: The child owns the waited handle for this synchronous worker-only call.
-        unsafe { WaitForSingleObject(HANDLE(self.child.as_raw_handle()), timeout) };
+        let status = unsafe { WaitForSingleObject(HANDLE(self.child.as_raw_handle()), timeout) };
+        status == WAIT_OBJECT_0 && self.child.wait().is_ok_and(|status| status.success())
     }
 }
 
@@ -121,10 +122,12 @@ fn create_job() -> io::Result<OwnedHandle> {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/support/account_resources.rs"]
+pub(crate) mod resources;
+
+#[cfg(test)]
 mod tests {
     use std::os::windows::io::AsHandle;
-
-    use windows::Win32::Foundation::WAIT_OBJECT_0;
 
     use super::*;
 

@@ -75,7 +75,7 @@ impl Snapshot {
     }
 }
 
-fn ticks(time: FILETIME) -> u128 {
+pub(super) fn ticks(time: FILETIME) -> u128 {
     u128::from(time.dwHighDateTime) << 32 | u128::from(time.dwLowDateTime)
 }
 

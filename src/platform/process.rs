@@ -21,6 +21,8 @@ use windows::Win32::UI::Shell::{
 
 use super::local::{check_entry, known_folder, require_local};
 pub(crate) use browser::open_browser;
+#[cfg(test)]
+pub(crate) use job::resources;
 pub(crate) use job::{Launch, Process};
 pub(crate) use trust::Stamp;
 
@@ -92,8 +94,9 @@ pub(crate) fn hold_directory(path: &Path) -> io::Result<Vec<File>> {
         .collect();
     let mut handles = Vec::with_capacity(directories.len());
     for dir in directories.into_iter().rev() {
+        // Attribute-only handles do not participate in Windows share checks.
+        // Traversal pins each name without requiring directory enumeration.
         let handle = OpenOptions::new()
-            // Metadata access alone does not participate in delete sharing.
             .access_mode(FILE_READ_ATTRIBUTES.0 | FILE_TRAVERSE.0)
             .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
@@ -110,6 +113,15 @@ pub(crate) fn hold_directory(path: &Path) -> io::Result<Vec<File>> {
 pub(crate) enum Invocation {
     Version,
     AppServer,
+}
+
+impl Invocation {
+    fn apply(self, command: &mut Command) {
+        match self {
+            Self::Version => command.arg("--version"),
+            Self::AppServer => command.args(["app-server", "--listen", "stdio://"]),
+        };
+    }
 }
 
 pub(crate) struct Cli {
@@ -153,33 +165,47 @@ impl Cli {
 
     pub(crate) fn spawn(&self, home: &Path, invocation: Invocation) -> io::Result<Launch> {
         let mut command = neutral_command(&self.path, home)?;
-        match invocation {
-            Invocation::Version => command.arg("--version"),
-            Invocation::AppServer => command.args(["app-server", "--listen", "stdio://"]),
-        };
+        invocation.apply(&mut command);
         job::spawn(command)
     }
 }
 
 fn neutral_command(path: &Path, home: &Path) -> io::Result<Command> {
-    if !path.is_absolute() || !home.is_absolute() || home.to_str().is_none() {
+    configure(
+        Command::new(path),
+        home,
+        &known_folder(&FOLDERID_Profile)?,
+        &known_folder(&FOLDERID_LocalAppData)?,
+        &known_folder(&FOLDERID_RoamingAppData)?,
+    )
+}
+
+fn configure(
+    mut command: Command,
+    home: &Path,
+    profile: &Path,
+    local: &Path,
+    roaming: &Path,
+) -> io::Result<Command> {
+    if !Path::new(command.get_program()).is_absolute()
+        || !home.is_absolute()
+        || home.to_str().is_none()
+    {
         return Err(io::ErrorKind::InvalidInput.into());
     }
 
     let windows = known_folder(&FOLDERID_Windows)?;
     let system = known_folder(&FOLDERID_System)?;
-    let local = known_folder(&FOLDERID_LocalAppData)?;
     let temp = local.join("Temp");
-    let mut command = Command::new(path);
     command
         .current_dir(&system)
         .env_clear()
         .env("SystemRoot", &windows)
         .env("windir", &windows)
         .env("PATH", &system)
-        .env("USERPROFILE", known_folder(&FOLDERID_Profile)?)
+        .env("USERPROFILE", profile)
         .env("LOCALAPPDATA", local)
-        .env("APPDATA", known_folder(&FOLDERID_RoamingAppData)?)
+        .env("APPDATA", roaming)
         .env("TEMP", &temp)
         .env("TMP", temp)
         .env("CODEX_HOME", home);
@@ -187,9 +213,46 @@ fn neutral_command(path: &Path, home: &Path) -> io::Result<Command> {
 }
 
 #[cfg(test)]
+pub(crate) fn fixture_command(path: &Path, home: &Path) -> io::Result<Command> {
+    let root = home.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let profile = root.join("profile");
+    let parent = root.join("parent");
+
+    // Exercise the same allowlist against fabricated ambient data. The job
+    // launcher must also replace the preconfigured file with a private pipe.
+    let mut command = Command::new(path);
+    command
+        .current_dir(&parent)
+        .env("USERPROFILE", &parent)
+        .env("HOME", &parent)
+        .env("PATH", &parent)
+        .env("CODEX_HOME", parent.join(".codex"))
+        .env("CODEX_PLUGIN_PATH", parent.join(".agents"))
+        .env("OPENAI_API_KEY", "synthetic-only")
+        .env("CODEX_API_KEY", "synthetic-only")
+        .env("CODEX_AUTH_ISSUER", "https://example.invalid")
+        .env("RUST_LOG", "trace")
+        .stdin(File::open(parent.join("input"))?);
+
+    configure(
+        command,
+        home,
+        &profile,
+        &profile.join(r"AppData\Local"),
+        &profile.join(r"AppData\Roaming"),
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn fixture(path: &Path, home: &Path, scenario: &str) -> io::Result<Launch> {
-    let mut command = neutral_command(path, home)?;
-    command.arg(scenario);
+    let mut command = fixture_command(path, home)?;
+    match scenario {
+        "burst" => Invocation::AppServer.apply(&mut command),
+        "version" => Invocation::Version.apply(&mut command),
+        _ => {
+            command.arg(scenario);
+        }
+    }
     job::spawn(command)
 }
 

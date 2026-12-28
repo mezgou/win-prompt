@@ -46,10 +46,7 @@ pub(crate) fn run(
         let launch = cli
             .spawn(home, Invocation::Version)
             .map_err(|_| Failure::Transport)?;
-        let mut connection = Connection::attach(&budget, launch)?;
-        if connection.pipes.receive()? != codex::VERSION {
-            return Err(Failure::UnsupportedVersion);
-        }
+        probe(&budget, launch)?;
         PROBED.set(Some(stamp));
     }
 
@@ -68,6 +65,18 @@ pub(crate) fn run(
     })?;
     budget.remaining()?;
     Ok(snapshot)
+}
+
+fn probe(budget: &Budget, launch: Launch) -> Result<(), Failure> {
+    let mut connection = Connection::attach(budget, launch)?;
+    if connection.pipes.receive()? != codex::VERSION {
+        return Err(Failure::UnsupportedVersion);
+    }
+
+    // Never cache a version from a crashed, cancelled or forcibly stopped probe.
+    let success = connection.finish();
+    budget.remaining()?;
+    success.then_some(()).ok_or(Failure::Transport)
 }
 
 fn wait_for_browser(budget: &Budget, launched: Receiver<bool>) -> Result<(), Failure> {
@@ -95,20 +104,28 @@ impl<'a> Connection<'a> {
             .start(launch.input, launch.output, launch.errors)?;
         Ok(connection)
     }
+
+    fn finish(&mut self) -> bool {
+        let Some(process) = self.process.take() else {
+            return true;
+        };
+
+        self.pipes.close();
+        let grace = if self.budget.remaining().is_ok() {
+            GRACE
+        } else {
+            Duration::from_millis(150)
+        };
+        let success = process.finish(grace);
+        self.pipes.join();
+
+        success
+    }
 }
 
 impl Drop for Connection<'_> {
     fn drop(&mut self) {
-        self.pipes.close();
-        if let Some(process) = self.process.take() {
-            let grace = if self.budget.remaining().is_ok() {
-                GRACE
-            } else {
-                Duration::from_millis(150)
-            };
-            process.finish(grace);
-        }
-        self.pipes.join();
+        self.finish();
     }
 }
 
