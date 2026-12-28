@@ -5,7 +5,7 @@
 <h1 align="center">WinPrompt</h1>
 
 <p align="center">
-  <code>v0.1.0</code> · Windows 11 widget preview
+  <code>v0.2.0</code> · Windows 11 widget beta
 </p>
 
 <p align="center">
