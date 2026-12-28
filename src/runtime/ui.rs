@@ -388,6 +388,9 @@ impl Ui {
             self.cancel();
             self.activate = false;
         }
+        if current.external_change || observation.suppressed() {
+            self.dismiss_review();
+        }
 
         self.dispatch(Event::Desktop {
             observation,
@@ -503,25 +506,18 @@ impl Ui {
         }
         let selection = self.tray.menu(point, &Self::items(&self.state));
         self.dispatch(Event::Hold(false));
+        if matches!(selection, Ok(Some(Command::Open))) {
+            self.session.resolve_unknown();
+        }
         self.resample();
         match selection {
+            Ok(Some(command @ (Command::SignIn | Command::RecoverPreferences))) => {
+                self.request_confirmation(command);
+                Effect::None
+            }
             Ok(Some(command)) => {
-                if command == Command::SignIn
-                    && !crate::platform::confirm(
-                        "Open ChatGPT sign-in in your browser? Signing in also updates other clients using this Codex folder.",
-                    )
-                {
-                    return Effect::None;
-                }
-                if command == Command::RecoverPreferences
-                    && !crate::platform::confirm(
-                        "Replace the saved settings with defaults? Account and history access will be off. This cannot be undone.",
-                    )
-                {
-                    return Effect::None;
-                }
                 let result = self.dispatch(Event::Command(command));
-                if matches!(command, Command::Reset | Command::RecoverPreferences) {
+                if command == Command::Reset {
                     self.resolve_monitor();
                     self.resample();
                 }

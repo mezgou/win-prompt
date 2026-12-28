@@ -16,8 +16,7 @@ use windows::UI::ViewManagement::UISettings;
 use windows::Win32::System::WinRT::RoActivateInstance;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
-    SPI_GETHIGHCONTRAST, SystemParametersInfoW,
+    MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
 };
 use windows::core::{HSTRING, Interface, RuntimeName, w};
 
@@ -65,17 +64,5 @@ pub(crate) fn report(message: &'static str) {
             w!("WinPrompt"),
             MB_ICONERROR | MB_OK,
         );
-    }
-}
-
-pub(crate) fn confirm(message: &'static str) -> bool {
-    // SAFETY: Both strings outlive the modal call. A failure is never affirmative.
-    unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(message),
-            w!("WinPrompt"),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-        ) == IDYES
     }
 }

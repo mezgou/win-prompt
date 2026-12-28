@@ -1,7 +1,7 @@
 //! Use the same reducer pages and disclosures during a graphics outage. Only the
 //! presentation differs. The worker still verifies the selected folder and CLI.
 
-use super::Ui;
+use super::{Problem, ReadError, Ui};
 use crate::app::view::{Block, View};
 use crate::app::{AppState, Binding, Command, Event, Page};
 use crate::domain::usage::Digest;
@@ -17,6 +17,8 @@ pub(super) struct Recovery {
 // identity as well as the exact copy the user saw until the decision arrives.
 #[derive(PartialEq, Eq)]
 enum Subject {
+    SignIn(Binding),
+    Defaults(ReadError),
     Account(u64, Option<Binding>),
     History {
         inspection: (u64, u64),
@@ -35,8 +37,69 @@ struct Question {
 }
 
 impl Question {
+    fn confirmation(state: &AppState, command: Command) -> Option<Self> {
+        if state.desktop.suppressed() || state.exiting || state.sample.is_some() {
+            return None;
+        }
+
+        match command {
+            Command::SignIn
+                if state.connection.signed_out() && state.connection.account.active().is_none() =>
+            {
+                Some(Self {
+                    subject: Subject::SignIn(state.connection.bound?),
+                    title: "WinPrompt · Sign in with ChatGPT",
+                    body: concat!(
+                        "Open ChatGPT sign-in in your browser? Signing in also updates other ",
+                        "clients using this Codex folder."
+                    )
+                    .into(),
+                    action: Some((command, "Open browser".into())),
+                })
+            }
+            Command::RecoverPreferences => {
+                let Some(Problem::Read(error @ (ReadError::Invalid | ReadError::Newer))) =
+                    state.persistence.problem
+                else {
+                    return None;
+                };
+                let reason = Problem::Read(error).label();
+                Some(Self {
+                    subject: Subject::Defaults(error),
+                    title: "WinPrompt · Restore defaults",
+                    body: format!(
+                        "{reason}\r\n\r\nReplace saved settings with defaults? Account and \
+                         history access will be off. This cannot be undone."
+                    ),
+                    action: Some((command, "Replace settings".into())),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn tray_action(&self) -> Option<Command> {
+        match self.subject {
+            Subject::SignIn(_) => Some(Command::SignIn),
+            Subject::Defaults(_) => Some(Command::RecoverPreferences),
+            _ => None,
+        }
+    }
+
+    fn valid(&self, state: &AppState) -> bool {
+        let fresh = match self.tray_action() {
+            Some(action) => Self::confirmation(state, action),
+            None => Self::new(state),
+        };
+        fresh.as_ref() == Some(self)
+    }
+
     fn new(state: &AppState) -> Option<Self> {
-        if !state.drawing_failed || state.desktop.suppressed() || state.sample.is_some() {
+        if !state.drawing_failed
+            || state.desktop.suppressed()
+            || state.sample.is_some()
+            || state.exiting
+        {
             return None;
         }
         let (subject, title, action, path) = match state.page {
@@ -116,7 +179,7 @@ impl Question {
 impl Recovery {
     fn answer(&self, state: &AppState, revision: usize, accepted: bool) -> Option<Command> {
         let current = self.current.as_ref()?;
-        if revision != self.revision || Question::new(state).as_ref() != Some(current) {
+        if revision != self.revision || !current.valid(state) {
             return None;
         }
         if !accepted {
@@ -162,7 +225,22 @@ impl Ui {
         self.host.dismiss_review();
     }
 
+    pub(super) fn request_confirmation(&mut self, command: Command) {
+        if let Some(question) = Question::confirmation(&self.state, command) {
+            self.show_question(question);
+        }
+    }
+
     pub(super) fn review_consent(&mut self) {
+        if let Some(current) = &self.recovery.current
+            && current.tray_action().is_some()
+        {
+            if !current.valid(&self.state) {
+                self.dismiss_review();
+            }
+            return;
+        }
+
         let next = Question::new(&self.state);
         if next.is_none()
             && self.state.drawing_failed
@@ -184,7 +262,10 @@ impl Ui {
             self.dismiss_review();
             return;
         };
+        self.show_question(next);
+    }
 
+    fn show_question(&mut self, next: Question) {
         // Each change, including the transition from inspection to a verified
         // folder, invalidates decisions queued by the previous set of controls.
         let action = next.action.as_ref().map(|(_, label)| label.as_str());
@@ -209,6 +290,24 @@ impl Ui {
         let Some(command) = self.recovery.answer(&self.state, revision, accepted) else {
             return;
         };
+
+        if self
+            .recovery
+            .current
+            .as_ref()
+            .and_then(Question::tray_action)
+            .is_some()
+        {
+            self.dismiss_review();
+            if accepted {
+                self.dispatch(Event::Command(command));
+                if command == Command::RecoverPreferences {
+                    self.resolve_monitor();
+                    self.resample();
+                }
+            }
+            return;
+        }
 
         if matches!(command, Command::Connect | Command::EnableHistory) {
             // An inspection failed. Retry only on an explicit button press.

@@ -213,6 +213,12 @@ impl AppState {
         use Command::*;
 
         match event {
+            Event::Command(command)
+                if (self.desktop.locked || self.desktop.suspended)
+                    && !matches!(command, Exit | CancelSignIn | Collapse) =>
+            {
+                return Effect::None;
+            }
             Event::DrawingFailed(failed) => self.drawing_failed = failed,
             Event::ClockChanged => self.history.clock_changed(),
             Event::UsageObserved(observed) => self.usage_observed(observed),

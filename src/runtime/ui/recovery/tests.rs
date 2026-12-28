@@ -402,10 +402,17 @@ fn recovery_does_not_schedule_hidden_reads_or_automatic_sign_in() {
     assert_eq!(state.connection.account.next(state.clock.now), None);
     assert!(Question::new(&state).is_none());
     assert!(commands(&state).contains(&Command::SignIn));
+    let review = Recovery {
+        revision: 3,
+        current: Question::confirmation(&state, Command::SignIn),
+    };
+    assert_eq!(review.answer(&state, 3, true), Some(Command::SignIn));
+    assert_eq!(review.answer(&state, 2, true), None);
     choose(&mut state, Command::SignIn);
     let login = state.connection.account.due(state.clock.now).unwrap();
     assert_eq!(login.action, Action::SignIn);
     state.update(Event::Started(login), &[]);
+    assert_eq!(review.answer(&state, 3, true), None);
     assert!(commands(&state).contains(&Command::CancelSignIn));
     choose(&mut state, Command::CancelSignIn);
     assert!(state.connection.account.active().is_none());
@@ -426,6 +433,74 @@ fn recovery_does_not_schedule_hidden_reads_or_automatic_sign_in() {
     state.update(Event::DrawingFailed(true), &[]);
     assert!(state.connection.account.active().is_none());
     assert_eq!(state.connection.account.next(state.clock.now), None);
+}
+
+#[test]
+fn replacing_settings_requires_a_current_explicit_confirmation() {
+    for failed in [false, true] {
+        for error in [ReadError::Invalid, ReadError::Newer] {
+            let mut state = AppState::default();
+            complete(&mut state, Outcome::Read(Err(error), Some(false)));
+            state.update(Event::DrawingFailed(failed), &[]);
+
+            let command = Command::RecoverPreferences;
+            let prompt = Recovery {
+                revision: 7,
+                current: Question::confirmation(&state, command),
+            };
+            assert!(Question::new(&state).is_none());
+            assert_eq!(prompt.answer(&state, 7, true), Some(command));
+            assert_eq!(prompt.answer(&state, 7, false), Some(Command::Collapse));
+            assert_eq!(prompt.answer(&state, 6, true), None);
+            assert!(state.pending().is_none());
+
+            state.update(
+                Event::Desktop {
+                    observation: Desktop {
+                        locked: true,
+                        ..Default::default()
+                    },
+                    external_change: false,
+                },
+                &[],
+            );
+            assert_eq!(prompt.answer(&state, 7, true), None);
+            choose(&mut state, command);
+            assert_eq!(state.persistence.problem, Some(Problem::Read(error)));
+            assert!(state.pending().is_none());
+        }
+    }
+}
+
+#[test]
+fn a_queued_refresh_cannot_start_a_child_in_a_locked_session() {
+    for observation in [
+        Desktop {
+            locked: true,
+            ..Default::default()
+        },
+        Desktop {
+            suspended: true,
+            ..Default::default()
+        },
+    ] {
+        let mut state = failed(Preferences {
+            account: Some(BINDING),
+            ..Default::default()
+        });
+        state.update(
+            Event::Desktop {
+                observation,
+                external_change: false,
+            },
+            &[],
+        );
+
+        choose(&mut state, Command::Refresh);
+        assert!(state.connection.account.due(state.clock.now).is_none());
+        choose(&mut state, Command::Exit);
+        assert!(state.exiting);
+    }
 }
 
 #[test]
