@@ -23,7 +23,7 @@ use crate::platform::placement::{Drag, Monitor};
 use crate::platform::session::Session;
 use crate::platform::shell::{MenuItem, Tray};
 use crate::platform::window::{self, DESKTOP, Host, Key, Pointer};
-use crate::render::{Frame, Layout, Renderer, Text};
+use crate::render::{Frame, Layout, Motion, Renderer, Text};
 
 // Drop order is ownership order. Release hooks, graphics and tray before HWNDs.
 pub(super) struct Ui {
@@ -39,6 +39,7 @@ pub(super) struct Ui {
     display: Display,
     bounds: RECT,
     layout: Layout,
+    motion: Motion,
     text: Option<Text>,
     view: Option<View>,
     refresh_view: bool,
@@ -76,6 +77,7 @@ impl Ui {
             display: Display::read(),
             bounds: RECT::default(),
             layout: Layout::default(),
+            motion: Motion::default(),
             text: None,
             view: None,
             refresh_view: true,
@@ -133,7 +135,12 @@ impl Ui {
             }
             self.review_consent();
 
-            let timeout = workers.as_ref().and_then(|workers| self.deadline(workers));
+            let timeout = workers
+                .as_ref()
+                .and_then(|workers| self.deadline(workers))
+                .into_iter()
+                .chain(self.motion.delay(self.start.elapsed()))
+                .min();
             let event = self
                 .host
                 .next(workers.as_ref().map(Workers::signal), timeout)?;
@@ -300,6 +307,9 @@ impl Ui {
             Input::Display => {
                 self.zone = system_zone();
                 self.display = Display::read();
+                self.motion = Motion::default();
+                self.refresh_view = true;
+                self.available_height = 0.0;
                 self.resolve_monitor();
                 self.retry();
                 self.resample();
@@ -632,6 +642,7 @@ impl Ui {
         // before restoring the widget, even if a retry is already scheduled.
         let failed = self.state.drawing_failed && (!self.retry_render || self.reviewing());
         if policy.form == Form::Hidden || failed {
+            self.motion = Motion::default();
             self.host.hide();
             if self.view.take().is_some() {
                 self.layout = Layout::default();
@@ -678,14 +689,24 @@ impl Ui {
                 Some(text) => text,
                 None => self.text.insert(Text::new()?),
             };
-            self.layout = Layout::measure(view, text)?;
+            let mut next = Layout::measure(view, text)?;
             self.available_height = height;
             let limit = if view.page == crate::app::Page::Summary {
                 height
             } else {
                 height.min(480.0)
             };
-            self.layout.fit(limit, offset, view.focus);
+            next.fit(limit, offset, view.focus);
+            if same && self.display.animations {
+                if previous.is_some_and(|old| old.period != view.period) {
+                    self.motion
+                        .select(self.start.elapsed(), &self.layout, &next);
+                }
+            } else {
+                self.motion = Motion::default();
+                self.hover = None;
+            }
+            self.layout = next;
             self.host.scrolling(self.layout.scrollable());
             self.paint = true;
         }
@@ -710,13 +731,15 @@ impl Ui {
                 self.bounds.right - self.bounds.left,
                 self.bounds.bottom - self.bounds.top,
             );
-        if self.paint || resized {
+        let now = self.start.elapsed();
+        if self.paint || resized || self.motion.delay(now) == Some(Duration::ZERO) {
+            self.motion
+                .sample(now, self.display.animations, self.hover, self.pressed);
             let frame = Frame {
                 layout,
                 size,
                 scale,
-                hover: self.hover,
-                pressed: self.pressed,
+                motion: &self.motion,
                 focus: view.focus,
             };
             self.renderer

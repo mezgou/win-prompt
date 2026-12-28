@@ -193,8 +193,7 @@ fn exercise_host() -> Result<()> {
         layout: &layout,
         size: (376, 400),
         scale: 1.0,
-        hover: None,
-        pressed: None,
+        motion: &Default::default(),
         focus: None,
     };
     let tint = backdrop.update(&compositor, &root, &frame, false);

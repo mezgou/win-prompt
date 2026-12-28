@@ -1,8 +1,9 @@
-//! The widget has no frame pump. Present only changes to the retained scene.
+//! Present changes to the retained scene, including finite transitions.
 
 mod backdrop;
 mod device;
 mod layout;
+mod motion;
 mod scene;
 mod text;
 
@@ -16,6 +17,7 @@ use windows::core::{HSTRING, Interface, Result, RuntimeName};
 use crate::app::Command;
 use device::Device;
 pub(crate) use layout::Layout;
+pub(crate) use motion::Motion;
 pub(crate) use text::Text;
 
 /// Activate on the current STA. A cached factory can survive a previous
@@ -31,8 +33,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) layout: &'a Layout,
     pub(crate) size: (i32, i32),
     pub(crate) scale: f32,
-    pub(crate) hover: Option<Command>,
-    pub(crate) pressed: Option<Command>,
+    pub(crate) motion: &'a Motion,
     pub(crate) focus: Option<Command>,
 }
 

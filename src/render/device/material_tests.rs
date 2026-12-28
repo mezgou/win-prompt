@@ -36,8 +36,7 @@ fn synthetic_tint_retains_black_body_and_opaque_fallback() -> Result<()> {
                     (layout.height * scale) as i32,
                 ),
                 scale,
-                hover: None,
-                pressed: None,
+                motion: &Default::default(),
                 focus: None,
             };
             let mut theme = Theme::resolve(false);

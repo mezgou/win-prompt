@@ -226,6 +226,9 @@ impl<'a> Canvas<'a> {
         let mut guard = None;
         for element in &layout.elements {
             let mut b = element.bounds;
+            if matches!(element.paint, Paint::Period) {
+                b = frame.motion.period(b);
+            }
             if let Some(clip) = layout.clip()
                 && b.y >= clip.y
             {
@@ -265,7 +268,7 @@ impl<'a> Canvas<'a> {
                 Paint::Symbol(symbol) => self.symbol(*symbol, b)?,
                 Paint::Ring(n) => self.ring(b, *n)?,
                 Paint::Track(n, stale) => self.track(b, *n, *stale)?,
-                Paint::Raised => self.raised(b)?,
+                Paint::Raised | Paint::Period => self.raised(b)?,
                 Paint::Divider => {
                     self.fill(b, 0.0, theme.text, if theme.contrast { 1.0 } else { 0.10 })
                 }
@@ -302,12 +305,8 @@ impl<'a> Canvas<'a> {
             } else {
                 8.0
             };
-            if !theme.contrast && frame.hover == Some(command) {
-                let alpha = if frame.pressed == Some(command) {
-                    0.12
-                } else {
-                    0.055
-                };
+            let alpha = frame.motion.highlight(command);
+            if !theme.contrast && alpha > 0.0 {
                 self.fill(b.inset(2.0), radius, theme.text, alpha);
             }
             if frame.focus == Some(command) {

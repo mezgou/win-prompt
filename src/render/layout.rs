@@ -65,6 +65,7 @@ pub(super) enum Paint {
     Ring(u8),
     Divider,
     Selector,
+    Period,
     Raised,
 }
 

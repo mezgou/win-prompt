@@ -259,10 +259,11 @@ impl Layout {
         }
         let y = self.height - 134.0;
         self.item(Box2::new(26.0, y, 324.0, 38.0), Paint::Selector);
+        let selected = 29.0 + 106.0 * view.period.index() as f32;
+        self.item(Box2::new(selected, y + 3.0, 106.0, 32.0), Paint::Period);
         for period in Period::ALL {
             let segment = Box2::new(29.0 + 106.0 * period.index() as f32, y, 106.0, 38.0);
             let (style, ink) = if period == view.period {
-                self.item(Box2::new(segment.x, y + 3.0, 106.0, 32.0), Paint::Raised);
                 (Style::Selected, Ink::Selection)
             } else {
                 (Style::Period, Ink::Secondary)

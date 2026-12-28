@@ -26,8 +26,7 @@ fn release_cached_images_on_device_recreation() -> Result<()> {
                 layout,
                 size: (layout.width.ceil() as i32, layout.height.ceil() as i32),
                 scale: 1.0,
-                hover: None,
-                pressed: None,
+                motion: &Default::default(),
                 focus: None,
             };
             device.present(&frame, &Theme::resolve(false))?;

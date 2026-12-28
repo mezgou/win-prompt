@@ -58,8 +58,7 @@ fn render_view(device: &ID2D1Device, text: &mut Text, folder: &Path, name: &str,
         layout: &layout,
         size,
         scale,
-        hover: None,
-        pressed: None,
+        motion: &Default::default(),
         focus: None,
     };
 
@@ -113,8 +112,7 @@ fn app_icon_retains_its_edge_on_black() {
                     layout: &layout,
                     size,
                     scale,
-                    hover: None,
-                    pressed: None,
+                    motion: &Default::default(),
                     focus: None,
                 },
             )
