@@ -19,6 +19,14 @@ fn signed_out_smoke() {
     run_series("signed_out_smoke", 2, Duration::from_secs(8));
 }
 
+// Preserve the number of refreshes in the longer series. This compressed
+// workload measures burst cost, not utilization at the normal cadence.
+#[test]
+#[ignore = "release only, twelve signed-out checks in five minutes"]
+fn signed_out_five_minutes() {
+    run_series("signed_out_five_minutes", 12, Duration::from_secs(25));
+}
+
 #[test]
 #[ignore = "release only, one hour of signed-out account work on a dedicated host"]
 fn signed_out_hour() {
