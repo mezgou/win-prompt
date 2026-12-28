@@ -162,6 +162,29 @@ fn rename(file: &File, destination: &Path, replace: bool) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn isolate(source: &Path, destination: &Path) -> io::Result<()> {
+    if let Some(file) = checked(source, GENERIC_READ.0 | DELETE.0, 0)? {
+        rename(&file, destination, false)?;
+    }
+    Ok(())
+}
+
+pub(super) fn remove(root: &Path, names: impl Iterator<Item = &'static str>) -> io::Result<()> {
+    // Acquire every entry exclusively before deleting any. A busy database,
+    // a redirected sidecar or an unexpected ACL leaves the entire set intact.
+    let mut files = Vec::new();
+    for name in names {
+        if let Some(file) = checked(&root.join(name), GENERIC_READ.0 | DELETE.0, 0)? {
+            files.push(file);
+        }
+    }
+
+    for file in files {
+        delete_on_close(&file, true)?;
+    }
+    Ok(())
+}
+
 fn delete_on_close(file: &File, delete: bool) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
 

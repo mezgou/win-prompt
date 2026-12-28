@@ -1,11 +1,11 @@
 //! Auto-reset events have exactly one waiter. A wake is a hint to drain a queue.
 
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::time::Duration;
 
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 
 pub(crate) struct Signal(OwnedHandle);
 
@@ -21,6 +21,31 @@ impl Signal {
 
     pub(super) fn raw(&self) -> HANDLE {
         HANDLE(self.0.as_raw_handle())
+    }
+
+    /// A command has priority over simultaneous file activity. The caller
+    /// keeps both handles live and drains them on their sole waiting thread.
+    pub(crate) fn wait(
+        &self,
+        directory: Option<BorrowedHandle<'_>>,
+        timeout: Option<Duration>,
+    ) -> io::Result<bool> {
+        let mut handles = [self.raw(), HANDLE::default()];
+        let length = if let Some(watch) = directory {
+            handles[1] = HANDLE(watch.as_raw_handle());
+            2
+        } else {
+            1
+        };
+        // SAFETY: Each handle is a live event borrowed across this single wait.
+        let result = unsafe { WaitForMultipleObjects(&handles[..length], false, millis(timeout)) };
+        if result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT {
+            Ok(false)
+        } else if length == 2 && result.0 == WAIT_OBJECT_0.0 + 1 {
+            Ok(true)
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
 
     pub(crate) fn notify(&self) {

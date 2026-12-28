@@ -24,6 +24,14 @@ use windows::core::{HSTRING, PCWSTR};
 
 const SETTINGS: &str = "settings.json";
 const SETTINGS_LIMIT: usize = 64 * 1024;
+const INDEX_KEY: &str = "index.key";
+const DATABASE: &str = "usage.sqlite3";
+const QUARANTINE: &str = "usage.sqlite3.invalid";
+const SIDECARS: [&str; 3] = [
+    "usage.sqlite3-journal",
+    "usage.sqlite3-wal",
+    "usage.sqlite3-shm",
+];
 
 pub(crate) struct Instance(Directory);
 
@@ -107,6 +115,56 @@ impl Directory {
         }
 
         files::publish(self.root()?, SETTINGS, true, |file| file.write_all(data))
+    }
+
+    /// Validate the database and SQLite's possible adjacent files before opening a connection.
+    pub(crate) fn database(&self) -> io::Result<PathBuf> {
+        let root = self.root()?;
+        if files::open(&root.join(QUARANTINE))?.is_some() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let database = root.join(DATABASE);
+        let exists = files::open(&database)?.is_some();
+        for name in SIDECARS {
+            if files::open(&root.join(name))?.is_some() && !exists {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+
+        Ok(database)
+    }
+
+    /// Call only after consent. Never mint a new key for an existing index.
+    /// The database owner must also match its keyed scope before using any rows.
+    pub(crate) fn index_key(&self) -> io::Result<[u8; 32]> {
+        let root = self.root()?;
+        if let Some(file) = files::open(&root.join(INDEX_KEY))? {
+            return key::load(&file, &self.0.id);
+        }
+
+        for name in [DATABASE, QUARANTINE].into_iter().chain(SIDECARS) {
+            if files::open(&root.join(name))?.is_some() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+
+        files::publish(root, INDEX_KEY, false, |file| key::create(file, &self.0.id))
+    }
+
+    /// Isolate a closed, unusable index. Its companions stay private until
+    /// the user approves removing or rebuilding this set.
+    pub(crate) fn quarantine_index(&self) -> io::Result<()> {
+        let root = self.root()?;
+        files::isolate(&root.join(DATABASE), &root.join(QUARANTINE))
+    }
+
+    /// Close SQLite first. Keep the key until all its index files are gone.
+    pub(crate) fn clear_index(&self) -> io::Result<()> {
+        let root = self.root()?;
+        let names = SIDECARS
+            .into_iter()
+            .chain([DATABASE, QUARANTINE, INDEX_KEY]);
+        files::remove(root, names)
     }
 }
 

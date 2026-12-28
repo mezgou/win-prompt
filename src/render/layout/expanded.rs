@@ -3,6 +3,15 @@ use crate::app::view::Block;
 use crate::app::{Command, Page};
 use crate::domain::period::Period;
 
+// Keep the approximation sign with the currency. On very large amounts
+// DirectWrite can wrap between groups without splitting a group of digits.
+fn wrapped_amount(value: &str) -> String {
+    value
+        .replace("≈ ", "≈\u{a0}")
+        .replace("< ", "<\u{a0}")
+        .replace(',', ",\u{200b}")
+}
+
 impl Layout {
     pub(super) fn expanded(&mut self, view: &View, text: &mut Text) -> Result<()> {
         self.width = 376.0;
@@ -220,22 +229,24 @@ impl Layout {
 
     fn footer(&mut self, view: &View, text: &mut Text) -> Result<()> {
         let Some(usage) = &view.usage else {
-            self.line(
-                text,
-                "Local history is off",
-                Style::Header,
-                Box2::new(26.0, self.height - 124.0, 324.0, 24.0),
-                Ink::Primary,
-            )?;
-            return self.line(
-                text,
-                "Tokens and API equivalent are unavailable.",
-                Style::Body,
-                Box2::new(26.0, self.height - 94.0, 324.0, 20.0),
-                Ink::Secondary,
-            );
+            let notice = &view.local;
+            let mut y = self.height - 124.0;
+            y += self.note(text, &notice.title, y, Style::Header, Ink::Primary)? + 6.0;
+            if !notice.body.is_empty() {
+                y += self.note(text, &notice.body, y, Style::Body, Ink::Secondary)? + 12.0;
+            }
+            if let Some((command, label)) = notice.action {
+                y += self.action(text, command, label, y, true)?;
+            }
+            self.height = self.height.max(y + 24.0);
+            return Ok(());
         };
 
+        if !view.local.title.is_empty() {
+            let y = self.height - 134.0;
+            self.height +=
+                self.note(text, &view.local.title, y, Style::Body, Ink::Secondary)? + 8.0;
+        }
         let y = self.height - 134.0;
         self.item(Box2::new(26.0, y, 324.0, 38.0), Paint::Selector);
         for period in Period::ALL {
@@ -257,42 +268,71 @@ impl Layout {
         }
 
         let y = self.height - 76.0;
-        self.item(Box2::new(188.0, y, 1.0, 52.0), Paint::Divider);
         let price = if usage.partial {
             "API · Partial"
         } else {
             "API equivalent"
         };
-        for (x, caption, value) in [
-            (26.0, "Tokens · This PC", &usage.tokens),
-            (212.0, price, &usage.cost),
-        ] {
+        let tokens = if usage.incomplete {
+            "Tokens · Partial"
+        } else {
+            "Tokens · This PC"
+        };
+        let items = [
+            (tokens, &usage.tokens, Command::Tokens),
+            (price, &usage.cost, Command::Cost),
+        ];
+        let wide = text.measure(&usage.tokens, Style::Value, None)?.width > 138.0
+            || text.measure(&usage.cost, Style::Value, None)?.width > 138.0;
+        if wide {
+            self.height += 68.0;
+            self.item(Box2::new(26.0, y + 60.0, 324.0, 1.0), Paint::Divider);
+        } else {
+            self.item(Box2::new(188.0, y, 1.0, 52.0), Paint::Divider);
+        }
+
+        for (index, (caption, value, command)) in items.into_iter().enumerate() {
+            let x = if index == 0 || wide { 26.0 } else { 212.0 };
+            let y = if index == 0 || !wide { y } else { y + 68.0 };
+            let width = if wide { 324.0 } else { 138.0 };
             self.line(
                 text,
                 caption,
                 Style::Caption,
-                Box2::new(x, y, 138.0, 18.0),
+                Box2::new(x, y, width, 18.0),
                 Ink::Secondary,
             )?;
-            self.line(
-                text,
-                value,
-                Style::Value,
-                Box2::new(x, y + 22.0, 138.0, 30.0),
+            let label = if wide && text.measure(value, Style::Value, None)?.width > width {
+                text.measure(&wrapped_amount(value), Style::Value, Some(width))?
+            } else {
+                text.measure(value, Style::Value, None)?
+            };
+            let height = label.height.max(30.0);
+            self.label(
+                label,
+                Box2::new(x, y + 22.0, width, height),
                 Ink::Primary,
-            )?;
+                false,
+            );
+            if wide && height > 30.0 {
+                self.height += height - 30.0;
+            }
+            let period = view.period.label();
+            let name = if command == Command::Tokens {
+                format!("{period}, {tokens}, {} tokens", usage.exact)
+            } else {
+                let amount = value
+                    .replace('≈', "approximately")
+                    .replace('$', "US dollars ");
+                format!("{period}, {price}, {amount}")
+            };
+            let hit = if wide {
+                Box2::new(26.0, y, 324.0, 22.0 + height)
+            } else {
+                Box2::new(26.0 + 162.0 * index as f32, y, 162.0, 52.0)
+            };
+            self.button(hit, command, name);
         }
-        let period = view.period.label();
-        self.button(
-            Box2::new(26.0, y, 162.0, 52.0),
-            Command::Tokens,
-            format!("{period}, {} tokens on this PC", usage.exact),
-        );
-        self.button(
-            Box2::new(188.0, y, 162.0, 52.0),
-            Command::Cost,
-            format!("{period}, {price} {}", usage.cost),
-        );
         Ok(())
     }
 
@@ -301,31 +341,45 @@ impl Layout {
             Box2::new(26.0, 30.0, 16.0, 16.0),
             Paint::Symbol(Symbol::Back),
         );
+        let back = if view.page == Page::HistoryRemoval {
+            "Cancel"
+        } else {
+            "Back"
+        };
         self.line(
             text,
-            "Back",
+            back,
             Style::Button,
             Box2::new(46.0, 20.0, 64.0, 36.0),
             Ink::Secondary,
         )?;
-        self.button(Box2::new(20.0, 20.0, 74.0, 36.0), Command::Back, "Back");
+        self.button(Box2::new(20.0, 20.0, 74.0, 36.0), Command::Back, back);
         self.drag = Box2::new(94.0, 20.0, 256.0, 36.0);
 
         let title = match view.page {
             Page::Usage => format!("Usage details · {}", view.period.label()),
+            Page::HistoryConsent => "Local history".into(),
+            Page::HistoryRemoval => "Clear local history?".into(),
             Page::Consent => "Connect to Codex".into(),
             Page::Activity => "Account activity".into(),
             _ => "Account details".into(),
         };
-        self.line(
-            text,
-            &title,
-            Style::Heading,
-            Box2::new(26.0, 66.0, 324.0, 28.0),
-            Ink::Primary,
-        )?;
-        let mut y = 110.0;
+        let mut y = 66.0 + self.note(text, &title, 66.0, Style::Heading, Ink::Primary)? + 16.0;
         for block in &view.details {
+            let section = match block {
+                Block::Pair(label, _)
+                    if view.page == Page::Usage && label == "Tokens · This PC" =>
+                {
+                    Some(Command::TokenSection)
+                }
+                Block::Pair(label, _)
+                    if view.page == Page::Usage
+                        && matches!(label.as_str(), "API equivalent" | "Partial estimate") =>
+                {
+                    Some(Command::PriceSection)
+                }
+                _ => None,
+            };
             let (name, height) = match block {
                 Block::Button(command, label) => {
                     let selected = match command {
@@ -350,7 +404,11 @@ impl Layout {
                 }
                 Block::Pair(key, value) => {
                     let left = text.measure(key, Style::Body, Some(324.0))?;
-                    let right = text.measure(value, Style::Button, Some(324.0))?;
+                    let right = if value.contains('$') && value.len() > 25 {
+                        text.measure(&wrapped_amount(value), Style::Button, Some(324.0))?
+                    } else {
+                        text.measure(value, Style::Button, Some(324.0))?
+                    };
                     let separate = left.width + right.width + 12.0 > 324.0;
                     let above = left.height.max(24.0);
                     let (x, top) = if separate {
@@ -380,7 +438,7 @@ impl Layout {
                 bounds: Box2::new(26.0, y, 324.0, height),
                 name,
                 remaining: None,
-                command: None,
+                command: section,
             });
             y += height + 12.0;
         }

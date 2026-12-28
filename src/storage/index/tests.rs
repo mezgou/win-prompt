@@ -1,0 +1,359 @@
+use std::fs;
+use std::process::Command;
+
+use super::*;
+use crate::domain::usage::{Batch, Counters, Fact, Gap, Issue, RETENTION_MS};
+use crate::history_fixture::Fixture;
+
+const NOW: i64 = 1_798_330_000_000;
+
+fn batch(size: u32) -> Batch {
+    let facts = (0..size)
+        .map(|id| {
+            let mut response = [3; 32];
+            response[0..4].copy_from_slice(&id.to_le_bytes());
+            Fact {
+                response,
+                at_ms: NOW - 1,
+                model: [4; 32],
+                counts: Counters {
+                    input: 20,
+                    total: 25,
+                    output: 5,
+                    ..Counters::default()
+                },
+            }
+        })
+        .collect();
+    let issues = vec![Issue::new(Gap::InvalidRecord, Some(NOW - 1))];
+
+    Batch { facts, issues }
+}
+
+fn update(batch: &Batch) -> Update<'_> {
+    Update {
+        source: [5; 32],
+        previous: None,
+        next: Checkpoint {
+            generation: 1,
+            stamp: Stamp {
+                length: 10_000,
+                modified: 8,
+                compressed: false,
+            },
+            offset: 10_000,
+            boundary: [3; 32],
+            state: ScanState::Complete,
+        },
+        batch,
+        now_ms: NOW,
+    }
+}
+
+fn counts(index: &Index) -> (u64, u64, u64) {
+    index
+        .db
+        .query_row(
+            "SELECT (SELECT count(*) FROM source), (SELECT count(*) FROM fact),
+          (SELECT count(*) FROM gap)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn crash_recovery_observes_either_all_or_none_of_a_batch() {
+    // Exit the disposable test process without running Rust destructors on either side of COMMIT.
+    const PHASE: &str = "WINPROMPT_TEST_COMMIT_PHASE";
+    if let Ok(phase) = std::env::var(PHASE) {
+        let directory = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        assert_eq!(directory.parent(), Some(base.as_path()));
+        assert!(
+            directory
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("winprompt-history-")
+        );
+        let mut index = Index::open(&directory.join("crash.sqlite3"), [1; 32]).unwrap();
+        index.db.execute_batch("PRAGMA cache_size=1").unwrap();
+
+        let records = batch(256);
+        index
+            .commit(update(&records), &|| {
+                if phase == "before" {
+                    std::process::exit(51);
+                }
+                false
+            })
+            .unwrap()
+            .unwrap();
+        std::process::exit(52);
+    }
+
+    for (phase, expected) in [("before", 51), ("after", 52)] {
+        let files = Fixture::new();
+        let run = Command::new(std::env::current_exe().unwrap())
+            .current_dir(&files.0)
+            .env(PHASE, phase)
+            .args([
+                "--exact",
+                "storage::index::tests::crash_recovery_observes_either_all_or_none_of_a_batch",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(expected));
+
+        let mut reopened = Index::open(&files.0.join("crash.sqlite3"), [1; 32]).unwrap();
+
+        if phase == "before" {
+            assert_eq!(counts(&reopened), (0, 0, 0));
+            assert!(reopened.checkpoint([5; 32], NOW).unwrap().is_none());
+        } else {
+            assert_eq!(counts(&reopened), (1, 256, 1));
+            let checkpoint = reopened.checkpoint([5; 32], NOW).unwrap().unwrap();
+            assert_eq!(checkpoint.offset, 10_000);
+        }
+    }
+}
+
+#[test]
+fn disk_full_rolls_back_counters_gaps_and_checkpoint() {
+    let files = Fixture::new();
+    let path = files.0.join("usage.sqlite3");
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    let initial = batch(1);
+    index.commit(update(&initial), &|| false).unwrap().unwrap();
+    let previous = index.checkpoint([5; 32], NOW).unwrap();
+    let pages: usize = index
+        .db
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    let limit: usize = index
+        .db
+        .query_row(&format!("PRAGMA max_page_count={pages}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(limit, pages);
+
+    let changes = batch(256);
+    let mut edit = update(&changes);
+    edit.previous = previous;
+    edit.next.generation = 2;
+    let result = index.commit(edit, &|| false);
+
+    assert!(matches!(result, Err(HistoryError::DiskFull)));
+    drop(index);
+    let mut restored = Index::open(&path, [1; 32]).unwrap();
+    assert_eq!(counts(&restored), (1, 1, 1));
+    assert!(restored.checkpoint([5; 32], NOW).unwrap() == previous);
+}
+
+#[test]
+fn cancellation_and_obsolete_source_generation_cannot_advance_state() {
+    let files = Fixture::new();
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    let records = batch(20);
+
+    assert!(index.commit(update(&records), &|| true).unwrap().is_none());
+    assert_eq!(counts(&index), (0, 0, 0));
+
+    index.commit(update(&records), &|| false).unwrap().unwrap();
+    assert!(
+        index
+            .commit(update(&batch(40)), &|| false)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(counts(&index), (1, 20, 1));
+}
+
+#[test]
+fn incompatible_database_or_key_is_never_silently_adopted() {
+    let files = Fixture::new();
+    let path = files.0.join("usage.sqlite3");
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    index
+        .commit(update(&batch(10)), &|| false)
+        .unwrap()
+        .unwrap();
+    drop(index);
+
+    assert!(matches!(
+        Index::open(&path, [2; 32]),
+        Err(HistoryError::RebuildRequired)
+    ));
+    let index = Index::open(&path, [1; 32]).unwrap();
+    assert_eq!(counts(&index), (1, 10, 1));
+    index.db.execute_batch("PRAGMA user_version=9").unwrap();
+    drop(index);
+    let original = fs::read(&path).unwrap();
+
+    assert!(matches!(
+        Index::open(&path, [1; 32]),
+        Err(HistoryError::NewerIndex)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    let broken = files.0.join("broken.sqlite3");
+    fs::write(&broken, b"synthetic invalid SQLite file").unwrap();
+    assert!(matches!(
+        Index::open(&broken, [1; 32]),
+        Err(HistoryError::RebuildRequired)
+    ));
+}
+
+#[test]
+fn retention_keeps_active_cursors_and_excludes_expired_replay() {
+    let files = Fixture::new();
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    let mut records = batch(2);
+    records.facts[0].at_ms = NOW - RETENTION_MS - 1;
+    records
+        .issues
+        .push(Issue::new(Gap::InvalidRecord, Some(NOW - RETENTION_MS - 1)));
+    index.commit(update(&records), &|| false).unwrap().unwrap();
+
+    assert_eq!(counts(&index), (1, 1, 1));
+    let later = NOW + RETENTION_MS + 1;
+    index.checkpoint([5; 32], later).unwrap();
+    index.reconciled(later).unwrap();
+    assert!(!index.prune(later - RETENTION_MS, true).unwrap());
+
+    assert_eq!(counts(&index), (1, 0, 0));
+    assert!(!index.prune(later + 1, true).unwrap());
+    assert_eq!(counts(&index), (0, 0, 0));
+}
+
+#[test]
+fn quota_of_signed_integer_columns_is_checked_before_insertion() {
+    let files = Fixture::new();
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    let mut records = batch(1);
+    records.facts[0].counts = Counters {
+        input: i64::MAX as u64,
+        output: 1,
+        total: i64::MAX as u64 + 1,
+        ..Counters::default()
+    };
+
+    let result = index.commit(update(&records), &|| false);
+
+    assert!(matches!(result, Err(HistoryError::Unavailable)));
+    assert_eq!(counts(&index), (0, 0, 0));
+}
+
+#[test]
+fn scope_is_verified_inside_each_read_or_write_transaction() {
+    let files = Fixture::new();
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    index.commit(update(&batch(1)), &|| false).unwrap().unwrap();
+    index
+        .db
+        .execute("UPDATE meta SET scope=?1", [[9_u8; 32]])
+        .unwrap();
+
+    let read = index.page(Cursor::from_ms(0), NOW);
+    let write = index.commit(update(&batch(2)), &|| false);
+
+    assert!(matches!(read, Err(HistoryError::RebuildRequired)));
+    assert!(matches!(write, Err(HistoryError::RebuildRequired)));
+    assert!(matches!(
+        index.checkpoint([5; 32], NOW),
+        Err(HistoryError::RebuildRequired)
+    ));
+    assert_eq!(counts(&index), (1, 1, 1));
+}
+
+#[test]
+fn exact_lower_bound_excludes_every_fact_one_millisecond_before_it() {
+    let files = Fixture::new();
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    let mut records = batch(3);
+    records.facts[0].at_ms = NOW - 1;
+    records.facts[1].at_ms = NOW;
+    records.facts[2].at_ms = NOW + 1;
+    index.commit(update(&records), &|| false).unwrap().unwrap();
+
+    let page = index.page(Cursor::from_ms(NOW), NOW + 1).unwrap();
+
+    assert_eq!(page.facts.len(), 1);
+    assert_eq!(page.facts[0].fact.at_ms, NOW);
+}
+
+#[test]
+fn obsolete_decoder_requires_a_clean_rebuild_without_rewriting_the_index() {
+    let files = Fixture::new();
+    let path = files.0.join("usage.sqlite3");
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    index.commit(update(&batch(1)), &|| false).unwrap().unwrap();
+    index
+        .db
+        .execute("UPDATE meta SET decoder=?1", [DECODER - 1])
+        .unwrap();
+    drop(index);
+    let unchanged = fs::read(&path).unwrap();
+
+    let opened = Index::open(&path, [1; 32]);
+
+    assert!(matches!(opened, Err(HistoryError::RebuildRequired)));
+    assert_eq!(fs::read(path).unwrap(), unchanged);
+}
+
+#[test]
+fn alternate_times_are_paged_idempotently_and_expire_with_the_fact() {
+    let files = Fixture::new();
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    let seed = batch(1).facts[0];
+    let mut previous = None;
+
+    for start in [0, 150, 0, 150] {
+        let facts = (start..start + 150)
+            .map(|offset| Fact {
+                at_ms: NOW - 1 - offset,
+                ..seed
+            })
+            .collect();
+        let data = Batch {
+            facts,
+            issues: Vec::new(),
+        };
+        let mut edit = update(&data);
+        edit.previous = previous;
+        previous = Some(edit.next);
+        index.commit(edit, &|| false).unwrap().unwrap();
+    }
+
+    let mut cursor = Some(Cursor::from_ms(NOW - RETENTION_MS));
+    let mut facts = Vec::new();
+    let mut alternate = Vec::new();
+    while let Some(current) = cursor.take() {
+        let page = index.page(current, NOW).unwrap();
+        assert!(page.gaps.len() <= PAGE);
+        facts.extend(page.facts);
+        alternate.extend(page.gaps);
+        cursor = page.next;
+    }
+
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].fact.at_ms, NOW - 300);
+    assert!(facts[0].attribution);
+    assert_eq!(alternate.len(), 299);
+    assert!(
+        alternate
+            .iter()
+            .all(|(reason, _)| *reason == Gap::Attribution)
+    );
+
+    assert!(!index.prune(NOW + 1, true).unwrap());
+    for sql in [
+        "SELECT count(*) FROM source_day",
+        "SELECT count(*) FROM alternate_time",
+    ] {
+        let remaining: i64 = index.db.query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(remaining, 0);
+    }
+}

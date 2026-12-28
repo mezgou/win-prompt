@@ -211,3 +211,87 @@ fn draw(device: &ID2D1Device, frame: &Frame<'_>) -> Result<Vec<u8>> {
         Ok(rgb)
     }
 }
+
+#[test]
+#[ignore = "writes synthetic consent and history images to target/review"]
+fn draw_history_states() {
+    use crate::app::Preferences;
+    use crate::app::history::{Folder, Observation};
+    use crate::app::preferences::{Operation, Outcome};
+    use crate::domain::period::Period;
+    use crate::domain::usage::{Gap, Totals, UsageSnapshot};
+
+    let _dispatcher = Dispatcher::new().unwrap();
+    let (_gpu, device) = graphics().unwrap();
+    let mut text = Text::new().unwrap();
+    let folder = Path::new("target/review");
+    create_dir_all(folder).unwrap();
+    let mut capture = |name: &str, state: &AppState| {
+        render_view(&device, &mut text, folder, name, View::new(state))
+    };
+    let mut state = AppState::default();
+    let instant = "2026-12-27T14:30:00Z".parse::<jiff::Timestamp>().unwrap();
+    state.clock.now.unix = instant.as_second();
+    state.update(Event::Accepted(Operation::Read), &[]);
+    state.update(
+        Event::Completed(Outcome::Read(Ok(Preferences::default()), Some(false))),
+        &[],
+    );
+    state.update(Event::Command(Command::EnableHistory), &[]);
+    state.update(Event::Accepted(state.pending().unwrap()), &[]);
+    let preview = Folder {
+        path: r"C:\Users\Example\.codex".into(),
+        scope: [1; 32],
+    };
+    state.update(Event::Completed(Outcome::Folder(Ok(preview))), &[]);
+    capture("history-permission", &state);
+
+    state.update(Event::Command(Command::GrantHistory), &[]);
+    state.update(Event::Accepted(state.pending().unwrap()), &[]);
+    state.update(Event::Completed(Outcome::Saved(true)), &[]);
+    state.update(Event::Escape, &[]);
+    capture("history-loading", &state);
+
+    let plan = state.history.plan().unwrap();
+    let day = plan.zone.to_datetime(instant).date();
+    let summary = |period| UsageSnapshot {
+        period,
+        start: day,
+        end: day,
+        cutoff_ms: instant.as_millisecond(),
+        totals: Some(Totals {
+            ordinary_input: 1_000,
+            cache_reads: 4_000,
+            cache_writes: 7_000,
+            output: 2_600,
+            reasoning: 600,
+            tokens: 14_600,
+            priced_tokens: 14_600,
+            trillionths: Some(46_300_000_000),
+        }),
+        gaps: vec![],
+        indexing: false,
+        catalog_date: "2026-12-27",
+    };
+    let mut summaries = Period::ALL.map(summary);
+    summaries[1].gaps.push(Gap::Archive);
+    summaries[2].totals.as_mut().unwrap().trillionths = Some(u128::MAX);
+    let observed = Observation {
+        ticket: plan.ticket,
+        sequence: 1,
+        watching: true,
+        summaries: Box::new(summaries),
+    };
+    state.update(Event::UsageObserved(observed), &[]);
+    capture("history-total", &state);
+    state.update(Event::Command(Command::Cost), &[]);
+    capture("history-details", &state);
+    state.update(Event::Command(Command::DisableHistory), &[]);
+    capture("history-remove", &state);
+    state.update(Event::Escape, &[]);
+    state.update(Event::Escape, &[]);
+    state.update(Event::Command(Command::Select(Period::SevenDays)), &[]);
+    capture("history-incomplete", &state);
+    state.update(Event::Command(Command::Select(Period::ThisMonth)), &[]);
+    capture("history-extreme", &state);
+}

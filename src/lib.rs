@@ -7,6 +7,15 @@ mod platform;
 mod render;
 mod runtime;
 mod storage;
+mod usage;
+
+#[cfg(test)]
+#[path = "../tests/support/history.rs"]
+mod history_fixture;
+
+#[cfg(test)]
+#[path = "../tests/support/history_property.rs"]
+mod history_property;
 
 use std::process::ExitCode;
 

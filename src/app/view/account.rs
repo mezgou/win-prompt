@@ -10,7 +10,7 @@ const SIGN_IN: &str = "Signing in also updates other clients using this Codex fo
 const CONNECT: (Command, &str) = (Command::Connect, "Connect to Codex");
 
 impl Notice {
-    fn new(title: impl Into<String>, compact: impl Into<String>) -> Self {
+    pub(super) fn new(title: impl Into<String>, compact: impl Into<String>) -> Self {
         Self {
             title: title.into(),
             compact: compact.into(),
@@ -18,7 +18,11 @@ impl Notice {
         }
     }
 
-    fn with(mut self, body: impl Into<String>, action: Option<(Command, &'static str)>) -> Self {
+    pub(super) fn with(
+        mut self,
+        body: impl Into<String>,
+        action: Option<(Command, &'static str)>,
+    ) -> Self {
         self.body = body.into();
         self.action = action;
         self

@@ -78,7 +78,7 @@ fn no_work_until_permission_and_visibility_are_both_present() {
     let now = at(5);
 
     account.manual(Action::Refresh, now);
-
+    account.local_activity(now);
     assert_eq!(account.suppression(), Some(Suppression::Disconnected));
     assert_eq!(account.next(now), None);
 
@@ -148,7 +148,7 @@ fn hide_cancels_a_background_read_and_reveal_reissues_only_one() {
     let first = start(&mut account, at(0));
 
     account.visible(false, at(1));
-
+    account.local_activity(at(600));
     assert_eq!(account.next(at(700)), None);
     assert_eq!(account.active(), None);
     account.visible(true, at(701));
@@ -198,6 +198,26 @@ fn manual_requests_join_a_running_read_and_debounce_for_five_seconds() {
     let tray = start(&mut account, at(12));
     account.finish(tray, Ok(snapshot()), at(13));
     assert_eq!(account.next(at(13)), None);
+}
+
+#[test]
+fn activity_waits_for_a_quiet_interval_and_never_starves_on_continuous_writes() {
+    let mut account = observed(snapshot());
+    account.local_activity(at(1));
+    account.local_activity(at(2));
+    assert_eq!(account.next(at(2)), Some(Duration::from_secs(118)));
+
+    let refresh = start(&mut account, at(120));
+    account.finish(refresh, Ok(snapshot()), at(121));
+    for second in 300..310 {
+        account.local_activity(at(second));
+        assert_eq!(account.due(at(second)), None);
+    }
+
+    let coalesced = start(&mut account, at(310));
+    account.local_activity(at(311));
+    account.finish(coalesced, Ok(snapshot()), at(312));
+    assert_eq!(account.next(at(312)), Some(Duration::from_secs(118)));
 }
 
 #[test]
@@ -286,7 +306,7 @@ fn failures_retry_after_one_two_five_then_fifteen_minutes_with_bounded_jitter() 
 
         account.visible(false, now);
         account.visible(true, now);
-
+        account.local_activity(now);
         assert_eq!(account.next(now), Some(wait));
         now.elapsed += wait;
     }
@@ -621,6 +641,7 @@ fn key_and_unsupported_sessions_do_not_poll_or_initiate_sign_in() {
         let mut account = observed(status(kind));
         account.manual(Action::Activity, at(1));
         account.manual(Action::SignIn, at(1));
+        account.local_activity(at(120));
 
         assert_eq!(account.suppression(), Some(Suppression::Unsupported));
         assert_eq!(account.next(at(1000)), None);

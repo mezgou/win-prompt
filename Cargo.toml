@@ -10,12 +10,14 @@ publish = false
 [dependencies]
 blake3 = "1.8.9"
 jiff = "1.1.1"
+rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 url = "2"
 windows-core = "0.62.2"
 windows-future = "0.3.2"
 windows-numerics = "0.3.1"
+zstd = { version = "0.14.6", default-features = false }
 
 [dependencies.windows]
 version = "0.62.2"
@@ -42,6 +44,7 @@ features = [
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
@@ -69,7 +72,7 @@ png = "0.18"
 
 [dev-dependencies.windows]
 version = "0.62.2"
-features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus"]
+features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_Ioctl", "Win32_System_ProcessStatus"]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

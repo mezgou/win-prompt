@@ -1,7 +1,10 @@
 //! Worker ownership lives outside native callbacks. Shutdown keeps pumping the UI.
 
+mod history;
+
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::TrySendError;
@@ -10,10 +13,12 @@ use std::thread::{self, JoinHandle};
 use super::mailbox::{self, Receiver, Sender};
 use super::sources;
 use crate::app::Binding;
+use crate::app::history::{Observation, Plan, Ticket};
 use crate::app::preferences::{Operation, Outcome, ReadError};
 use crate::app::schedule::Request;
 use crate::app::{Event, Preferences};
 use crate::domain::account::{AccountSnapshot, Failure};
+use crate::domain::usage::HistoryError;
 use crate::platform::local::Directory;
 use crate::platform::signal::Signal;
 use crate::platform::startup;
@@ -21,6 +26,8 @@ use crate::storage::settings;
 
 enum Reply {
     Preferences(Outcome),
+    Usage(Observation),
+    HistoryFailed(Ticket, HistoryError),
     Account(Request, Result<AccountSnapshot, Failure>),
     SyncStopped,
     Stopped(bool),
@@ -36,6 +43,7 @@ pub(super) struct Workers {
     commands: Option<Sender<Operation>>,
     replies: Receiver<Reply>,
     local: Option<JoinHandle<()>>,
+    history: history::Control,
     out: Sender<Reply>,
     queries: Option<Sender<Query>>,
     active: Option<(Request, Arc<AtomicBool>)>,
@@ -56,6 +64,16 @@ impl Workers {
         directory: Directory,
         registration: impl FnMut(Option<bool>) -> Option<bool> + Send + 'static,
     ) -> io::Result<Self> {
+        Self::with_location(directory, registration, sources::home)
+    }
+
+    fn with_location(
+        directory: Directory,
+        registration: impl FnMut(Option<bool>) -> Option<bool> + Send + 'static,
+        location: impl Fn() -> io::Result<PathBuf> + Send + 'static,
+    ) -> io::Result<Self> {
+        let history = history::Control::default();
+        let shared = Arc::clone(&history.shared);
         let (commands, inbox) = mailbox::channel(mailbox::COMMANDS)?;
         let (out, replies) = mailbox::channel(mailbox::COMPLETIONS)?;
         let terminal = out.clone();
@@ -63,12 +81,13 @@ impl Workers {
             .name("WinPrompt local".into())
             .spawn(move || {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    serve(directory, inbox, &out, registration)
+                    history::serve(directory, inbox, &out, &shared, registration, location)
                 }));
-                out.complete(Reply::Stopped(result.is_ok()));
+                out.complete(Reply::Stopped(matches!(result, Ok(Ok(())))));
             })?;
         Ok(Self {
             commands: Some(commands),
+            history,
             replies,
             local: Some(local),
             out: terminal,
@@ -90,6 +109,12 @@ impl Workers {
         self.queries = Some(queries);
         self.sync = Some(sync);
         Ok(())
+    }
+
+    pub(super) fn history(&mut self, plan: Option<Plan>) {
+        if let Some(commands) = &self.commands {
+            self.history.set(commands, plan);
+        }
     }
 
     pub(super) fn idle(&self) -> bool {
@@ -141,6 +166,9 @@ impl Workers {
 
     pub(super) fn drain(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
+        if let Some(progress) = self.history.progress() {
+            events.push(progress);
+        }
         for _ in 0..8 {
             let Ok(reply) = self.replies.try_recv() else {
                 return events;
@@ -165,6 +193,10 @@ impl Workers {
                         events.push(Event::Observed(request, Err(Failure::Transport)));
                     }
                 }
+                Reply::HistoryFailed(ticket, error) => {
+                    events.push(Event::HistoryFailed(ticket, error))
+                }
+                Reply::Usage(result) => events.push(Event::UsageObserved(result)),
                 Reply::Preferences(outcome) => events.push(Event::Completed(outcome)),
                 Reply::Stopped(success) => {
                     self.commands = None;
@@ -186,14 +218,16 @@ impl Workers {
     pub(super) fn shutdown(&mut self) -> bool {
         self.cancel_unless(None);
         self.queries = None;
-        self.commands = None;
+        if let Some(commands) = self.commands.take() {
+            self.history.close(&commands);
+        }
         self.local.is_none() && self.sync.is_none()
     }
 }
 
 impl Drop for Workers {
     fn drop(&mut self) {
-        self.cancel_unless(None);
+        self.shutdown();
     }
 }
 
@@ -202,25 +236,6 @@ fn serve_account(inbox: Receiver<Query>, out: &Sender<Reply>) {
         let result = sources::account(query.binding, query.request.action, query.cancel);
         if !out.complete(Reply::Account(query.request, result)) {
             return;
-        }
-    }
-}
-
-fn serve(
-    directory: Directory,
-    inbox: Receiver<Operation>,
-    out: &Sender<Reply>,
-    mut registration: impl FnMut(Option<bool>) -> Option<bool>,
-) {
-    while let Some(operation) = inbox.recv() {
-        let outcome = match operation {
-            Operation::Inspect(_) => Outcome::Location(sources::inspect()),
-            Operation::Read => Outcome::Read(load(&directory), registration(None)),
-            Operation::Save(prefs) => Outcome::Saved(save(&directory, &prefs)),
-            Operation::Startup(enabled) => Outcome::Startup(registration(Some(enabled))),
-        };
-        if !out.complete(Reply::Preferences(outcome)) {
-            break;
         }
     }
 }

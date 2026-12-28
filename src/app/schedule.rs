@@ -9,6 +9,8 @@ use crate::domain::account::{AccountKind, AccountSnapshot, Action, Cap, Failure,
 const REVEAL_AGE: Duration = Duration::from_secs(120);
 const IDLE: Duration = Duration::from_secs(15 * 60);
 const DEBOUNCE: Duration = Duration::from_secs(5);
+const QUIET: Duration = Duration::from_secs(2);
+const MAX_BURST: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Now {
@@ -61,6 +63,7 @@ pub(crate) struct Account {
     retry: Retry,
     manual_after: Duration,
     last_dispatch: Duration,
+    burst: Option<Burst>,
     reset: Option<i64>,
     // Keep the dispatch time across owner changes so alternating accounts cannot
     // cause an immediate loop for the same expired reset.
@@ -153,6 +156,21 @@ impl Account {
         }
     }
 
+    pub(crate) fn local_activity(&mut self, now: Now) {
+        if self.suppression().is_some() {
+            return;
+        }
+        let burst = self.burst.get_or_insert(Burst {
+            until: now.elapsed.saturating_add(MAX_BURST),
+            after: now.elapsed,
+        });
+        burst.after = now
+            .elapsed
+            .saturating_add(QUIET)
+            .min(burst.until)
+            .max(self.last_dispatch.saturating_add(REVEAL_AGE));
+    }
+
     /// Retire the current request ID before signalling cancellation to the worker.
     pub(crate) fn cancel(&mut self) {
         self.active = None;
@@ -196,6 +214,9 @@ impl Account {
             let seconds = reset.saturating_sub(now.unix).max(0) as u64;
             wait = wait.min(Duration::from_secs(seconds));
         }
+        if let Some(burst) = &self.burst {
+            wait = wait.min(burst.after.saturating_sub(now.elapsed));
+        }
         wait
     }
 
@@ -221,6 +242,7 @@ impl Account {
         self.active = Some(request);
         self.explicit = self.pending.take().is_some();
         self.dirty = false;
+        self.burst = None;
         self.last_dispatch = now.elapsed;
         self.retry.expire_server(now);
 
@@ -350,6 +372,7 @@ impl Account {
     fn invalidate_owner(&mut self) {
         self.generation = self.generation.saturating_add(1);
         self.pending = None;
+        self.burst = None;
     }
 
     pub(crate) fn snapshot(&self) -> Option<&AccountSnapshot> {
@@ -440,6 +463,11 @@ fn pause(error: Failure) -> Option<Suppression> {
         Failure::HomeChanged => Some(Suppression::HomeChanged),
         _ => None,
     }
+}
+
+struct Burst {
+    until: Duration,
+    after: Duration,
 }
 
 #[derive(Default)]

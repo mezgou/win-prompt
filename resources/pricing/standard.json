@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "date": "2026-12-27",
+  "unit": "microdollars per million text tokens",
+  "write_minutes": 30,
+  "long_above_input": 272000,
+  "sources": [
+    "https://developers.openai.com/api/docs/pricing.md",
+    "https://developers.openai.com/api/docs/guides/prompt-caching",
+    "https://developers.openai.com/api/docs/changelog",
+    "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
+    "https://developers.openai.com/api/docs/models/gpt-5.3-codex",
+    "https://developers.openai.com/api/docs/models/gpt-5.4",
+    "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
+    "https://developers.openai.com/api/docs/models/gpt-5.4-nano",
+    "https://developers.openai.com/api/docs/models/gpt-5.5"
+  ],
+  "models": [
+    {
+      "names": ["gpt-6.3-astra"],
+      "from": "2026-12-11T00:00:00Z",
+      "before": null,
+      "normal": {"input": 8000000, "read": 400000, "write": 10000000, "output": 40000000},
+      "long": {"input": 16000000, "read": 800000, "write": 20000000, "output": 60000000}
+    },
+    {
+      "names": ["gpt-6.2-astra"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 8000000, "read": 400000, "write": 10000000, "output": 40000000},
+      "long": {"input": 16000000, "read": 800000, "write": 20000000, "output": 60000000}
+    },
+    {
+      "names": ["gpt-6.2-sol"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 2000000, "read": 100000, "write": 2500000, "output": 10000000},
+      "long": {"input": 4000000, "read": 200000, "write": 5000000, "output": 15000000}
+    },
+    {
+      "names": ["gpt-6.1-terra"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 1000000, "read": 50000, "write": 1250000, "output": 5000000},
+      "long": {"input": 2000000, "read": 100000, "write": 2500000, "output": 7500000}
+    },
+    {
+      "names": ["gpt-6.1-sol"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 2000000, "read": 100000, "write": 2500000, "output": 10000000},
+      "long": {"input": 4000000, "read": 200000, "write": 5000000, "output": 15000000}
+    },
+    {
+      "names": ["gpt-6-astra"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 10000000, "read": 1000000, "write": 12500000, "output": 50000000},
+      "long": {"input": 20000000, "read": 2000000, "write": 25000000, "output": 75000000}
+    },
+    {
+      "names": ["gpt-6-sol"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 2000000, "read": 200000, "write": 2500000, "output": 10000000},
+      "long": {"input": 4000000, "read": 400000, "write": 5000000, "output": 15000000}
+    },
+    {
+      "names": ["gpt-6-luna"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 100000, "read": 10000, "write": 125000, "output": 500000},
+      "long": {"input": 200000, "read": 20000, "write": 250000, "output": 750000}
+    },
+    {
+      "names": ["gpt-5.6-sol", "gpt-5.6"],
+      "from": "2026-12-02T00:00:00Z",
+      "before": null,
+      "normal": {"input": 5000000, "read": 500000, "write": 6250000, "output": 30000000},
+      "long": {"input": 10000000, "read": 1000000, "write": 12500000, "output": 45000000}
+    },
+    {
+      "names": ["gpt-5.6-terra"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 2000000, "read": 200000, "write": 2500000, "output": 12000000},
+      "long": {"input": 4000000, "read": 400000, "write": 5000000, "output": 18000000}
+    },
+    {
+      "names": ["gpt-5.6-luna"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 200000, "read": 20000, "write": 250000, "output": 1200000},
+      "long": {"input": 400000, "read": 40000, "write": 500000, "output": 1800000}
+    },
+    {
+      "names": ["gpt-5.5", "gpt-5.5-2026-04-23"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 5000000, "read": 500000, "write": null, "output": 30000000},
+      "long": {"input": 10000000, "read": 1000000, "write": null, "output": 45000000}
+    },
+    {
+      "names": ["gpt-5.4", "gpt-5.4-2026-03-05"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 2500000, "read": 250000, "write": null, "output": 15000000},
+      "long": {"input": 5000000, "read": 500000, "write": null, "output": 22500000}
+    },
+    {
+      "names": ["gpt-5.4-mini", "gpt-5.4-mini-2026-03-17"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 750000, "read": 75000, "write": null, "output": 4500000},
+      "long": null
+    },
+    {
+      "names": ["gpt-5.4-nano", "gpt-5.4-nano-2026-03-17"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 200000, "read": 20000, "write": null, "output": 1250000},
+      "long": null
+    },
+    {
+      "names": ["gpt-5.3-codex"],
+      "from": "2026-11-22T00:00:00Z",
+      "before": null,
+      "normal": {"input": 1750000, "read": 175000, "write": null, "output": 14000000},
+      "long": null
+    }
+  ]
+}

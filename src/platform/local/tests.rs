@@ -110,6 +110,204 @@ fn failed_write_or_racing_first_create_preserves_original_and_removes_only_its_t
 }
 
 #[test]
+fn protected_key_round_trips_and_rejects_replaced_or_corrupt_ciphertext() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+    let path = fixture.path().join(INDEX_KEY);
+    assert!(!path.exists());
+
+    let key = directory.index_key().unwrap();
+    let sealed = fs::read(&path).unwrap();
+    assert!(!sealed.windows(key.len()).any(|window| window == key));
+    drop(directory);
+
+    let directory = fixture.directory();
+    assert!(directory.index_key().unwrap() == key);
+    fs::rename(&path, fixture.path().join("previous")).unwrap();
+    fs::write(&path, &sealed).unwrap();
+    assert!(directory.index_key().is_err());
+
+    fs::write(&path, b"broken").unwrap();
+    assert!(directory.index_key().is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"broken");
+}
+
+#[test]
+fn never_generates_a_key_when_any_database_file_survives() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+
+    for name in [DATABASE].into_iter().chain(SIDECARS) {
+        let path = fixture.path().join(name);
+        fs::write(&path, b"existing").unwrap();
+
+        assert!(directory.index_key().is_err());
+        assert!(!fixture.path().join(INDEX_KEY).exists());
+        assert_eq!(directory.database().is_ok(), name == DATABASE);
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn cleanup_is_exclusive_repeatable_and_keeps_settings_and_unrelated_files() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+    let root = fixture.path();
+    let original = directory.index_key().unwrap();
+    directory.write_settings(b"keep").unwrap();
+    let names = [DATABASE].into_iter().chain(SIDECARS);
+    for name in names.clone().chain(["usage.sqlite3.extra"]) {
+        fs::write(root.join(name), b"existing").unwrap();
+    }
+
+    let path = directory.database().unwrap();
+    let busy = File::open(path).unwrap();
+    assert!(directory.clear_index().is_err());
+    assert!(names.clone().all(|name| root.join(name).exists()));
+    assert!(root.join(INDEX_KEY).exists());
+    drop(busy);
+
+    directory.clear_index().unwrap();
+    directory.clear_index().unwrap();
+    assert!(
+        names
+            .chain([INDEX_KEY])
+            .all(|name| !root.join(name).exists())
+    );
+    assert_eq!(directory.read_settings().unwrap().unwrap(), b"keep");
+    assert_eq!(
+        fs::read(root.join("usage.sqlite3.extra")).unwrap(),
+        b"existing"
+    );
+    assert!(directory.index_key().unwrap() != original);
+}
+
+#[test]
+fn refuses_hard_links_without_touching_the_target_or_other_index_files() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+    let root = fixture.path();
+    let target = root.join("other");
+    fs::write(&target, b"keep").unwrap();
+
+    fs::hard_link(&target, root.join(SETTINGS)).unwrap();
+    assert!(directory.read_settings().is_err());
+    assert!(directory.write_settings(b"new").is_err());
+
+    let key = directory.index_key().unwrap();
+    for name in [DATABASE].into_iter().chain(SIDECARS) {
+        let path = root.join(name);
+        fs::hard_link(&target, &path).unwrap();
+
+        assert!(directory.database().is_err());
+        assert!(directory.clear_index().is_err());
+        assert!(directory.index_key().unwrap() == key);
+        fs::remove_file(&path).unwrap();
+    }
+
+    assert_eq!(fs::read(target).unwrap(), b"keep");
+}
+
+#[test]
+fn consent_identity_changes_on_rename_or_directory_replacement() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let moved = fixture.0.join("moved");
+    fs::create_dir(&path).unwrap();
+
+    let original = scope_id(&path).unwrap();
+    assert_eq!(scope_id(&path).unwrap(), original);
+    assert_eq!(scope_id(&fixture.0.join("PRIVATE")).unwrap(), original);
+
+    fs::rename(&path, &moved).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_ne!(scope_id(&moved).unwrap(), original);
+    assert_ne!(scope_id(&path).unwrap(), original);
+}
+// An NTFS junction is a real redirected directory and requires no developer
+// mode or symbolic link privilege. Both paths live inside the disposable fixture.
+fn junction(target: &Path, link: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    use windows::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+
+    let print: Vec<_> = target.as_os_str().encode_wide().collect();
+    let substitute: Vec<_> = r"\??\"
+        .encode_utf16()
+        .chain(print.iter().copied())
+        .collect();
+    let sub_bytes = u16::try_from(size_of_val(&substitute[..])).unwrap();
+    let print_bytes = u16::try_from(size_of_val(&print[..])).unwrap();
+
+    // REPARSE_DATA_BUFFER with mount-point offsets measured in bytes.
+    let mut buffer = IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes().to_vec();
+    for field in [
+        12 + sub_bytes + print_bytes,
+        0,
+        0,
+        sub_bytes,
+        sub_bytes + 2,
+        print_bytes,
+    ] {
+        buffer.extend(field.to_le_bytes());
+    }
+    for unit in substitute.into_iter().chain([0]).chain(print).chain([0]) {
+        buffer.extend(unit.to_le_bytes());
+    }
+
+    fs::create_dir(link).unwrap();
+    let file = OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(link)
+        .unwrap();
+
+    // SAFETY: The newly created empty directory and mount-point buffer stay
+    // alive throughout this synchronous request, which takes no output buffer.
+    unsafe {
+        DeviceIoControl(
+            files::handle(&file),
+            FSCTL_SET_REPARSE_POINT,
+            Some(buffer.as_ptr().cast()),
+            buffer.len() as u32,
+            None,
+            0,
+            Some(&mut 0),
+            None,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn rejects_redirected_roots_ancestors_and_files() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+    let target = fixture.0.join("real");
+    fs::create_dir(&target).unwrap();
+    fs::create_dir(target.join("child")).unwrap();
+    fs::write(target.join("data"), b"keep").unwrap();
+    let link = fixture.0.join("redirect");
+    junction(&target, &link);
+    junction(&target, &fixture.path().join(SETTINGS));
+    junction(&target, &fixture.path().join(DATABASE));
+    assert_eq!(fs::read(link.join("data")).unwrap(), b"keep");
+
+    assert!(scope_id(&link).is_err());
+    assert!(scope_id(&link.join("child")).is_err());
+    assert!(Instance::at(&link).is_err());
+    assert!(Instance::at(&link.join("new")).is_err());
+    assert!(directory.read_settings().is_err());
+    assert!(directory.write_settings(b"new").is_err());
+    assert!(directory.database().is_err());
+    assert!(directory.clear_index().is_err());
+    assert_eq!(fs::read(target.join("data")).unwrap(), b"keep");
+    assert!(!target.join("new").exists());
+}
+
+#[test]
 fn rejects_a_different_destination_even_if_it_has_private_permissions() {
     let fixture = Fixture::new();
     let directory = fixture.directory();
@@ -169,29 +367,48 @@ fn settings_follow_long_unicode_profiles() {
     let path = fixture.0.join("漢Ж".repeat(90)).join("Δ".repeat(48));
     fs::create_dir_all(&path).unwrap();
 
+    let id = scope_id(&path).unwrap();
     let directory = Instance::at(&path.join("private"))
         .unwrap()
         .unwrap()
         .directory();
     directory.write_settings(b"first").unwrap();
     directory.write_settings(b"second").unwrap();
+    let key = directory.index_key().unwrap();
 
+    assert_eq!(scope_id(&path).unwrap(), id);
     assert_eq!(directory.read_settings().unwrap().unwrap(), b"second");
+    assert!(directory.index_key().unwrap() == key);
+    directory.clear_index().unwrap();
 }
 
 #[test]
-fn consent_identity_changes_on_rename_or_directory_replacement() {
+fn multiple_simultaneous_first_key_attempts() {
+    use std::{sync::Barrier, thread};
+
     let fixture = Fixture::new();
-    let path = fixture.path();
-    let moved = fixture.0.join("moved");
-    fs::create_dir(&path).unwrap();
+    let directory = fixture.directory();
+    for _ in 0..5 {
+        let gate = Barrier::new(8);
+        let attempts = thread::scope(|scope| {
+            let tasks: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        gate.wait();
+                        directory.index_key()
+                    })
+                })
+                .collect();
+            tasks
+                .into_iter()
+                .map(|task| task.join().unwrap())
+                .collect::<Vec<_>>()
+        });
 
-    let original = scope_id(&path).unwrap();
-    assert_eq!(scope_id(&path).unwrap(), original);
-    assert_eq!(scope_id(&fixture.0.join("PRIVATE")).unwrap(), original);
-
-    fs::rename(&path, &moved).unwrap();
-    fs::create_dir(&path).unwrap();
-    assert_ne!(scope_id(&moved).unwrap(), original);
-    assert_ne!(scope_id(&path).unwrap(), original);
+        let actual = directory.index_key().unwrap();
+        assert!(attempts.iter().any(|a| a.is_ok()));
+        assert!(attempts.into_iter().flatten().all(|key| key == actual));
+        assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+        directory.clear_index().unwrap();
+    }
 }

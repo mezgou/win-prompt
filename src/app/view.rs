@@ -2,6 +2,8 @@
 
 mod account;
 mod allowance;
+mod history;
+mod usage;
 
 use super::{AppState, Command, Page};
 use crate::domain::period::Period;
@@ -63,6 +65,7 @@ pub(crate) struct Usage {
     pub(crate) exact: String,
     pub(crate) cost: String,
     pub(crate) partial: bool,
+    pub(crate) incomplete: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -87,6 +90,7 @@ pub(crate) struct View {
     pub(crate) stale: bool,
     pub(crate) chatgpt: bool,
     pub(crate) notice: Notice,
+    pub(crate) local: Notice,
     pub(crate) bucket: Option<(usize, String)>,
     pub(crate) restriction: Option<String>,
     pub(crate) plan: Option<String>,
@@ -108,6 +112,7 @@ impl View {
             stale: false,
             chatgpt: state.sample.is_some(),
             notice: Notice::default(),
+            local: Notice::default(),
             bucket: None,
             restriction: None,
             plan: None,
@@ -127,10 +132,7 @@ impl View {
             view.populate_sample(sample);
         } else {
             view.account(state);
-            if state.page == Page::Usage {
-                view.details
-                    .push(Block::Text("Local history is off.".into()));
-            }
+            view.history(state);
         }
         view
     }
@@ -180,6 +182,7 @@ impl View {
             exact: exact.into(),
             cost: cost.clone(),
             partial,
+            incomplete: false,
         });
 
         if self.page == Page::Account {
@@ -189,7 +192,7 @@ impl View {
             }
         } else if self.page == Page::Usage {
             self.details
-                .push(Pair("Tokens · This PC".into(), exact.into()));
+                .push(Pair("Tokens · This PC".into(), format!("{exact} tokens")));
             let label = if partial {
                 "Partial estimate"
             } else {
@@ -212,16 +215,25 @@ impl View {
     // Exclude changing reset times, private paths and identity fields from announcements.
     pub(crate) fn announcement(&self) -> Option<String> {
         if self.sample {
-            None
-        } else if let Some(message) = &self.restriction {
-            Some(message.clone())
-        } else if self.stale {
-            Some("Limits may be out of date".into())
-        } else if self.limits.is_empty() {
-            Some(self.notice.title.clone())
-        } else {
-            Some("Limits available".into())
+            return None;
         }
+        let limits = if let Some(message) = &self.restriction {
+            message
+        } else if self.stale {
+            "Limits may be out of date"
+        } else if self.limits.is_empty() {
+            &self.notice.title
+        } else {
+            "Limits available"
+        };
+        let local = if !self.local.title.is_empty() {
+            &self.local.title
+        } else if self.usage.as_ref().is_some_and(|u| u.partial) {
+            "Partial estimate"
+        } else {
+            "Local history available"
+        };
+        Some(format!("{limits}. {local}"))
     }
 
     pub(crate) fn description(&self) -> String {
@@ -252,6 +264,8 @@ impl View {
                 usage.cost.as_str()
             };
             parts.push(format!("{} · {cost}", self.period.caption()));
+        } else if !self.local.title.is_empty() {
+            parts.push(self.local.title.clone());
         }
         parts.join("\n")
     }

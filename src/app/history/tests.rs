@@ -1,0 +1,240 @@
+use super::*;
+use crate::app::connection::Clock;
+use crate::app::preferences::{Operation, Outcome};
+use crate::app::presentation::Desktop;
+use crate::app::view::{Block, View};
+use crate::app::{Event, Preferences};
+use crate::domain::period::Period;
+use crate::domain::usage::{Gap, Totals};
+
+const ROOT: Digest = [1; 32];
+
+fn load(prefs: Preferences) -> AppState {
+    let mut state = AppState::default();
+    state.update(Event::Accepted(Operation::Read), &[]);
+    state.update(Event::Completed(Outcome::Read(Ok(prefs), Some(false))), &[]);
+    state
+}
+
+fn enabled() -> AppState {
+    load(Preferences {
+        history: Some(ROOT),
+        ..Default::default()
+    })
+}
+
+fn finish(state: &mut AppState, outcome: Outcome) {
+    let pending = state.pending().unwrap();
+    state.update(Event::Accepted(pending), &[]);
+    state.update(Event::Completed(outcome), &[]);
+}
+
+fn consent(state: &mut AppState, scope: Digest) {
+    state.update(Event::Command(Command::EnableHistory), &[]);
+    assert_eq!(state.page, Page::HistoryConsent);
+    let path = "PRIVATE_HISTORY_SENTINEL";
+    finish(
+        state,
+        Outcome::Folder(Ok(Folder {
+            path: path.into(),
+            scope,
+        })),
+    );
+
+    let preview = View::new(state);
+    assert!(
+        preview
+            .details
+            .iter()
+            .any(|b| matches!(b, Block::Pair(_, v) if v == path))
+    );
+    assert!(!preview.description().contains(path));
+    assert!(!preview.announcement().is_some_and(|s| s.contains(path)));
+    state.update(Event::Command(Command::GrantHistory), &[]);
+    assert!(state.history.preview.is_none());
+}
+
+fn sample(state: &AppState, sequence: u64) -> Observation {
+    let day = state.history.day.unwrap();
+    let summary = |period| UsageSnapshot {
+        period,
+        start: day,
+        end: day,
+        cutoff_ms: 0,
+        totals: Some(Totals {
+            tokens: 14_600,
+            priced_tokens: 14_600,
+            trillionths: Some(46_300_000_000),
+            ..Default::default()
+        }),
+        gaps: vec![],
+        indexing: false,
+        catalog_date: "2026-12-27",
+    };
+    Observation {
+        ticket: state.history.ticket,
+        sequence,
+        watching: true,
+        summaries: Box::new(Period::ALL.map(summary)),
+    }
+}
+
+#[test]
+fn local_access_requires_its_own_durable_approval() {
+    let mut state = load(Preferences::default());
+    assert!(state.may_enable_history());
+    assert!(state.history.plan().is_none());
+    consent(&mut state, ROOT);
+    assert!(state.history.plan().is_none());
+    finish(&mut state, Outcome::Saved(false));
+    assert!(state.history.plan().is_none());
+    state.update(Event::Command(Command::RetryPreferences), &[]);
+    finish(&mut state, Outcome::Saved(true));
+    assert_eq!(state.history.plan().unwrap().scope, ROOT);
+    assert!(state.prefs.account.is_none());
+    assert!(state.connection.bound.is_none());
+    assert!(state.settled());
+}
+
+#[test]
+fn disabled_is_durable_before_deletion_and_failed_cleanup_retries_on_restart() {
+    let mut state = enabled();
+    let old = sample(&state, 2);
+    state.update(Event::UsageObserved(sample(&state, 1)), &[]);
+    state.update(Event::Command(Command::ConfirmRemoval), &[]);
+    assert!(state.history.latest.is_some());
+    state.update(Event::Command(Command::DisableHistory), &[]);
+    assert_eq!(state.focus, Some(Command::Back));
+    state.update(Event::Escape, &[]);
+    assert!(state.history.plan().is_some());
+
+    state.update(Event::Command(Command::DisableHistory), &[]);
+    state.update(Event::Command(Command::ConfirmRemoval), &[]);
+    state.update(Event::UsageObserved(old), &[]);
+    assert!(state.history.plan().is_none());
+    assert!(state.history.latest.is_none());
+    assert!(matches!(state.pending(), Some(Operation::Save(p)) if p.pending_cleanup));
+    finish(&mut state, Outcome::Saved(false));
+    assert!(state.pending().is_none());
+    state.update(Event::Command(Command::RetryPreferences), &[]);
+    finish(&mut state, Outcome::Saved(true));
+    assert_eq!(state.pending(), Some(Operation::ClearIndex));
+    finish(&mut state, Outcome::Cleared(false));
+    assert_eq!(View::new(&state).local.title, "Cleanup incomplete");
+    assert!(!state.may_enable_history());
+
+    let mut next = load(state.prefs);
+    assert_eq!(next.pending(), Some(Operation::ClearIndex));
+    finish(&mut next, Outcome::Cleared(true));
+    finish(&mut next, Outcome::Saved(true));
+    assert!(next.may_enable_history());
+    assert!(next.settled());
+}
+
+#[test]
+fn changed_home_pauses_across_restart_and_new_consent_cannot_mix_indices() {
+    let mut state = enabled();
+    let ticket = state.history.ticket;
+    state.update(
+        Event::HistoryFailed(ticket, HistoryError::ScopeChanged),
+        &[],
+    );
+    finish(&mut state, Outcome::Saved(true));
+    let mut state = load(state.prefs);
+    assert!(state.history.plan().is_none());
+    assert_eq!(View::new(&state).local.title, "Confirm history folder");
+
+    consent(&mut state, [2; 32]);
+    finish(&mut state, Outcome::Saved(true));
+    assert!(state.history.plan().is_none());
+    finish(&mut state, Outcome::Cleared(true));
+    assert!(state.history.plan().is_none());
+    finish(&mut state, Outcome::Saved(true));
+    assert_eq!(state.history.plan().unwrap().scope, [2; 32]);
+}
+
+#[test]
+fn delayed_calendar_and_out_of_order_updates_cannot_replace_current_totals() {
+    let mut state = enabled();
+    let old = sample(&state, 3);
+    state.update(Event::UsageObserved(sample(&state, 2)), &[]);
+    state.update(Event::UsageObserved(sample(&state, 1)), &[]);
+    assert_eq!(state.history.latest.as_ref().unwrap().sequence, 2);
+    let mut clock = state.clock.clone();
+    clock.now.unix = 86_400;
+    state.update_at(Event::Tick, &[], clock);
+    assert!(state.history.latest.is_none());
+    state.update(Event::UsageObserved(old), &[]);
+    assert!(state.history.latest.is_none());
+    let last = sample(&state, 4);
+    let mut clock = state.clock.clone();
+    clock.zone = TimeZone::get("America/New_York").unwrap();
+    state.update_at(Event::UsageObserved(last), &[], clock);
+    assert!(state.history.latest.is_none());
+    assert_eq!(
+        state.history_deadline(),
+        Some(Duration::from_secs(5 * 3600))
+    );
+}
+
+#[test]
+fn local_midnight_uses_civil_days_including_both_dst_transitions() {
+    let mut state = enabled();
+    for (stamp, hours) in [("2026-03-08T05:00:00Z", 23), ("2026-11-01T04:00:00Z", 25)] {
+        let mut clock = Clock {
+            zone: TimeZone::get("America/New_York").unwrap(),
+            ..Default::default()
+        };
+        clock.now.unix = stamp.parse::<Timestamp>().unwrap().as_second();
+        state.update_at(Event::Tick, &[], clock);
+        assert_eq!(
+            state.history_deadline(),
+            Some(Duration::from_secs(hours * 3600))
+        );
+    }
+}
+
+#[test]
+fn lock_cancels_the_active_query_and_resume_revises_the_calendar() {
+    let mut state = enabled();
+    let saved = sample(&state, 1);
+    for locked in [true, false] {
+        state.update(
+            Event::Desktop {
+                observation: Desktop {
+                    locked,
+                    ..Default::default()
+                },
+                external_change: false,
+            },
+            &[],
+        );
+        assert_eq!(state.history.plan().is_none(), locked);
+        assert_eq!(state.history_deadline().is_none(), locked);
+    }
+    state.update(Event::UsageObserved(saved), &[]);
+    assert!(state.history.latest.is_none());
+}
+
+#[test]
+fn unpriced_usage_preserves_tokens_and_never_looks_like_zero_cost() {
+    let mut state = enabled();
+    let mut data = sample(&state, 1);
+    data.summaries[1].totals.as_mut().unwrap().priced_tokens = 1;
+    data.summaries[2].gaps.push(Gap::Archive);
+    let missing = data.summaries[2].totals.as_mut().unwrap();
+    missing.priced_tokens = 0;
+    missing.trillionths = None;
+    state.update(Event::UsageObserved(data), &[]);
+    let today = View::new(&state).usage.unwrap();
+    assert_eq!(today.tokens, "14.6K");
+    assert_eq!(today.cost, "≈ $0.05");
+    assert!(!today.partial);
+    state.update(Event::Command(Command::Select(Period::SevenDays)), &[]);
+    let week = View::new(&state).usage.unwrap();
+    assert!(week.partial && !week.incomplete);
+    state.update(Event::Command(Command::Select(Period::ThisMonth)), &[]);
+    let month = View::new(&state).usage.unwrap();
+    assert!(month.incomplete);
+    assert_eq!(month.cost, "—");
+}

@@ -152,6 +152,14 @@ impl Ui {
             }
         }
 
+        if !exiting {
+            self.dispatch(Event::Tick);
+        }
+        workers.history(if exiting {
+            None
+        } else {
+            self.state.history.plan()
+        });
         if let Some(pending) = self.state.pending()
             && let Some(event) = workers.submit(pending)
         {
@@ -163,7 +171,6 @@ impl Ui {
             return;
         }
 
-        self.dispatch(Event::Tick);
         let account = &self.state.connection.account;
         workers.cancel_unless(account.active());
         if workers.idle()
@@ -187,7 +194,11 @@ impl Ui {
         } else {
             None
         };
-        let delay = next.into_iter().chain(self.state.label_tick()).min()?;
+        let delay = next
+            .into_iter()
+            .chain(self.state.label_tick())
+            .chain(self.state.history_deadline())
+            .min()?;
         Some(
             delay.saturating_sub(
                 self.start
@@ -199,6 +210,7 @@ impl Ui {
 
     fn dispatch(&mut self, event: Event) -> Effect {
         let before = self.state.page;
+        let had_usage = self.state.history.latest.is_some();
         let previous = self.state.persistence.problem;
         let forget = matches!(
             event,
@@ -215,7 +227,11 @@ impl Ui {
         self.refresh_view |= clock.now.unix < self.state.clock.now.unix
             || self.next_label.is_some_and(|at| clock.now.unix >= at);
         let effect = self.state.update_at(event, &self.layout.tabs, clock);
-        if forget || before != self.state.page {
+        if had_usage != self.state.history.latest.is_some() {
+            self.refresh_view = true;
+        }
+        if forget || before != self.state.page || (had_usage && self.state.history.latest.is_none())
+        {
             self.text.clear();
         }
         if self.state.persistence.problem != previous {
@@ -264,6 +280,7 @@ impl Ui {
             Input::Desktop => self.resample(),
             Input::Clock => {
                 self.zone = system_zone();
+                self.dispatch(Event::ClockChanged);
                 self.resample();
             }
             Input::Lock(locked) => {
@@ -363,8 +380,10 @@ impl Ui {
             return items;
         }
         let connection = &self.state.connection;
-        if self.state.prefs.account.is_some() {
+        if prefs.account.is_some() || prefs.history.is_some() {
             items.push(Some((Refresh, "Refresh", false)));
+        }
+        if prefs.account.is_some() {
             items.push(None);
             if connection.signing_in() {
                 items.push(Some((CancelSignIn, "Cancel sign-in", false)));
@@ -375,6 +394,33 @@ impl Ui {
         } else if self.state.may_connect() {
             items.push(None);
             items.push(Some((Connect, "Connect to Codex…", false)));
+        }
+        if self.state.may_enable_history() {
+            items.push(None);
+            let title = if self.state.prefs.history_paused {
+                "Confirm history folder…"
+            } else if prefs.history.is_some() {
+                "Rebuild local index…"
+            } else {
+                "Enable local history…"
+            };
+            items.push(Some((EnableHistory, title, false)));
+        }
+        if prefs.history.is_some() {
+            if items
+                .last()
+                .is_none_or(|last| !matches!(last, Some((EnableHistory, _, _))))
+            {
+                items.push(None);
+            }
+            items.push(Some((
+                DisableHistory,
+                "Disable and clear local history…",
+                false,
+            )));
+        } else if self.state.history.cleanup_failed {
+            items.push(None);
+            items.push(Some((RetryCleanup, "Retry cleanup", false)));
         }
         if let Some(problem) = self.state.persistence.problem {
             match problem {

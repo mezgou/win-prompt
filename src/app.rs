@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub(crate) mod connection;
+pub(crate) mod history;
 pub(crate) mod preferences;
 pub(crate) mod presentation;
 pub(crate) mod schedule;
@@ -10,7 +11,9 @@ use presentation::{Anchor, Desktop, Form, Presentation, presentation};
 
 use crate::domain::account::{AccountSnapshot, Action, Failure};
 use crate::domain::period::Period;
+use crate::domain::usage::HistoryError;
 use connection::{Clock, Connection};
+use history::{History, Observation, Ticket};
 use preferences::{Operation, Outcome, Persistence};
 use schedule::Request;
 
@@ -30,6 +33,7 @@ pub(crate) struct Preferences {
     pub(crate) startup: bool,
     pub(crate) account: Option<Binding>,
     pub(crate) history: Option<[u8; 32]>,
+    pub(crate) history_paused: bool,
     pub(crate) pending_cleanup: bool,
 }
 
@@ -44,6 +48,11 @@ pub(crate) enum Command {
     CancelSignIn,
     Refresh,
     Activity,
+    EnableHistory,
+    GrantHistory,
+    DisableHistory,
+    ConfirmRemoval,
+    RetryCleanup,
     Bucket(usize),
     BucketPage(usize),
     ActivityPage(usize),
@@ -52,6 +61,8 @@ pub(crate) enum Command {
     Select(Period),
     Tokens,
     Cost,
+    TokenSection,
+    PriceSection,
     Hybrid,
     TrayOnly,
     Quiet,
@@ -71,10 +82,15 @@ pub(crate) enum Page {
     Consent,
     Activity,
     Usage,
+    HistoryConsent,
+    HistoryRemoval,
 }
 
 pub(crate) enum Event {
     Tick,
+    ClockChanged,
+    UsageObserved(Observation),
+    HistoryFailed(Ticket, HistoryError),
     Started(Request),
     Observed(Request, Result<AccountSnapshot, Failure>),
     Accepted(Operation),
@@ -105,6 +121,7 @@ pub(crate) struct AppState {
     pub(crate) prefs: Preferences,
     pub(crate) persistence: Persistence,
     pub(crate) connection: Connection,
+    pub(crate) history: History,
     pub(crate) clock: Clock,
     pub(crate) desktop: Desktop,
     visit: bool,
@@ -152,13 +169,16 @@ impl AppState {
             Command::Account => Page::Account,
             Command::Connect => Page::Consent,
             Command::Activity => Page::Activity,
+            Command::EnableHistory => Page::HistoryConsent,
+            Command::DisableHistory => Page::HistoryRemoval,
             Command::Tokens | Command::Cost => Page::Usage,
             _ => Page::Summary,
         };
-        self.focus = Some(if self.page == Page::Summary {
-            Command::Account
-        } else {
-            Command::Back
+        self.focus = Some(match command {
+            Command::Tokens => Command::TokenSection,
+            Command::Cost => Command::PriceSection,
+            _ if self.page == Page::Summary => Command::Account,
+            _ => Command::Back,
         });
         Effect::Activate
     }
@@ -172,6 +192,7 @@ impl AppState {
         self.clock = clock;
         let effect = self.apply(event, tabs);
         self.synchronize_account();
+        self.synchronize_history();
         effect
     }
 
@@ -179,6 +200,33 @@ impl AppState {
         use Command::*;
 
         match event {
+            Event::ClockChanged => self.history.clock_changed(),
+            Event::UsageObserved(observed) => self.usage_observed(observed),
+            Event::HistoryFailed(ticket, error) => self.history_problem(ticket, error),
+            Event::Command(EnableHistory) if self.may_enable_history() => {
+                self.history.inspect(self.page);
+                return self.open(EnableHistory);
+            }
+            Event::Command(GrantHistory)
+                if self.page == Page::HistoryConsent && self.may_enable_history() =>
+            {
+                self.grant_history()
+            }
+            Event::Command(DisableHistory)
+                if self.prefs.history.is_some() && !self.desktop.suppressed() =>
+            {
+                self.history.from_details = self.page == Page::Usage;
+                return self.open(DisableHistory);
+            }
+            Event::Command(ConfirmRemoval)
+                if self.page == Page::HistoryRemoval && self.prefs.history.is_some() =>
+            {
+                self.clear_history(None)
+            }
+            Event::Command(RetryCleanup) if self.prefs.pending_cleanup => {
+                self.history.cleanup_failed = false;
+                self.persistence.retry();
+            }
             Event::Started(request) => self.connection.account.started(request, self.clock.now),
             Event::Observed(request, result) => self.observed(request, result),
             Event::Command(Connect) if self.may_connect() => {
@@ -196,10 +244,12 @@ impl AppState {
             Event::Command(CancelSignIn) if self.connection.signing_in() => {
                 self.connection.account.cancel()
             }
-            Event::Command(Refresh) => self
-                .connection
-                .account
-                .manual(Action::Refresh, self.clock.now),
+            Event::Command(Refresh) => {
+                self.connection
+                    .account
+                    .manual(Action::Refresh, self.clock.now);
+                self.history.refresh();
+            }
             Event::Command(Activity) if self.connection.chatgpt() => {
                 self.connection.activity_page = 0;
                 self.connection
@@ -211,10 +261,12 @@ impl AppState {
             Event::Command(BucketPage(page)) => self.browse_limits(page),
             Event::Command(ActivityPage(page)) => self.browse_activity(page),
             Event::Accepted(operation) => self.persistence.accepted(operation),
-            Event::Completed(outcome) => {
-                self.persistence
-                    .result(outcome, &mut self.prefs, &mut self.connection)
-            }
+            Event::Completed(outcome) => self.persistence.result(
+                outcome,
+                &mut self.prefs,
+                &mut self.connection,
+                &mut self.history,
+            ),
             Event::Command(Startup) => self.persistence.toggle_startup(),
             Event::Command(RetryPreferences) => self.persistence.retry(),
             Event::Command(RecoverPreferences) => self.persistence.recover(&mut self.prefs),
@@ -262,6 +314,14 @@ impl AppState {
                 self.page = Page::Account;
                 self.opener = Some(Account);
                 self.connection.dismiss();
+            }
+            Event::Command(Back) | Event::Escape
+                if matches!(self.page, Page::HistoryConsent | Page::HistoryRemoval)
+                    && self.history.from_details =>
+            {
+                self.page = Page::Usage;
+                self.focus = self.opener.take();
+                self.opener = Some(Tokens);
             }
             Event::Command(Back) | Event::Escape if self.page != Page::Summary => {
                 self.connection.dismiss();

@@ -26,6 +26,8 @@ struct Settings {
     startup: bool,
     account: Option<Connection>,
     history: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    history_paused: bool,
     pending_cleanup: bool,
 }
 
@@ -67,6 +69,7 @@ impl Settings {
         valid_display
             && anchor.x <= 131_072
             && anchor.y <= 131_072
+            && (!self.history_paused || self.history.is_some())
             && !(self.pending_cleanup && self.history.is_some())
     }
 }
@@ -104,6 +107,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
             cli: binding.cli,
         }),
         history: stored.history,
+        history_paused: stored.history_paused,
         pending_cleanup: stored.pending_cleanup,
     })
 }
@@ -132,6 +136,7 @@ pub(crate) fn encode(prefs: &Preferences) -> Option<Vec<u8>> {
             cli: binding.cli,
         }),
         history: prefs.history,
+        history_paused: prefs.history_paused,
         pending_cleanup: prefs.pending_cleanup,
     };
 
@@ -172,6 +177,7 @@ mod tests {
                     period: Period::ThisMonth,
                     account,
                     history,
+                    history_paused: false,
                     pending_cleanup: false,
                 };
 

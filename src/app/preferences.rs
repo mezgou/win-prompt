@@ -2,8 +2,10 @@
 //! Every accepted write is immutable until its matching result arrives.
 
 use super::connection::{Connection, Location};
+use super::history::{Folder, History};
 use super::{AppState, Preferences};
 use crate::domain::account::Failure;
+use crate::domain::usage::HistoryError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReadError {
@@ -39,6 +41,8 @@ pub(crate) enum Operation {
     Save(Box<Preferences>),
     Startup(bool),
     Inspect(u64),
+    Folder(u64),
+    ClearIndex,
 }
 
 pub(crate) enum Outcome {
@@ -46,6 +50,8 @@ pub(crate) enum Outcome {
     Saved(bool),
     Startup(Option<bool>),
     Location(Result<Location, Failure>),
+    Folder(Result<Folder, HistoryError>),
+    Cleared(bool),
     Failed,
 }
 
@@ -106,9 +112,18 @@ impl Persistence {
         outcome: Outcome,
         prefs: &mut Preferences,
         source: &mut Connection,
+        history: &mut History,
     ) {
         let operation = self.sending.take();
         match (operation, outcome) {
+            (Some(Operation::Folder(id)), Outcome::Folder(result)) => history.folder(id, result),
+            (Some(Operation::ClearIndex), Outcome::Cleared(ok)) => {
+                history.cleanup_failed = !ok;
+                if ok {
+                    prefs.pending_cleanup = false;
+                    prefs.history = history.restore.take();
+                }
+            }
             (Some(Operation::Inspect(id)), Outcome::Location(result)) => {
                 if source.inspect_id == Some(id) {
                     source.inspect_id = None;
@@ -185,6 +200,12 @@ impl AppState {
         }
         if writes.force || writes.acknowledged.as_ref() != Some(&self.prefs) {
             return Some(Operation::Save(Box::new(self.prefs.clone())));
+        }
+        if self.prefs.pending_cleanup && !self.history.cleanup_failed {
+            return Some(Operation::ClearIndex);
+        }
+        if let Some(id) = self.history.inspect_id {
+            return Some(Operation::Folder(id));
         }
         if let Some(id) = self.connection.inspect_id {
             return Some(Operation::Inspect(id));

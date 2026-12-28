@@ -218,6 +218,13 @@ impl AppState {
             connection.bucket_page = 0;
         }
         if connection.account.suppression() == Some(Suppression::HomeChanged) {
+            if self
+                .prefs
+                .account
+                .is_some_and(|a| Some(a.home) == self.prefs.history)
+            {
+                self.prefs.history_paused = true;
+            }
             connection.home_changed = true;
             self.prefs.account = None;
         }

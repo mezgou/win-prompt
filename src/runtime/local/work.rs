@@ -1,0 +1,176 @@
+//! Bound discovered paths and keep fresh appends ahead of backfill without starving the latter.
+
+use std::collections::{BinaryHeap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use jiff::civil::Date;
+
+use crate::domain::usage::{Checkpoint, Digest, Gap};
+use crate::platform::history::Home;
+use crate::usage::discover::{Inventory, Visit, owner};
+use crate::usage::reader::{MAX_RECORDS, Reader, SLICE};
+
+const MAX_HINTS: usize = 128;
+
+pub(super) struct Task {
+    pub(super) key: Digest,
+    pub(super) previous: Option<Checkpoint>,
+    pub(super) reader: Reader,
+}
+
+pub(super) enum Work {
+    Discover,
+    Start(PathBuf, bool),
+    Read(Box<Task>, bool),
+    Finish,
+    Idle,
+}
+
+#[derive(Default)]
+pub(super) struct Queue {
+    inventory: Option<Inventory>,
+    candidates: BinaryHeap<(bool, u64, PathBuf)>,
+    hints: VecDeque<PathBuf>,
+    live: Option<Box<Task>>,
+    older: Option<Box<Task>>,
+    after_older: Option<PathBuf>,
+    live_slices: u8,
+    finishing: bool,
+    repeat: bool,
+    pub(super) gaps: Vec<Gap>,
+}
+
+impl Queue {
+    pub(super) fn reconcile(&mut self, home: &Home, date: Date) {
+        if self.finishing {
+            self.repeat = true;
+        } else {
+            self.inventory = Some(Inventory::new(home.path(), date));
+            self.finishing = true;
+            self.gaps.clear();
+        }
+    }
+
+    pub(super) fn changed(&mut self, home: &Home, path: &Path, date: Date) {
+        let Ok(relative) = home.relative(path) else {
+            return;
+        };
+
+        if owner(relative).is_none() {
+            if path.extension().is_none() {
+                self.reconcile(home, date);
+            }
+            return;
+        }
+
+        if self.hints.len() >= MAX_HINTS || path.extension().is_some_and(|s| s == "zst") {
+            self.reconcile(home, date);
+        } else if !self.hints.iter().any(|p| p == path) {
+            self.hints.push_back(path.to_owned());
+        }
+    }
+
+    pub(super) fn flag(&mut self, gap: Gap) {
+        if !self.gaps.contains(&gap) {
+            self.gaps.push(gap);
+        }
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.finishing
+            || !self.hints.is_empty()
+            || self.live.is_some()
+            || self.older.is_some()
+            || self.after_older.is_some()
+    }
+
+    pub(super) fn live_hint_ready(&self) -> bool {
+        self.live.is_none()
+            && (!self.hints.is_empty() || (self.older.is_none() && self.after_older.is_some()))
+    }
+
+    pub(super) fn next(&mut self) -> Work {
+        if self.live_slices < 3
+            || (self.older.is_none() && self.candidates.is_empty() && self.inventory.is_none())
+        {
+            if let Some(task) = self.live.take() {
+                self.live_slices = self.live_slices.saturating_add(1);
+                return Work::Read(task, true);
+            }
+            let follow_up = if self.older.is_none() {
+                self.after_older.take()
+            } else {
+                None
+            };
+            if let Some(path) = follow_up.or_else(|| self.hints.pop_front()) {
+                self.live_slices = self.live_slices.saturating_add(1);
+                return Work::Start(path, true);
+            }
+        }
+
+        self.live_slices = 0;
+        if let Some(task) = self.older.take() {
+            Work::Read(task, false)
+        } else if let Some((_, _, path)) = self.candidates.pop() {
+            Work::Start(path, false)
+        } else if self.inventory.is_some() {
+            Work::Discover
+        } else if self.finishing {
+            Work::Finish
+        } else {
+            Work::Idle
+        }
+    }
+
+    pub(super) fn discovering(&mut self, home: &Home, cancelled: &impl Fn() -> bool) {
+        let start = Instant::now();
+        for _ in 0..MAX_RECORDS {
+            if cancelled() || start.elapsed() >= SLICE {
+                break;
+            }
+            let Some(inventory) = &mut self.inventory else {
+                break;
+            };
+
+            match inventory.step(|path| home.entries(path)) {
+                Visit::Candidate(path, modified) => {
+                    let plain = path.extension().is_some_and(|ext| ext == "jsonl");
+                    self.candidates.push((plain, modified, path));
+                }
+                Visit::Continue => {}
+                Visit::Gap(gap) => self.flag(gap),
+                Visit::Done => self.inventory = None,
+            }
+        }
+    }
+
+    /// The same file can appear under a new name. Never advance two cursors for one source.
+    pub(super) fn active(&mut self, key: Digest, path: &Path, live: bool) -> bool {
+        if self.older.as_ref().is_some_and(|task| task.key == key) {
+            if live {
+                // Defer this append until its fixed end. Promoting the whole scan
+                // would block fresh data from every other file behind backfill.
+                self.after_older = Some(path.to_owned());
+            }
+            return true;
+        }
+
+        self.live.as_ref().is_some_and(|task| task.key == key)
+    }
+
+    pub(super) fn resume(&mut self, task: Box<Task>, live: bool) {
+        if live {
+            self.live = Some(task);
+        } else {
+            self.older = Some(task);
+        }
+    }
+
+    pub(super) fn finished(&mut self, home: &Home, date: Date) {
+        self.finishing = false;
+        if std::mem::take(&mut self.repeat) {
+            self.reconcile(home, date);
+        }
+    }
+}

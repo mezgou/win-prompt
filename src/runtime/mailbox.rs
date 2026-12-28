@@ -41,6 +41,10 @@ pub(super) fn channel<T>(capacity: usize) -> io::Result<(Sender<T>, Receiver<T>)
 }
 
 impl<T> Sender<T> {
+    pub(super) fn wake(&self) {
+        self.signal.notify();
+    }
+
     pub(super) fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
         self.tx.try_send(value)?;
         self.signal.notify();

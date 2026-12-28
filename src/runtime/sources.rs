@@ -11,7 +11,9 @@ use windows::Win32::UI::Shell::FOLDERID_Profile;
 use super::sync;
 use crate::app::Binding;
 use crate::app::connection::Location;
+use crate::app::history::Folder;
 use crate::domain::account::{AccountSnapshot, Action, Failure};
+use crate::domain::usage::HistoryError;
 use crate::platform::local::{known_folder, scope_id};
 use crate::platform::process;
 
@@ -20,6 +22,12 @@ pub(super) fn home() -> io::Result<PathBuf> {
         Some(path) if !path.is_empty() => Ok(path.into()),
         _ => Ok(known_folder(&FOLDERID_Profile)?.join(".codex")),
     }
+}
+
+pub(super) fn history_folder(path: &Path) -> Result<Folder, HistoryError> {
+    let scope = scope_id(path).map_err(|_| HistoryError::ScopeChanged)?;
+    let path = path.to_str().ok_or(HistoryError::ScopeChanged)?.to_owned();
+    Ok(Folder { path, scope })
 }
 
 fn cli_id(exe: &Path) -> [u8; 32] {

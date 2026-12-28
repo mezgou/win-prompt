@@ -1,3 +1,4 @@
+pub(crate) mod local;
 mod mailbox;
 mod sources;
 mod sync;

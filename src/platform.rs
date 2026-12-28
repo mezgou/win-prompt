@@ -1,12 +1,14 @@
 pub(crate) mod accessibility;
 pub(crate) mod desktop;
 pub(crate) mod dispatcher;
+pub(crate) mod history;
 pub(crate) mod local;
 pub(crate) mod placement;
 pub(crate) mod process;
 pub(crate) mod shell;
 pub(crate) mod signal;
 pub(crate) mod startup;
+pub(crate) mod watch;
 pub(crate) mod window;
 
 use windows::UI::ViewManagement::UISettings;

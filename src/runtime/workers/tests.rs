@@ -119,3 +119,289 @@ fn a_panicking_worker_closes_its_mailbox_and_reports_failure() {
         assert!(worker.shutdown());
     });
 }
+
+fn cycle(state: &mut AppState, workers: &mut Workers) {
+    use crate::app::connection::Clock;
+    use crate::app::schedule::Now;
+
+    let clock = Clock {
+        now: Now {
+            unix: jiff::Timestamp::now().as_second(),
+            elapsed: Duration::ZERO,
+        },
+        ..Default::default()
+    };
+    state.update_at(Event::Tick, &[], clock);
+    for event in workers.drain() {
+        state.update(event, &[]);
+    }
+    workers.history(state.history.plan());
+    if let Some(operation) = state.pending()
+        && let Some(event) = workers.submit(operation)
+    {
+        state.update(event, &[]);
+    }
+}
+
+fn until(state: &mut AppState, workers: &mut Workers, ready: impl Fn(&AppState) -> bool) {
+    let start = Instant::now();
+    loop {
+        cycle(state, workers);
+        if ready(state) {
+            break;
+        }
+        let remaining = Duration::from_secs(8)
+            .checked_sub(start.elapsed())
+            .expect("lost worker or watch notification");
+        workers.signal().wait(None, Some(remaining)).unwrap();
+    }
+}
+
+fn total(state: &AppState) -> Option<u64> {
+    let last = state.history.latest.as_ref()?;
+    let day = &last.summaries[0];
+    if day.indexing {
+        return None;
+    }
+    Some(day.totals?.tokens)
+}
+
+fn record(number: usize) -> String {
+    record_at(number, jiff::Timestamp::now())
+}
+
+fn record_at(number: usize, when: jiff::Timestamp) -> String {
+    let original = include_str!("../../../tests/fixtures/rollout-0.180.0.jsonl");
+    let row = original
+        .lines()
+        .next()
+        .unwrap()
+        .replace("2026-12-27T01:00:00.001Z", &when.to_string())
+        .replace(
+            "resp_PRIVATE_SENTINEL",
+            &format!("PRIVATE_SENTINEL_{number}"),
+        );
+    format!("{row}\n")
+}
+
+fn with_history(case: impl FnOnce(Directory, PathBuf, PathBuf)) {
+    use crate::history_fixture::Fixture;
+
+    let temp = Fixture::new();
+    let base = temp
+        .0
+        .as_os_str()
+        .to_str()
+        .unwrap()
+        .trim_start_matches(r"\\?\");
+    let data = PathBuf::from(base).join("private");
+    let directory = Instance::at(&data).unwrap().unwrap().directory();
+    let home = PathBuf::from(base).join("home-PRIVATE_SENTINEL");
+    let time = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now());
+    let rel = time
+        .strftime("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S")
+        .to_string();
+    let file = home.join(format!("{rel}-11111111-0000-7000-a000-123456789abc.jsonl"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    case(directory, home, file);
+}
+
+fn local_worker(directory: Directory, home: &std::path::Path) -> Workers {
+    let home = home.to_path_buf();
+    Workers::with_location(directory, |_| Some(false), move || Ok(home.clone())).unwrap()
+}
+
+fn allow(state: &mut AppState, workers: &mut Workers) {
+    until(state, workers, AppState::settled);
+    state.update(Event::Command(Command::EnableHistory), &[]);
+    until(state, workers, AppState::settled);
+    assert!(matches!(state.history.preview, Some(Ok(_))));
+    state.update(Event::Command(Command::GrantHistory), &[]);
+    until(state, workers, AppState::settled);
+    assert!(state.prefs.account.is_none());
+}
+
+#[test]
+fn live_notification_reaches_the_ui_and_durable_revocation_removes_only_private_usage() {
+    use std::io::Write;
+
+    with_history(|directory, home, file| {
+        let data = directory
+            .database()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let db = data.join("usage.sqlite3");
+        let key = data.join("index.key");
+        let first = record(1);
+        fs::write(&file, &first).unwrap();
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory.clone(), &home);
+        until(&mut state, &mut workers, AppState::settled);
+        assert!(!db.exists() && !key.exists());
+
+        allow(&mut state, &mut workers);
+        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        assert!(db.exists() && key.exists());
+        assert!(state.history.latest.as_ref().unwrap().watching);
+
+        let second = record(2);
+        let start = Instant::now();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(second.as_bytes())
+            .unwrap();
+        until(&mut state, &mut workers, |s| total(s) == Some(29_200));
+        println!("Append to UI snapshot in {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        workers.history(None);
+        stop(workers);
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory.clone(), &home);
+        until(&mut state, &mut workers, |s| total(s) == Some(29_200));
+        state.update(Event::Command(Command::DisableHistory), &[]);
+        state.update(Event::Command(Command::ConfirmRemoval), &[]);
+        until(&mut state, &mut workers, AppState::settled);
+        assert!(!state.history.cleanup_failed);
+        assert!(!db.exists() && !key.exists());
+        assert!(!load(&directory).unwrap().pending_cleanup);
+        assert_eq!(fs::read_to_string(&file).unwrap(), first + &second);
+        stop(workers);
+    });
+}
+
+#[test]
+fn revoking_during_backfill_preempts_import_and_discards_late_progress() {
+    use std::io::Write;
+
+    with_history(|directory, home, file| {
+        let mut rows = std::io::BufWriter::new(fs::File::create(&file).unwrap());
+        for i in 0..5000 {
+            rows.write_all(record(i).as_bytes()).unwrap();
+        }
+        rows.flush().unwrap();
+        drop(rows);
+
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory.clone(), &home);
+        allow(&mut state, &mut workers);
+        until(&mut state, &mut workers, |s| s.history.latest.is_some());
+        assert!(state.history.latest.as_ref().unwrap().summaries[0].indexing);
+        state.update(Event::Command(Command::DisableHistory), &[]);
+        state.update(Event::Command(Command::ConfirmRemoval), &[]);
+        until(&mut state, &mut workers, AppState::settled);
+        assert!(state.history.latest.is_none());
+        assert!(!directory.database().unwrap().exists());
+        assert!(file.is_file());
+        assert!(load(&directory).unwrap().history.is_none());
+        stop(workers);
+    });
+}
+
+#[test]
+fn corruption_is_isolated_until_explicit_rebuild_then_newer_data_is_preserved() {
+    use crate::domain::usage::HistoryError;
+
+    with_history(|directory, home, file| {
+        let path = directory.database().unwrap();
+        let isolated = path.with_extension("sqlite3.invalid");
+        fs::write(&file, record(1)).unwrap();
+        let mut state = AppState::default();
+        let mut worker = local_worker(directory.clone(), &home);
+        allow(&mut state, &mut worker);
+        until(&mut state, &mut worker, |s| total(s) == Some(14_600));
+        stop(worker);
+
+        fs::write(&path, b"synthetic-damaged-file").unwrap();
+        let mut state = AppState::default();
+        let mut worker = local_worker(directory.clone(), &home);
+        until(&mut state, &mut worker, |s| s.history.problem.is_some());
+
+        assert_eq!(state.history.problem, Some(HistoryError::RebuildRequired));
+        assert_eq!(fs::read(&isolated).unwrap(), b"synthetic-damaged-file");
+        assert!(!path.exists());
+        assert!(directory.database().is_err());
+        assert!(state.history.latest.is_none());
+        allow(&mut state, &mut worker);
+        until(&mut state, &mut worker, |s| total(s) == Some(14_600));
+        assert!(!isolated.exists());
+        stop(worker);
+
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA user_version=999").unwrap();
+        drop(db);
+        let before = fs::read(&path).unwrap();
+        let mut state = AppState::default();
+        let mut worker = local_worker(directory, &home);
+        until(&mut state, &mut worker, |s| s.history.problem.is_some());
+
+        assert_eq!(state.history.problem, Some(HistoryError::NewerIndex));
+        assert!(!state.may_enable_history());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!isolated.exists());
+        stop(worker);
+    });
+}
+
+#[test]
+fn failed_unlink_keeps_the_disabled_marker_and_recovers_on_a_new_worker() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    with_history(|directory, home, file| {
+        let db = directory.database().unwrap();
+        let key = db.with_file_name("index.key");
+        fs::write(&file, record(1)).unwrap();
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory.clone(), &home);
+        allow(&mut state, &mut workers);
+        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+
+        let lease = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&key)
+            .unwrap();
+        state.update(Event::Command(Command::DisableHistory), &[]);
+        state.update(Event::Command(Command::ConfirmRemoval), &[]);
+        until(&mut state, &mut workers, AppState::settled);
+
+        assert!(state.history.cleanup_failed);
+        assert!(load(&directory).unwrap().pending_cleanup);
+        assert!(db.exists() && key.exists());
+        assert!(state.history.plan().is_none());
+        stop(workers);
+        drop(lease);
+
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory.clone(), &home);
+        until(&mut state, &mut workers, AppState::settled);
+
+        assert!(!load(&directory).unwrap().pending_cleanup);
+        assert!(!db.exists() && !key.exists());
+        assert!(file.exists());
+        stop(workers);
+    });
+}
+
+#[test]
+fn a_future_record_reaches_the_ui_without_more_writes_or_notifications() {
+    with_history(|directory, home, file| {
+        let mut state = AppState::default();
+        let mut worker = local_worker(directory, &home);
+        let future = jiff::Timestamp::now()
+            .checked_add(Duration::from_secs(2))
+            .unwrap();
+        fs::write(&file, record_at(1, future)).unwrap();
+
+        allow(&mut state, &mut worker);
+        until(&mut state, &mut worker, |s| total(s) == Some(14_600));
+        stop(worker);
+
+        let observation = state.history.latest.as_ref().unwrap();
+        assert!(observation.summaries[0].cutoff_ms > future.as_millisecond());
+    });
+}
