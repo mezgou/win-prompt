@@ -166,16 +166,20 @@ mod tests {
     }
 
     #[test]
-    fn standard_text_prices_cover_the_visible_codex_models_and_supported_older_keys() {
+    fn initial_standard_prices_survive_later_catalog_updates() {
         let keys = Keys::new([7; 32], &[8; 24], b"example");
         let catalog = load(&keys).unwrap();
+        let as_of = utc("2026-12-27T12:00:00Z").unwrap();
         let amounts = |rates: Rates| (rates.input, rates.read, rates.write, rates.output);
 
-        // Independent transcription of the Standard table. Its long-context rows double
-        // all input prices and charge 1.5 times the short output rate.
+        // Historical expectations from the initial table. The developer check compares
+        // open intervals against the latest Standard prices separately.
         let check = |slug: &str, input, read, write: Option<u64>, output, long: bool| {
             let entries = &catalog.prices[&keys.model(slug)];
-            let row = entries.iter().find(|p| p.before_ms == i64::MAX).unwrap();
+            let row = entries
+                .iter()
+                .find(|p| (p.from_ms..p.before_ms).contains(&as_of))
+                .unwrap();
             let extended = (
                 input * 2,
                 Some(read * 2),
