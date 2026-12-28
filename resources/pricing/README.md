@@ -29,11 +29,13 @@ uncertain promotional transition unpriced.
 
 ## Check for changes
 
-Run the developer check before shipping a catalog or updating the supported
-Codex version. It reads two public files over HTTPS without credentials.
+Run the developer check before shipping a catalog or changing the Codex
+reference profile. It reads two public files over HTTPS without credentials.
 The [Standard tables](https://developers.openai.com/api/docs/pricing.md)
-supply the rates. The model list comes from the Codex tag selected by the
-CLI version in `src/codex.rs`. WinPrompt and Cargo run without this tool.
+supply the rates. The model list comes from the reviewed tag pinned by
+`CODEX_CATALOG_VERSION` in `tools/check_pricing.py`. Keep that pin and the
+catalog link above in sync. The app checks compatible CLI versions separately
+at runtime. WinPrompt and Cargo run without this tool.
 
 Use Python 3.9 or later from the repository root. No extra packages are needed.
 

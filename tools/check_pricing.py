@@ -13,6 +13,9 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "resources/pricing/standard.json"
 PRICING = "https://developers.openai.com/api/docs/pricing.md"
+# Pricing reviews compare one reproducible model list. WinPrompt checks
+# the range of compatible installed CLI versions separately.
+CODEX_CATALOG_VERSION = "0.180.0"
 LIMIT = 2 * 1024 * 1024
 COLUMNS = ["Input", "Output", "Cached input", "30m write", "12h write"]
 
@@ -23,11 +26,10 @@ def require(condition, reason):
 
 
 def model_source():
-    code = (ROOT / "src/codex.rs").read_text(encoding="utf-8")
-    versions = re.findall(r'(?m)^pub\(crate\) const VERSION: &\[u8\] = b"codex-cli '
-                          r'([0-9]+\.[0-9]+\.[0-9]+)";$', code)
-    require(len(versions) == 1, "Cannot identify a unique pinned Codex version")
-    return (f"https://raw.githubusercontent.com/openai/codex/rust-v{versions[0]}/"
+    number = r"(?:0|[1-9][0-9]*)"
+    require(re.fullmatch(rf"{number}\.{number}\.{number}", CODEX_CATALOG_VERSION),
+            "Expected one stable Codex model catalog version")
+    return (f"https://raw.githubusercontent.com/openai/codex/rust-v{CODEX_CATALOG_VERSION}/"
             "codex-rs/models-manager/models.json")
 
 

@@ -76,15 +76,24 @@ def catalog():
 
 
 class PricingTests(unittest.TestCase):
-    def test_pinned_cli_selects_only_the_corresponding_public_model_list(self):
-        code = 'pub(crate) const VERSION: &[u8] = b"codex-cli 5.12.3";\n'
-        with patch.object(Path, "read_text", return_value=code):
+    def test_review_uses_the_documented_model_catalog_independent_of_cli_detection(self):
+        guide = (check.CATALOG.parent / "README.md").read_text(encoding="utf-8")
+        with patch.object(Path, "read_text", side_effect=AssertionError("Rust source lookup")):
+            source = check.model_source()
+        link = source.replace("raw.githubusercontent.com/openai/codex/",
+                              "github.com/openai/codex/blob/")
+        self.assertIn(f"[Codex model catalog]({link})", guide)
+
+    def test_catalog_pin_selects_only_one_stable_public_model_list(self):
+        with patch.object(check, "CODEX_CATALOG_VERSION", "5.12.3"):
             self.assertEqual(check.model_source(),
                              "https://raw.githubusercontent.com/openai/codex/rust-v5.12.3/"
                              "codex-rs/models-manager/models.json")
-        for invalid in ("", code + code, code.replace("5.12.3", "5.12.3/untrusted")):
-            with patch.object(Path, "read_text", return_value=invalid), self.assertRaises(ValueError):
-                check.model_source()
+        for invalid in ("", "5.12.3\n5.12.3", "5.12.3/untrusted", "5.12", "05.12.3",
+                        "5.12.3-rc.1", "5.12.3+build", "5.12.3\n", "5.12.\uff13"):
+            with self.subTest(version=invalid), patch.object(check, "CODEX_CATALOG_VERSION", invalid):
+                with self.assertRaises(ValueError):
+                    check.model_source()
 
     def test_review_intervals_preserve_history_and_do_not_invent_aliases(self):
         published = check.standard(PAGE.replace("$4 |", "$5 |"))
