@@ -62,35 +62,41 @@ fn counts(index: &Index) -> (u64, u64, u64) {
         .unwrap()
 }
 
+impl Index {
+    // Exit the disposable test process without running Rust destructors on either side of COMMIT.
+    pub(crate) fn exit_at_commit(&mut self, update: Update<'_>, before: bool) -> ! {
+        self.db.execute_batch("PRAGMA cache_size=1").unwrap();
+        self.commit(update, &|| {
+            if before {
+                std::process::exit(51);
+            }
+            false
+        })
+        .unwrap()
+        .unwrap();
+        std::process::exit(52);
+    }
+
+    pub(crate) fn prevent_growth(&self) {
+        let pages: i64 = self
+            .db
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .unwrap();
+        let limit: i64 = self
+            .db
+            .pragma_update_and_check(None, "max_page_count", pages, |row| row.get(0))
+            .unwrap();
+        assert_eq!(limit, pages);
+    }
+}
+
 #[test]
 fn crash_recovery_observes_either_all_or_none_of_a_batch() {
-    // Exit the disposable test process without running Rust destructors on either side of COMMIT.
     const PHASE: &str = "WINPROMPT_TEST_COMMIT_PHASE";
     if let Ok(phase) = std::env::var(PHASE) {
-        let directory = std::env::current_dir().unwrap().canonicalize().unwrap();
-        let base = std::env::temp_dir().canonicalize().unwrap();
-        assert_eq!(directory.parent(), Some(base.as_path()));
-        assert!(
-            directory
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("winprompt-history-")
-        );
+        let directory = Fixture::child_root();
         let mut index = Index::open(&directory.join("crash.sqlite3"), [1; 32]).unwrap();
-        index.db.execute_batch("PRAGMA cache_size=1").unwrap();
-
-        let records = batch(256);
-        index
-            .commit(update(&records), &|| {
-                if phase == "before" {
-                    std::process::exit(51);
-                }
-                false
-            })
-            .unwrap()
-            .unwrap();
-        std::process::exit(52);
+        index.exit_at_commit(update(&batch(256)), phase == "before");
     }
 
     for (phase, expected) in [("before", 51), ("after", 52)] {
@@ -127,17 +133,7 @@ fn disk_full_rolls_back_counters_gaps_and_checkpoint() {
     let initial = batch(1);
     index.commit(update(&initial), &|| false).unwrap().unwrap();
     let previous = index.checkpoint([5; 32], NOW).unwrap();
-    let pages: usize = index
-        .db
-        .query_row("PRAGMA page_count", [], |row| row.get(0))
-        .unwrap();
-    let limit: usize = index
-        .db
-        .query_row(&format!("PRAGMA max_page_count={pages}"), [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(limit, pages);
+    index.prevent_growth();
 
     let changes = batch(256);
     let mut edit = update(&changes);
