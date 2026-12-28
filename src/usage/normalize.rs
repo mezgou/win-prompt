@@ -1,9 +1,13 @@
 //! Read only the accounting subset of rust-v0.180.0 JSONL envelopes.
 
 use std::borrow::Cow;
+use std::fmt;
+use std::marker::PhantomData;
 
 use jiff::Timestamp;
-use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 
 use super::Keys;
@@ -32,6 +36,7 @@ struct Record<'a> {
     response_id: Cow<'a, str>,
     #[serde(borrow)]
     model: Option<Text<'a>>,
+    #[serde(deserialize_with = "named_fields")]
     usage: Usage,
 }
 
@@ -73,6 +78,38 @@ struct Event<'a> {
     response_id: Option<Text<'a>>,
 }
 
+// Derived structs also accept positional arrays. Hand the original map to Serde so
+// escaped names, duplicates and borrowed strings retain their usual semantics.
+fn named_fields<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+    struct Fields<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Fields<T> {
+        type Value = T;
+
+        fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            out.write_str("a JSON object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    input.deserialize_map(Fields(PhantomData))
+}
+
+fn envelope(bytes: &[u8]) -> Option<Envelope<'_>> {
+    let mut input = serde_json::Deserializer::from_slice(bytes);
+    let value = named_fields(&mut input).ok()?;
+    input.end().ok()?;
+    Some(value)
+}
+
+fn object<'a, T: Deserialize<'a>>(raw: &'a RawValue) -> Option<T> {
+    // RawValue already delimits one complete, UTF-8 checked value.
+    named_fields(&mut serde_json::Deserializer::from_str(raw.get())).ok()
+}
+
 fn timestamp(value: Option<Text<'_>>) -> Option<i64> {
     let text = value?.0;
     // The pinned recorder emits clock seconds in 00..=59. Jiff would fold 60 into 59.
@@ -95,7 +132,7 @@ pub(super) fn observe(bytes: &[u8], owner: &str, keys: &Keys, batch: &mut Batch)
         return;
     }
 
-    let Ok(line) = serde_json::from_slice::<Envelope<'_>>(bytes) else {
+    let Some(line) = envelope(bytes) else {
         batch.issues.push(Issue::new(Gap::InvalidRecord, None));
         return;
     };
@@ -103,9 +140,7 @@ pub(super) fn observe(bytes: &[u8], owner: &str, keys: &Keys, batch: &mut Batch)
     match line.kind.as_ref() {
         "token_usage_record" => {
             let at = timestamp(line.timestamp);
-            let record = line
-                .payload
-                .and_then(|p| serde_json::from_str(p.get()).ok());
+            let record = line.payload.and_then(object);
             match (at, record) {
                 (Some(at_ms), Some(record)) => admit(record, at_ms, owner, keys, batch),
                 _ if line
@@ -115,10 +150,7 @@ pub(super) fn observe(bytes: &[u8], owner: &str, keys: &Keys, batch: &mut Batch)
             }
         }
         "event_msg" => {
-            let event: Option<Event<'_>> = line
-                .payload
-                .and_then(|p| serde_json::from_str(p.get()).ok());
-            if let Some(event) = event {
+            if let Some(event) = line.payload.and_then(object) {
                 diagnostic(event, line.timestamp, keys, batch);
             } else {
                 batch
@@ -144,8 +176,8 @@ fn inherited(payload: &RawValue, owner: &str) -> bool {
         thread_id: Cow<'a, str>,
     }
 
-    serde_json::from_str::<Identity<'_>>(payload.get())
-        .is_ok_and(|id| uuid(&id.thread_id) && !owner.eq_ignore_ascii_case(&id.thread_id))
+    object::<Identity<'_>>(payload)
+        .is_some_and(|id| uuid(&id.thread_id) && !owner.eq_ignore_ascii_case(&id.thread_id))
 }
 
 fn admit(record: Record<'_>, at_ms: i64, owner: &str, keys: &Keys, batch: &mut Batch) {
@@ -176,20 +208,34 @@ fn admit(record: Record<'_>, at_ms: i64, owner: &str, keys: &Keys, batch: &mut B
 }
 
 fn diagnostic(event: Event<'_>, raw_time: Option<Text<'_>>, keys: &Keys, batch: &mut Batch) {
-    if event.kind == "token_count" {
-        if event.info.is_some() {
-            batch
-                .issues
-                .push(Issue::new(Gap::Legacy, timestamp(raw_time)));
-        }
-    } else if event.token_usage.is_some() || event.usage.is_some() {
+    let legacy = event.kind == "token_count";
+    let evidence = if legacy {
+        [event.info, None]
+    } else {
+        [event.token_usage, event.usage]
+    };
+    if evidence.iter().all(Option::is_none) {
+        return;
+    }
+
+    // Only the presence of a diagnostic object matters. Never decode its counters.
+    let at_ms = timestamp(raw_time);
+    if evidence
+        .into_iter()
+        .flatten()
+        .any(|v| !v.get().starts_with('{'))
+    {
+        batch.issues.push(Issue::new(Gap::InvalidRecord, at_ms));
+    } else if legacy {
+        batch.issues.push(Issue::new(Gap::Legacy, at_ms));
+    } else {
         let reference = event
             .response_id
             .filter(|id| !id.0.trim().is_empty())
             .map(|id| keys.response(&id.0));
         batch.issues.push(Issue {
             reason: Gap::Unmatched,
-            at_ms: timestamp(raw_time),
+            at_ms,
             reference,
         });
     }
@@ -197,6 +243,8 @@ fn diagnostic(event: Event<'_>, raw_time: Option<Text<'_>>, keys: &Keys, batch: 
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
 
     const OWNER: &str = "11111111-0000-7000-a000-123456789abc";
@@ -212,6 +260,16 @@ mod tests {
         batch
     }
 
+    fn invalid_record(row: &str) -> Issue {
+        let batch = parse(row);
+        assert!(batch.facts.is_empty());
+        assert_eq!(batch.issues.len(), 1);
+        let issue = batch.issues[0];
+        assert_eq!(issue.reason, Gap::InvalidRecord);
+        assert!(issue.reference.is_none());
+        issue
+    }
+
     #[test]
     fn skip_snapshots_and_cross_thread_history() {
         let sample = parse(SAMPLE);
@@ -225,12 +283,109 @@ mod tests {
     }
 
     #[test]
+    fn positional_arrays_cannot_supply_facts_ownership_or_diagnostics() {
+        let line = SAMPLE.lines().next().unwrap();
+        let mut envelope: Value = serde_json::from_str(line).unwrap();
+        let mut record = envelope["payload"].take();
+        let at = Some(parse(line).facts[0].at_ms);
+        let array = json!(["token_usage_record", envelope["timestamp"], record]);
+        assert_eq!(invalid_record(&array.to_string()).at_ms, None);
+
+        let positional = json!([OWNER, "response", "gpt-6-sol", record["usage"]]);
+        record["usage"] = json!([12000, 4000, 7000, 2600, 600, 14600]);
+        // A one-element sequence used to pass the fallback check for an inherited record.
+        let foreign = json!(["21111111-0000-7000-a000-123456789abc"]);
+        for payload in [positional, record, foreign] {
+            envelope["payload"] = payload;
+            assert_eq!(invalid_record(&envelope.to_string()).at_ms, at);
+        }
+
+        envelope["type"] = json!("event_msg");
+        for payload in [
+            json!(["token_count", {}, null, null, null]),
+            json!(["raw_response_completed", null, {}, null, "response"]),
+            json!({"type": "token_count", "info": []}),
+            json!({"type": "raw_response_completed", "token_usage": []}),
+            json!({"type": "other", "usage": [], "response_id": "response"}),
+        ] {
+            envelope["payload"] = payload;
+            assert_eq!(invalid_record(&envelope.to_string()).at_ms, at);
+        }
+    }
+
+    #[test]
+    fn missing_and_duplicate_required_fields_leave_a_gap() {
+        let line = SAMPLE.lines().next().unwrap();
+        let event = SAMPLE.lines().nth(3).unwrap();
+        for (row, name) in [
+            (line, "type"),
+            (line, "timestamp"),
+            (line, "payload"),
+            (line, "thread_id"),
+            (line, "response_id"),
+            (line, "usage"),
+            (line, "input_tokens"),
+            (line, "reasoning_output_tokens"),
+            (event, "type"),
+        ] {
+            // Use the last match to reach the event's own type. Splice raw JSON so a
+            // duplicate cannot disappear into a map before the decoder sees it.
+            let key = format!(r#""{name}":"#);
+            let (prefix, rest) = row.rsplit_once(&key).unwrap();
+            let mut input = serde_json::Deserializer::from_str(rest);
+            let value = <&RawValue>::deserialize(&mut input).unwrap().get();
+            invalid_record(&format!(r#"{prefix}"unknown":{rest}"#));
+            invalid_record(&format!("{prefix}{key}{value},{key}{rest}"));
+        }
+
+        let ambiguous = line.replace(
+            r#""thread_id":"#,
+            r#""thr\u0065ad_id":"21111111-0000-7000-a000-123456789abc","thread_id":"#,
+        );
+        invalid_record(&ambiguous);
+        invalid_record(&format!("{line} {{}}"));
+    }
+
+    #[test]
+    fn unrelated_arrays_and_absent_diagnostics_are_ignored() {
+        let batch = parse(
+            r#"{"type":"response_item","payload":[{"usage":[1,2,3]}]}
+               {"type":"event_msg","payload":{"type":"other","info":[]}}
+               {"type":"event_msg","payload":{"type":"token_count","info":null}}"#,
+        );
+
+        assert!(batch.facts.is_empty() && batch.issues.is_empty());
+    }
+
+    #[test]
+    fn extra_members_and_escaped_field_names_preserve_evidence() {
+        let original = parse(SAMPLE);
+        let extended = SAMPLE
+            .replace('{', r#"{"extra":[{},null],"#)
+            .replace(r#""type""#, r#""\u0074ype""#)
+            .replace("payload", r#"p\u0061yload"#)
+            .replace("thread_id", r#"thr\u0065ad_id"#)
+            .replace("usage", r#"\u0075sage"#)
+            .replace("tokens", r#"\u0074okens"#)
+            .replace("info", r#"inf\u006f"#);
+        let decoded = parse(&extended);
+
+        assert!(decoded.facts == original.facts);
+        assert_eq!(decoded.issues.len(), original.issues.len());
+        for (actual, expected) in decoded.issues.iter().zip(original.issues) {
+            assert_eq!(actual.reason, expected.reason);
+            assert_eq!(actual.at_ms, expected.at_ms);
+            assert_eq!(actual.reference, expected.reference);
+        }
+    }
+
+    #[test]
     fn unescaped_identifiers_borrow_the_bounded_input_frame() {
         let line = SAMPLE.lines().next().unwrap();
-        let envelope: Envelope<'_> = serde_json::from_str(line).unwrap();
-        let payload = envelope.payload.unwrap().get();
+        let envelope = envelope(line.as_bytes()).unwrap();
+        let payload = envelope.payload.unwrap();
 
-        let record: Record<'_> = serde_json::from_str(payload).unwrap();
+        let record: Record<'_> = object(payload).unwrap();
 
         assert!(matches!(envelope.kind, Cow::Borrowed(_)));
         assert!(matches!(record.thread_id, Cow::Borrowed(_)));

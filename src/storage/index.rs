@@ -18,7 +18,7 @@ pub(crate) use version::{check_version, check_wal};
 pub(crate) use write::Update;
 
 const SCHEMA: i64 = 1;
-const DECODER: i64 = 2;
+const DECODER: i64 = 3;
 const DAY_MS: i64 = 86_400_000;
 const PAGE: usize = 256;
 

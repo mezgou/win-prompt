@@ -27,6 +27,8 @@ Pause low-priority backfill on battery saver if it competes with interactive wor
 
 Pin fixtures to Codex `rust-v0.180.0`. These [rollout tags](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/history/src/rollout_payload.rs#L50-L91) and [usage fields](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L2657-L2701) are internal. Inspect each record's shape because a resumed session may span CLI versions. Tolerate additional fields. Flag incompatible usage shapes.
 
+Decoder 3 requires JSON objects for the envelope, the `token_usage_record` and `event_msg` payloads and the response's `usage`. Read diagnostic `info`, `token_usage` and `usage` only as object markers when applicable. Decode escaped field names before checking for duplicate recognized keys. A positional array cannot establish ownership, supply counts or link a diagnostic to a response. Record an `InvalidRecord` gap at the envelope time when known. A named payload with a unique, valid foreign `thread_id` still identifies inherited history even if its counters are incompatible.
+
 | Evidence | Decision |
 | --- | --- |
 | Top-level `type = token_usage_record` | Read the envelope [UTC timestamp](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rollout/src/recorder.rs#L2314-L2346), `payload.response_id`, optional `payload.model` and `payload.usage`. |
