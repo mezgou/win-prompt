@@ -570,3 +570,106 @@ fn an_interrupted_purge_rolls_back_the_source_and_its_coverage() {
     assert!(!reopened.prune(NOW + 1, true).unwrap().more);
     assert_eq!(counts(&reopened), (0, 0, 0));
 }
+
+#[test]
+fn resolving_diagnostics_yields_between_pages_and_survives_a_restart() {
+    let files = Fixture::new();
+    let path = files.0.join("usage.sqlite3");
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    let mut previous = None;
+    let mut good = batch(1);
+    good.issues.clear();
+
+    for group in 0..6 {
+        let mut diagnostics = Batch::default();
+        for index in 0..200 {
+            let at = Some(NOW - (group * 200 + index + 1));
+            diagnostics.issues.push(if group % 2 == 0 {
+                Issue::new(Gap::Legacy, at)
+            } else {
+                Issue {
+                    reason: Gap::Unmatched,
+                    at_ms: at,
+                    reference: Some(good.facts[0].response),
+                }
+            });
+        }
+        let mut edit = update(&diagnostics);
+        edit.previous = previous;
+        previous = Some(edit.next);
+        index.commit(edit, &|| false).unwrap().unwrap();
+    }
+    assert_eq!(counts(&index), (1, 0, 1_200));
+
+    let mut edit = update(&good);
+    edit.previous = previous;
+    let before = index.db.total_changes();
+    let delta = index.commit(edit, &|| false).unwrap().unwrap();
+    assert!(delta.gaps_changed);
+    assert!(index.db.total_changes() - before <= PAGE as u64);
+    drop(index);
+
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    let mut pages = Some(Cursor::from_ms(NOW - RETENTION_MS));
+    while let Some(cursor) = pages.take() {
+        let before = index.db.total_changes();
+        let page = index.page(cursor, NOW).unwrap();
+
+        assert!(page.gaps.is_empty());
+        assert!(index.db.total_changes() - before <= PAGE as u64);
+        pages = page.next;
+    }
+    assert_eq!(counts(&index), (1, 1, 0));
+}
+
+#[test]
+fn completing_a_replacement_with_many_source_days_defers_obsolete_rows() {
+    let files = Fixture::new();
+    let path = files.0.join("usage.sqlite3");
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    let mut previous = None;
+
+    for group in 0..4 {
+        let mut data = batch(200);
+        data.issues.clear();
+        for (i, fact) in data.facts.iter_mut().enumerate() {
+            let id = group * 200 + i as i64;
+            fact.response[..8].copy_from_slice(&id.to_le_bytes());
+            fact.at_ms = NOW + id * DAY_MS;
+            data.issues
+                .push(Issue::new(Gap::InvalidRecord, Some(fact.at_ms)));
+        }
+
+        let mut edit = update(&data);
+        edit.previous = previous;
+        previous = Some(edit.next);
+        index.commit(edit, &|| false).unwrap().unwrap();
+    }
+
+    let clean = Batch::default();
+    let mut replacement = update(&clean);
+    replacement.previous = previous;
+    replacement.next.generation = 2;
+    let before = index.db.total_changes();
+    let delta = index.commit(replacement, &|| false).unwrap().unwrap();
+    assert!(delta.gaps_changed);
+    assert!(index.db.total_changes() - before <= PAGE as u64);
+    drop(index);
+
+    let mut index = Index::open(&path, [1; 32]).unwrap();
+    let mut pages = Some(Cursor::from_ms(NOW - RETENTION_MS));
+    while let Some(cursor) = pages.take() {
+        let before = index.db.total_changes();
+        let page = index.page(cursor, NOW).unwrap();
+
+        assert!(page.gaps.is_empty());
+        assert!(index.db.total_changes() - before <= PAGE as u64);
+        pages = page.next;
+    }
+    assert_eq!(counts(&index), (1, 800, 0));
+    let days: i64 = index
+        .db
+        .query_row("SELECT count(*) FROM source_day", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(days, 0);
+}

@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, Error, Row, params};
 
-use super::{Index, PAGE, validate_meta};
+use super::{DAY_MS, Index, PAGE, validate_meta};
 use crate::domain::usage::{Counters, Digest, Fact, Gap, HistoryError};
 
 pub(crate) struct StoredFact {
@@ -50,6 +50,7 @@ pub(crate) enum Cursor {
         row: i64,
     },
     Gaps(i64),
+    Days(Digest, u64, i64),
 }
 
 impl Cursor {
@@ -103,6 +104,7 @@ impl Index {
             } => Self::facts(&tx, floor, time, response, cutoff_ms)?,
             Cursor::Alternates { floor, row } => Self::alternates(&tx, floor, row, cutoff_ms)?,
             Cursor::Gaps(row) => Self::gaps(&tx, row)?,
+            Cursor::Days(source, generation, day) => Self::days(&tx, source, generation, day)?,
         };
         tx.commit()?;
 
@@ -190,12 +192,7 @@ impl Index {
         }
 
         drop(rows);
-        if !obsolete.is_empty() {
-            let mut remove = db.prepare_cached("DELETE FROM alternate_time WHERE rowid=?1")?;
-            for id in obsolete {
-                remove.execute([id])?;
-            }
-        }
+        remove_rows(db, "DELETE FROM alternate_time WHERE rowid=?1", obsolete)?;
 
         Ok(Page {
             next: Some(next),
@@ -206,11 +203,19 @@ impl Index {
 
     fn gaps(db: &Connection, row: i64) -> Result<Page, HistoryError> {
         let mut statement = db.prepare_cached(
-            "SELECT rowid,reason,at_ms FROM gap WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+            "SELECT g.rowid,g.reason,g.at_ms,
+              (s.state='complete' AND g.generation<s.generation)
+              OR (length(g.related)>0 AND EXISTS(SELECT 1 FROM fact WHERE response=g.related))
+              OR (g.reason='legacy' AND g.at_ms>=0 AND EXISTS(
+                  SELECT 1 FROM source_day WHERE source_key=g.source_key
+                  AND generation=g.generation AND day_ms=g.at_ms-g.at_ms%?3))
+             FROM gap g JOIN source s ON s.key=g.source_key
+             WHERE g.rowid > ?1 ORDER BY g.rowid LIMIT ?2",
         )?;
-        let mut rows = statement.query(params![row, PAGE])?;
+        let mut rows = statement.query(params![row, PAGE, DAY_MS])?;
         let mut gaps = Vec::new();
-        let mut next = None;
+        let mut obsolete = Vec::new();
+        let mut next = Some(Cursor::Days([0; 32], 0, 0));
 
         for index in 1..=PAGE {
             let Some(entry) = rows.next()? else {
@@ -218,6 +223,10 @@ impl Index {
             };
             if index == PAGE {
                 next = Some(Cursor::Gaps(entry.get(0)?));
+            }
+            if entry.get::<_, bool>(3)? {
+                obsolete.push(entry.get::<_, i64>(0)?);
+                continue;
             }
 
             let reason = match entry.get::<_, String>(1)?.as_str() {
@@ -233,6 +242,56 @@ impl Index {
             gaps.push((reason, (at != -1).then_some(at)));
         }
 
+        drop(rows);
+        remove_rows(db, "DELETE FROM gap WHERE rowid=?1", obsolete)?;
+        Ok(Page {
+            next,
+            facts: Vec::new(),
+            gaps,
+        })
+    }
+
+    fn days(
+        db: &Connection,
+        source: Digest,
+        generation: u64,
+        day: i64,
+    ) -> Result<Page, HistoryError> {
+        let mut statement = db.prepare_cached(
+            "SELECT d.source_key,d.generation,d.day_ms,
+                    s.state='complete' AND d.generation<s.generation
+             FROM source_day d JOIN source s ON s.key=d.source_key
+             WHERE (d.source_key,d.generation,d.day_ms)>(?1,?2,?3)
+             ORDER BY d.source_key,d.generation,d.day_ms LIMIT ?4",
+        )?;
+        let mut rows = statement.query(params![source, generation, day, PAGE])?;
+        let mut obsolete = Vec::new();
+        let mut next = None;
+
+        for index in 1..=PAGE {
+            let Some(entry) = rows.next()? else {
+                break;
+            };
+            let key = (entry.get(0)?, entry.get(1)?, entry.get(2)?);
+            if index == PAGE {
+                next = Some(Cursor::Days(key.0, key.1, key.2));
+            }
+            if entry.get::<_, bool>(3)? {
+                obsolete.push(key);
+            }
+        }
+
+        drop(rows);
+        if !obsolete.is_empty() {
+            let mut remove = db.prepare_cached(
+                "DELETE FROM source_day WHERE source_key=?1 AND generation=?2 AND day_ms=?3",
+            )?;
+            for key in obsolete {
+                remove.execute(key)?;
+            }
+        }
+
+        let mut gaps = Vec::new();
         if next.is_none() {
             let pending: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM source WHERE state='pending')",
@@ -259,4 +318,15 @@ impl Index {
             gaps,
         })
     }
+}
+
+fn remove_rows(db: &Connection, sql: &str, obsolete: Vec<i64>) -> Result<(), HistoryError> {
+    if !obsolete.is_empty() {
+        let mut remove = db.prepare_cached(sql)?;
+        for id in obsolete {
+            remove.execute([id])?;
+        }
+    }
+
+    Ok(())
 }

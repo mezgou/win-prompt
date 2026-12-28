@@ -91,8 +91,11 @@ fn insert_facts(tx: &Transaction<'_>, batch: &Batch, floor: i64) -> Result<Delta
          (response,at_ms,attribution,model,input,reads,writes,output,reasoning,total,conflict)
          VALUES (?1,?2,0,?3,?4,?5,?6,?7,?8,?9,0) ON CONFLICT(response) DO NOTHING",
     )?;
-    let mut resolved =
-        tx.prepare_cached("DELETE FROM gap WHERE length(related)>0 AND related=?1")?;
+    // One response can resolve an arbitrary number of diagnostics. Mark the
+    // projection dirty here and discard obsolete rows in the paged query.
+    let mut resolved = tx.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM gap WHERE length(related)>0 AND related=?1)",
+    )?;
     let mut delta = Delta::default();
 
     for fact in &batch.facts {
@@ -116,7 +119,7 @@ fn insert_facts(tx: &Transaction<'_>, batch: &Batch, floor: i64) -> Result<Delta
             c.total
         ])?;
         if written == 1 {
-            delta.gaps_changed |= resolved.execute([fact.response])? != 0;
+            delta.gaps_changed |= resolved.query_row([fact.response], |r| r.get::<_, bool>(0))?;
             delta.added.push(*fact);
         } else {
             delta.corrected |= reconcile_duplicate(tx, fact, floor)?;
@@ -222,11 +225,15 @@ fn observed_days(
         last_day = Some(day_ms);
 
         if remember.execute(params![source, generation, day_ms])? != 0 {
-            changed |= tx.execute(
-                "DELETE FROM gap WHERE source_key=?1 AND generation=?2 AND reason='legacy'
-                 AND at_ms >= ?3 AND at_ms < ?4",
-                params![source, generation, day_ms, day_ms.saturating_add(DAY_MS)],
-            )? != 0;
+            changed |= tx
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM gap WHERE source_key=?1 AND generation=?2
+                 AND reason='legacy' AND at_ms >= ?3 AND at_ms < ?4)",
+                )?
+                .query_row(
+                    params![source, generation, day_ms, day_ms.saturating_add(DAY_MS)],
+                    |r| r.get::<_, bool>(0),
+                )?;
         }
     }
 
@@ -294,15 +301,14 @@ fn save_issues(
         ])? != 0;
     }
 
-    if update.next.state == ScanState::Complete {
-        tx.execute(
-            "DELETE FROM source_day WHERE source_key=?1 AND generation<?2",
-            params![source, generation],
-        )?;
-        changed |= tx.execute(
-            "DELETE FROM gap WHERE source_key=?1 AND generation<?2",
-            params![source, generation],
-        )? != 0;
+    // Replace old evidence only after a clean end. The query checks this
+    // durable generation boundary again if the process exits before cleanup.
+    if update.next.state == ScanState::Complete
+        && update
+            .previous
+            .is_some_and(|old| old.generation < generation)
+    {
+        changed = true;
     }
 
     Ok(changed)
