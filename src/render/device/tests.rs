@@ -49,7 +49,7 @@ fn draw_reference_states() {
 fn render_view(device: &ID2D1Device, text: &mut Text, folder: &Path, name: &str, view: View) {
     let mut layout = Layout::measure(&view, text).unwrap();
     layout.fit(480.0, 0.0, view.focus);
-    render_layout(device, folder, name, &layout, 2.0, false);
+    render_layout(device, folder, name, &layout, 2.0, false, None);
 }
 
 fn render_layout(
@@ -59,6 +59,7 @@ fn render_layout(
     layout: &Layout,
     scale: f32,
     contrast: bool,
+    focus: Option<Command>,
 ) {
     let size = (
         (scale * layout.width).round() as i32,
@@ -69,11 +70,28 @@ fn render_layout(
         size,
         scale,
         motion: &Default::default(),
-        focus: None,
+        focus,
     };
 
     let pixels = draw(device, &frame, contrast).unwrap();
     assert!(pixels.iter().filter(|v| **v > 170).count() > 900);
+    if let Some(command) = focus {
+        let target = layout
+            .targets
+            .iter()
+            .find(|t| t.command == Some(command))
+            .unwrap();
+        let visible = layout.visible(target.bounds).unwrap();
+        let offset = match command {
+            Command::Open => 3.0,
+            Command::Collapse => -1.0,
+            _ => -3.0,
+        };
+        let x = ((visible.x + offset) * scale).round() as usize;
+        let y = ((visible.y + visible.h / 2.0) * scale).round() as usize;
+        let index = 3 * (y * size.0 as usize + x);
+        assert_eq!(&pixels[index..index + 3], &[0xc5, 0xdc, 0xff], "{name}");
+    }
     let path = folder.join(format!("{name}.png"));
     let file = BufWriter::new(File::create(path).unwrap());
     let mut encoder = png::Encoder::new(file, size.0 as u32, size.1 as u32);
@@ -126,6 +144,55 @@ fn draw_adaptive_states() {
                 &layout,
                 dpi,
                 contrast,
+                None,
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes synthetic keyboard focus outlines to target/review"]
+fn draw_focus_states() {
+    use crate::domain::period::Period;
+
+    let _dispatcher = Dispatcher::new().unwrap();
+    let (_gpu, device) = graphics().unwrap();
+    let mut text = Text::new().unwrap();
+    let folder = Path::new("target/review");
+    create_dir_all(folder).unwrap();
+
+    for (form, width, height, size) in [
+        ("standard", 376.0, 400.0, 1.0),
+        ("short", 320.0, 234.0, 2.0),
+    ] {
+        let mut state = AppState::new(Some(Sample::Standard), false);
+        for (name, focus) in [
+            ("open", Command::Open),
+            ("account", Command::Account),
+            ("collapse", Command::Collapse),
+            ("period", Command::Select(Period::Today)),
+            ("cost", Command::Cost),
+            ("back", Command::Back),
+            ("price", Command::PriceSection),
+        ] {
+            if focus == Command::Account {
+                state.update(Event::Command(Command::Open), &[]);
+            } else if focus == Command::Back {
+                state.update(Event::Command(Command::Cost), &[]);
+            }
+            let view = View::new(&state);
+            let mut layout =
+                Layout::measure_in(&view, &mut text, (width, height), size, false).unwrap();
+            layout.fit(height, 0.0, Some(focus));
+
+            render_layout(
+                &device,
+                folder,
+                &format!("focus-{form}-{name}"),
+                &layout,
+                2.0,
+                false,
+                Some(focus),
             );
         }
     }

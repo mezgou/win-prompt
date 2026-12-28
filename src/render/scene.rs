@@ -22,6 +22,7 @@ use super::backdrop::Glass;
 use super::layout::{Box2, Ink, Paint, Symbol};
 use super::text::{Label, Unit};
 use super::{Frame, Theme};
+use crate::app::Command;
 pub(super) use images::Images;
 
 fn point(x: f32, y: f32) -> Vector2 {
@@ -56,6 +57,22 @@ impl Box2 {
             radiusY: radius,
         }
     }
+}
+
+// A 2 DIP stroke extends one DIP toward the control from its centerline.
+// The outer capsule is the clip itself, so its focus outline goes inside.
+fn focus_outline(command: Command, bounds: Box2, radius: f32) -> D2D1_ROUNDED_RECT {
+    let (face, corner) = match command {
+        Command::Open => return bounds.inset(3.0).rounded(radius - 3.0),
+        Command::Collapse => (bounds.inset(2.0), 16.0),
+        Command::Tokens | Command::Cost | Command::TokenSection | Command::PriceSection => {
+            (bounds, 6.0)
+        }
+        Command::Account | Command::Back => (bounds, 12.0),
+        Command::Select(_) => (bounds, 19.0),
+        _ => (bounds, 16.0),
+    };
+    face.inset(-3.0).rounded(corner + 3.0)
 }
 
 pub(super) struct Canvas<'a> {
@@ -384,9 +401,7 @@ impl<'a> Canvas<'a> {
                 self.fill(b.inset(2.0), radius, theme.text, alpha);
             }
             if !frame.motion.moving() && frame.focus == Some(command) {
-                let outline = b
-                    .inset(if b == bounds { 3.0 } else { -1.0 })
-                    .rounded(radius);
+                let outline = focus_outline(command, b, layout.radius);
                 // SAFETY: The local outline and STA-owned brush are valid for this call.
                 unsafe {
                     self.dc
@@ -621,5 +636,44 @@ impl<'a> Canvas<'a> {
             };
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::{Box2, Command, focus_outline};
+    use crate::domain::period::Period;
+
+    #[test]
+    fn outlines_leave_two_dip_on_every_side_of_the_control_or_clip() {
+        for (command, bounds) in [
+            (Command::Open, Box2::new(0.0, 0.0, 368.0, 60.0)),
+            (Command::Collapse, Box2::new(320.0, 20.0, 36.0, 36.0)),
+            (Command::Account, Box2::new(20.0, 20.0, 117.5, 36.0)),
+            (
+                Command::Select(Period::Today),
+                Box2::new(29.0, 266.0, 106.0, 38.0),
+            ),
+            (Command::Cost, Box2::new(188.0, 324.0, 162.0, 52.0)),
+            (Command::PriceSection, Box2::new(26.0, 124.0, 268.0, 82.0)),
+        ] {
+            let face = if command == Command::Collapse {
+                bounds.inset(2.0)
+            } else {
+                bounds
+            };
+            let sign = if command == Command::Open { -1.0 } else { 1.0 };
+
+            let outline = focus_outline(command, bounds, 30.0);
+            let edge = outline.rect;
+
+            assert_eq!(sign * (face.x - edge.left) - 1.0, 2.0);
+            assert_eq!(sign * (face.y - edge.top) - 1.0, 2.0);
+            assert_eq!(sign * (edge.right - face.x - face.w) - 1.0, 2.0);
+            assert_eq!(sign * (edge.bottom - face.y - face.h) - 1.0, 2.0);
+            if matches!(command, Command::Open | Command::Collapse) {
+                assert_eq!(outline.radiusX, (edge.bottom - edge.top) / 2.0);
+            }
+        }
     }
 }
