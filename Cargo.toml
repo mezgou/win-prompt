@@ -1,6 +1,6 @@
 [package]
 name = "win-prompt"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.101"
 description = "Native Windows 11 quota and local usage widget for Codex"
