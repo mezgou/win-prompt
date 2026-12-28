@@ -239,12 +239,12 @@ impl Ui {
         if had_usage != self.state.history.latest.is_some() {
             self.refresh_view = true;
         }
-        if (forget
-            || before != self.state.page
-            || (had_usage && self.state.history.latest.is_none()))
-            && let Some(text) = &mut self.text
+        if forget || before != self.state.page || (had_usage && self.state.history.latest.is_none())
         {
-            text.clear();
+            self.finish_motion();
+            if let Some(text) = &mut self.text {
+                text.clear();
+            }
         }
         if self.state.persistence.problem != previous {
             self.status_tip();
@@ -278,6 +278,14 @@ impl Ui {
         self.paint = true;
     }
 
+    fn finish_motion(&mut self) {
+        if self.motion.moving() {
+            self.motion = Motion::default();
+            self.paint = true;
+            self.scrolled = true;
+        }
+    }
+
     fn handle(&mut self, event: window::Event) -> Effect {
         use window::Event as Input;
 
@@ -293,6 +301,19 @@ impl Ui {
         {
             return Effect::None;
         }
+        if self.motion.moving() {
+            match event {
+                // Outgoing targets are retired. Incoming bounds become
+                // actionable together, after placement of the last frame.
+                Input::Pointer(..) | Input::Pan(_) | Input::Wheel(_) | Input::Automation(_) => {
+                    return Effect::None;
+                }
+                Input::Key(Key::Escape) => {}
+                Input::Key(_) | Input::Menu(_) => self.finish_motion(),
+                _ => {}
+            }
+        }
+
         match event {
             Input::Wake => {}
             Input::Review(id, accepted) => {
@@ -696,6 +717,7 @@ impl Ui {
                 self.display.text,
                 !self.display.contrast,
             )?;
+            let animate = self.display.animations && self.available == (width, height);
             self.available = (width, height);
             let limit = if view.page == crate::app::Page::Summary {
                 height
@@ -703,7 +725,18 @@ impl Ui {
                 height.min(480.0)
             };
             next.fit(limit, offset, view.focus);
-            if same && self.display.animations {
+            if animate && previous.is_some_and(|old| old.changes_form(view)) {
+                let anchor = &self.state.prefs.anchor;
+                self.motion.change_form(
+                    self.start.elapsed(),
+                    std::mem::take(&mut self.layout),
+                    &next,
+                    !view.compact,
+                    (anchor.right, anchor.bottom),
+                );
+                self.host.access.update(Default::default());
+                self.hover = None;
+            } else if same && animate && !self.motion.moving() {
                 if previous.is_some_and(|old| old.period != view.period) {
                     self.motion
                         .select(self.start.elapsed(), &self.layout, &next);
@@ -723,20 +756,27 @@ impl Ui {
             .as_ref()
             .and_then(|d| d.destination.as_ref())
             .unwrap_or(&self.state.prefs.anchor);
-        let bounds = self.monitor.place(anchor, layout.width, layout.height);
+        let now = self.start.elapsed();
+        let moving = self.motion.moving();
+        let due = self.motion.delay(now) == Some(Duration::ZERO);
+        if self.paint || due {
+            self.motion
+                .sample(now, self.display.animations, self.hover, self.pressed);
+        }
+
+        let shape = self.motion.shape(layout);
+        let bounds = self.monitor.place(anchor, shape.width, shape.height);
         let size = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         let scale = self.scale();
-        let radius = (scale * layout.radius).round() as i32;
+        let radius = (scale * shape.radius).round() as i32;
         let moved = bounds != self.bounds;
         let resized = size
             != (
                 self.bounds.right - self.bounds.left,
                 self.bounds.bottom - self.bounds.top,
             );
-        let now = self.start.elapsed();
-        if self.paint || resized || self.motion.delay(now) == Some(Duration::ZERO) {
-            self.motion
-                .sample(now, self.display.animations, self.hover, self.pressed);
+
+        if self.paint || resized || due {
             let frame = Frame {
                 layout,
                 size,
@@ -753,12 +793,12 @@ impl Ui {
         self.host
             .place(bounds, radius, policy.topmost, policy.interactive, activate)?;
         self.bounds = bounds;
-        if changed || moved || activate || self.scrolled {
+        if !self.motion.moving() && (changed || moved || activate || self.scrolled || moving) {
             self.publish(view, radius);
             self.scrolled = false;
-            if projection.is_some() {
-                self.view = projection;
-            }
+        }
+        if changed && projection.is_some() {
+            self.view = projection;
         }
         if self.retry_render {
             self.retry_render = false;

@@ -11,9 +11,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext, ID2D1LinearGradientBrush,
-    ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext,
+    ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -59,6 +59,7 @@ impl Box2 {
 
 pub(super) struct Canvas<'a> {
     dc: &'a ID2D1RenderTarget,
+    context: &'a ID2D1DeviceContext,
     brush: ID2D1SolidColorBrush,
     theme: &'a Theme,
     images: &'a mut Images,
@@ -89,6 +90,7 @@ impl<'a> Canvas<'a> {
             let brush = dc.CreateSolidColorBrush(&color(theme.text, 1.0), None)?;
             Ok(Self {
                 dc,
+                context: dc,
                 brush,
                 theme,
                 images,
@@ -189,10 +191,10 @@ impl<'a> Canvas<'a> {
     }
 
     pub(super) fn paint(&mut self, frame: &Frame<'_>) -> Result<()> {
-        let layout = frame.layout;
         let theme = self.theme;
-        let bounds = Box2::new(0.0, 0.0, layout.width, layout.height);
-        let rim = bounds.inset(0.5).rounded(layout.radius - 0.5);
+        let shape = frame.motion.shape(frame.layout);
+        let bounds = Box2::new(0.0, 0.0, shape.width, shape.height);
+        let rim = bounds.inset(0.5).rounded(shape.radius - 0.5);
 
         // SAFETY: All drawing uses the active target on its STA. Every input
         // geometry and brush remains valid for the duration of its draw call.
@@ -202,7 +204,7 @@ impl<'a> Canvas<'a> {
                 self.dc
                     .DrawRoundedRectangle(&rim, self.solid(theme.text, 1.0), 1.0, None);
             } else if let Some(form) = theme.glass {
-                let edge = self.glass(form, bounds, layout.radius)?;
+                let edge = self.glass(form, bounds, shape.radius)?;
                 self.dc.DrawRoundedRectangle(&rim, &edge, 1.0, None);
             } else {
                 self.dc.Clear(Some(&color(theme.base, 1.0)));
@@ -219,6 +221,40 @@ impl<'a> Canvas<'a> {
                 )?;
                 self.dc.DrawRoundedRectangle(&rim, &edge, 1.0, None);
             }
+        }
+
+        let (layout, opacity, (x, y)) = frame.motion.content(frame.layout);
+        if opacity <= 0.0 {
+            return Ok(());
+        }
+        let mut layer = None;
+        if frame.motion.moving() {
+            let parameters = D2D1_LAYER_PARAMETERS1 {
+                // Keep moving text off the bright one-DIP rim. The outer
+                // rounded clip still covers the corners of the entire scene.
+                contentBounds: bounds.inset(2.0).rect(),
+                opacity,
+                ..Default::default()
+            };
+            let mut original = Matrix3x2::default();
+            // SAFETY: Direct2D owns the temporary opacity layer. The only
+            // transform on the labels is an integral physical translation.
+            unsafe {
+                self.dc.GetTransform(&mut original);
+                self.context.PushLayer(&parameters, None);
+                self.dc.SetTransform(&Matrix3x2 {
+                    M31: original.M31 + (x * frame.scale).round(),
+                    M32: original.M32 + (y * frame.scale).round(),
+                    ..original
+                });
+            }
+            layer = Some(DropGuard::new(self.dc, move |dc| {
+                // SAFETY: Pop exactly the live layer after any nested clips.
+                unsafe {
+                    dc.SetTransform(&original);
+                    dc.PopLayer();
+                }
+            }));
         }
 
         // Header elements precede the scrollable body. Balance the clip even
@@ -309,7 +345,7 @@ impl<'a> Canvas<'a> {
             if !theme.contrast && alpha > 0.0 {
                 self.fill(b.inset(2.0), radius, theme.text, alpha);
             }
-            if frame.focus == Some(command) {
+            if !frame.motion.moving() && frame.focus == Some(command) {
                 let outline = b
                     .inset(if b == bounds { 3.0 } else { -1.0 })
                     .rounded(radius);
@@ -320,6 +356,7 @@ impl<'a> Canvas<'a> {
                 };
             }
         }
+        drop(layer);
         Ok(())
     }
 

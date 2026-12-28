@@ -1,0 +1,173 @@
+//! Interpolate only the rounded surface. Each side keeps its measured text
+//! layout, aligned to the same corner as the host window.
+
+use super::{Duration, Layout, Motion, Timing, ease, mix};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shape {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) radius: f32,
+}
+
+impl From<&Layout> for Shape {
+    fn from(layout: &Layout) -> Self {
+        Self {
+            width: layout.width,
+            height: layout.height,
+            radius: layout.radius,
+        }
+    }
+}
+
+impl Shape {
+    fn between(self, to: Self, t: f32) -> Self {
+        Self {
+            width: mix(self.width, to.width, t),
+            height: mix(self.height, to.height, t),
+            radius: mix(self.radius, to.radius, t),
+        }
+    }
+}
+
+pub(super) struct Change {
+    pub(super) timing: Timing,
+    from: Shape,
+    to: Shape,
+    expanding: bool,
+    remaining: f32,
+    outgoing: Option<Layout>,
+    outgoing_alpha: f32,
+    incoming_alpha: f32,
+    corner: (bool, bool),
+}
+
+impl Change {
+    fn progress(&self, now: Duration) -> f32 {
+        let t = self.timing.fraction(now);
+        if self.expanding {
+            ease(t, 0.2, 0.0)
+        } else {
+            ease(t, 0.4, 0.2)
+        }
+    }
+
+    fn shape(&self, now: Duration) -> Shape {
+        self.from.between(self.to, self.progress(now))
+    }
+
+    /// Return the visible layout, its opacity and whether it is leaving.
+    fn content<'a>(&'a self, next: &'a Layout, now: Duration) -> (&'a Layout, f32, bool) {
+        let total = if self.expanding { 220.0 } else { 180.0 };
+        let elapsed = self.timing.fraction(now) * total;
+        if elapsed < 60.0
+            && let Some(old) = &self.outgoing
+        {
+            return (old, self.outgoing_alpha * (1.0 - elapsed / 60.0), true);
+        }
+
+        let (start, length) = if self.expanding {
+            (60.0, 120.0)
+        } else {
+            (90.0, 90.0)
+        };
+        let fraction = if self.incoming_alpha > 0.0 {
+            (elapsed / length).min(1.0)
+        } else {
+            ((elapsed - start) / length).clamp(0.0, 1.0)
+        };
+        (next, mix(self.incoming_alpha, 1.0, fraction), false)
+    }
+}
+
+impl Motion {
+    pub(crate) fn change_form(
+        &mut self,
+        now: Duration,
+        previous: Layout,
+        next: &Layout,
+        expanding: bool,
+        corner: (bool, bool),
+    ) {
+        let mut from = Shape::from(&previous);
+        let mut remaining = 1.0;
+        let (mut outgoing_alpha, mut incoming_alpha) = (1.0, 0.0);
+        let mut returning = false;
+        if let Some(active) = self.form.take() {
+            // Reverse at the last submitted geometry. A delayed input message
+            // must not jump ahead to a frame that was never painted.
+            from = active.shape(self.now);
+            remaining = 1.0 - active.remaining * (1.0 - active.progress(self.now));
+            let (_, alpha, leaving) = active.content(&previous, self.now);
+            if leaving {
+                incoming_alpha = alpha;
+                returning = true;
+            } else {
+                outgoing_alpha = alpha;
+            }
+        }
+
+        *self = Self::default();
+        let length = Duration::from_millis(if expanding { 220 } else { 180 }).mul_f32(remaining);
+        if length < Duration::from_millis(1) {
+            return;
+        }
+        self.form = Some(Change {
+            timing: Timing { start: now, length },
+            from,
+            to: Shape::from(next),
+            expanding,
+            remaining,
+            outgoing: (!returning).then_some(previous),
+            outgoing_alpha,
+            incoming_alpha,
+            corner,
+        });
+    }
+
+    pub(crate) fn moving(&self) -> bool {
+        self.form.is_some()
+    }
+
+    pub(crate) fn shape(&self, next: &Layout) -> Shape {
+        self.form
+            .as_ref()
+            .map_or_else(|| Shape::from(next), |form| form.shape(self.now))
+    }
+
+    pub(in crate::render) fn content<'a>(
+        &'a self,
+        next: &'a Layout,
+    ) -> (&'a Layout, f32, (f32, f32)) {
+        let Some(form) = &self.form else {
+            return (next, 1.0, (0.0, 0.0));
+        };
+        let shape = form.shape(self.now);
+        let (layout, alpha, _) = form.content(next, self.now);
+        let x = if form.corner.0 {
+            shape.width - layout.width
+        } else {
+            0.0
+        };
+        let y = if form.corner.1 {
+            shape.height - layout.height
+        } else {
+            0.0
+        };
+        (layout, alpha, (x, y))
+    }
+
+    pub(in crate::render) fn surface(&self, size: (i32, i32), scale: f32) -> (i32, i32) {
+        let Some(form) = &self.form else {
+            return size;
+        };
+        // One allocation covers all intermediate shapes. The root and HWND
+        // clip the sprite to the currently visible size without stretching it.
+        let w = form.from.width.max(form.to.width);
+        let h = form.from.height.max(form.to.height);
+        (
+            size.0.max((w * scale).round() as i32),
+            size.1.max((h * scale).round() as i32),
+        )
+    }
+}

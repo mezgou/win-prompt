@@ -1,6 +1,8 @@
 //! Finite transitions on the UI thread's monotonic clock. The message pump
 //! sleeps indefinitely once the last visible interpolation has settled.
 
+mod form;
+
 use std::time::Duration;
 
 use super::layout::{Box2, Layout, Paint};
@@ -99,6 +101,7 @@ fn selector(layout: &Layout) -> Option<Box2> {
 
 #[derive(Default)]
 pub(crate) struct Motion {
+    form: Option<form::Change>,
     fills: Vec<Fill>,
     period: Option<Selector>,
     now: Duration,
@@ -139,6 +142,7 @@ impl Motion {
     ) {
         self.now = now;
         if !enabled {
+            self.form = None;
             self.period = None;
             self.fills.clear();
         }
@@ -180,11 +184,19 @@ impl Motion {
         {
             self.period = None;
         }
+        if self
+            .form
+            .as_ref()
+            .is_some_and(|form| form.timing.wake(now).is_none())
+        {
+            self.form = None;
+        }
         self.wake = self
             .fills
             .iter()
             .filter_map(|f| f.timing.wake(now))
             .chain(self.period.as_ref().and_then(|p| p.timing.wake(now)))
+            .chain(self.form.as_ref().and_then(|f| f.timing.wake(now)))
             .min();
     }
 

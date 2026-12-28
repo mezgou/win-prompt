@@ -132,6 +132,49 @@ fn draw_adaptive_states() {
 }
 
 #[test]
+#[ignore = "renders native opacity layers at both form endpoints and through the fade"]
+fn form_fades_inside_the_visible_clip() {
+    use crate::render::Motion;
+    use std::time::Duration;
+
+    let _dispatcher = Dispatcher::new().unwrap();
+    let (_gpu, device) = graphics().unwrap();
+    let mut text = Text::new().unwrap();
+    let mut state = AppState::new(Some(Sample::Standard), false);
+    let compact = Layout::measure(&View::new(&state), &mut text).unwrap();
+    state.update(Event::Command(Command::Open), &[]);
+    let expanded = Layout::measure(&View::new(&state), &mut text).unwrap();
+
+    let mut motion = Motion::default();
+    motion.change_form(Duration::ZERO, compact, &expanded, true, (true, true));
+    for (time, range) in [
+        (0, 225..=255),
+        (30, 110..=145),
+        (60, 0..=80),
+        (120, 110..=145),
+        (180, 225..=255),
+        (220, 225..=255),
+    ] {
+        motion.sample(Duration::from_millis(time), true, None, None);
+        let shape = motion.shape(&expanded);
+        let size = (
+            (shape.width * 1.5).round() as i32,
+            (shape.height * 1.5).round() as i32,
+        );
+        let frame = Frame {
+            layout: &expanded,
+            size,
+            scale: 1.5,
+            motion: &motion,
+            focus: None,
+        };
+        let pixels = draw(&device, &frame, false).unwrap();
+        let peak = *pixels.iter().max().unwrap();
+        assert!(range.contains(&peak), "time={time} peak={peak}");
+    }
+}
+
+#[test]
 #[ignore = "measures the application icon in synthetic Direct2D frames"]
 fn app_icon_retains_its_edge_on_black() {
     use crate::render::layout::{Paint, Symbol};

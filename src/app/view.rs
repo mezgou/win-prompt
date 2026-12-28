@@ -154,6 +154,25 @@ impl View {
         view
     }
 
+    // Only the form and focus may change while the outgoing summary is kept
+    // for a fade. Never animate through a replacement account or new totals.
+    pub(crate) fn changes_form(&self, other: &Self) -> bool {
+        self.page == Page::Summary
+            && other.page == Page::Summary
+            && self.compact != other.compact
+            && self.sample == other.sample
+            && self.stale == other.stale
+            && self.service == other.service
+            && self.notice == other.notice
+            && self.local == other.local
+            && self.bucket == other.bucket
+            && self.restriction == other.restriction
+            && self.plan == other.plan
+            && self.limits == other.limits
+            && self.period == other.period
+            && self.usage == other.usage
+    }
+
     fn populate_sample(&mut self, sample: Sample) {
         use Block::*;
 
@@ -297,6 +316,29 @@ mod tests {
     use crate::app::preferences::{Operation, Outcome};
     use crate::app::{Binding, Event, Preferences};
     use crate::domain::account::{AccountKind, AccountSnapshot, Identity, Limits};
+
+    #[test]
+    fn only_a_matching_summary_can_survive_a_form_change() {
+        let mut state = AppState::new(Some(Sample::Standard), false);
+        let before = View::new(&state);
+        state.update(Event::Command(Command::Open), &[]);
+        let after = View::new(&state);
+        assert!(before.changes_form(&after));
+        assert!(after.changes_form(&before));
+
+        let mut changed = after.clone();
+        changed.usage = None;
+        assert!(!before.changes_form(&changed));
+        changed = after.clone();
+        changed.limits[0].remaining = None;
+        assert!(!before.changes_form(&changed));
+        changed = after.clone();
+        changed.page = Page::Account;
+        assert!(!before.changes_form(&changed));
+        changed = after;
+        changed.service = Service::ApiKey;
+        assert!(!before.changes_form(&changed));
+    }
 
     #[test]
     fn sample_is_explicit_and_period_changes_only_usage() {

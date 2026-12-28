@@ -43,6 +43,8 @@ pub(super) struct Device {
     d3d: ID3D11Device,
     compositor: Compositor,
     size: (i32, i32),
+    visible: (i32, i32),
+    radius: f32,
 }
 
 impl Device {
@@ -88,12 +90,14 @@ impl Device {
             images: Images::default(),
             d3d,
             compositor,
-            size: (1, 1),
+            size: (0, 0),
+            visible: (0, 0),
+            radius: 0.0,
         })
     }
 
     pub(super) fn present(&mut self, frame: &Frame<'_>, theme: &Theme) -> Result<()> {
-        let size = frame.size;
+        let size = frame.motion.surface(frame.size, frame.scale);
         // SAFETY: D3D and the interop surface are live, STA-owned objects. Resize
         // runs outside any drawing session and only accepts positive pixel sizes.
         unsafe {
@@ -107,17 +111,27 @@ impl Device {
                     X: size.0 as f32,
                     Y: size.1 as f32,
                 };
-                self.root.SetSize(pixels)?;
-                self.clip.SetSize(pixels)?;
                 self.sprite.SetSize(pixels)?;
                 self.size = size;
             }
         }
-        let radius = frame.layout.radius * frame.scale;
-        self.clip.SetCornerRadius(Vector2 {
-            X: radius,
-            Y: radius,
-        })?;
+        if self.visible != frame.size {
+            let visible = Vector2 {
+                X: frame.size.0 as f32,
+                Y: frame.size.1 as f32,
+            };
+            self.root.SetSize(visible)?;
+            self.clip.SetSize(visible)?;
+            self.visible = frame.size;
+        }
+        let radius = frame.motion.shape(frame.layout).radius * frame.scale;
+        if self.radius != radius {
+            self.clip.SetCornerRadius(Vector2 {
+                X: radius,
+                Y: radius,
+            })?;
+            self.radius = radius;
+        }
 
         let theme = Theme {
             glass: self
