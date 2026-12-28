@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
@@ -89,6 +90,81 @@ fn settings_are_created_replaced_and_read_with_a_hard_limit() {
 }
 
 #[test]
+fn a_checked_settings_handle_blocks_in_place_edits_and_replacement() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+    let path = fixture.path().join(SETTINGS);
+    let first = directory
+        .save_settings(SettingsStamp::Missing, b"saved")
+        .unwrap();
+
+    let checked = directory.check_settings(first).unwrap();
+    assert_eq!(checked.contents().unwrap(), Some(b"saved".as_slice()));
+    assert!(fs::write(&path, b"other").is_err());
+    assert!(fs::remove_file(&path).is_err());
+    assert!(directory.save_settings(first, b"other").is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    drop(checked);
+
+    fs::write(&path, b"other").unwrap();
+    assert!(directory.check_settings(first).is_err());
+    assert!(directory.save_settings(first, b"stale").is_err());
+    assert!(
+        directory
+            .save_settings(SettingsStamp::Missing, b"stale")
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"other");
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn same_length_edits_during_flush_and_identical_replacements_retire_the_stamp() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+    let root = fixture.path();
+    let original = directory
+        .save_settings(SettingsStamp::Missing, b"first")
+        .unwrap();
+    let result = files::publish(
+        &root,
+        SETTINGS,
+        || directory.replacement(original),
+        |file| {
+            file.write_all(b"stale")?;
+            fs::write(root.join(SETTINGS), b"other")
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(root.join(SETTINGS)).unwrap(), b"other");
+
+    let current = directory.settings().unwrap().stamp;
+    let replacement = directory.save_settings(current, b"other").unwrap();
+    assert!(current != replacement);
+    assert!(directory.save_settings(current, b"stale").is_err());
+    assert_eq!(fs::read(root.join(SETTINGS)).unwrap(), b"other");
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+}
+
+#[test]
+fn oversized_recovery_is_bounded_and_specific_to_one_file() {
+    let fixture = Fixture::new();
+    let directory = fixture.directory();
+    let path = fixture.path().join(SETTINGS);
+    let size = SETTINGS_LIMIT as u64 + 1;
+    File::create(&path).unwrap().set_len(size).unwrap();
+    let stamp = directory.settings().unwrap().stamp;
+    assert!(matches!(stamp, SettingsStamp::Oversized(_, len, _) if len == size));
+
+    File::create(&path).unwrap().set_len(size * 2).unwrap();
+    assert!(directory.save_settings(stamp, b"defaults").is_err());
+    assert_eq!(fs::metadata(&path).unwrap().len(), size * 2);
+    let reviewed = directory.settings().unwrap().stamp;
+    directory.save_settings(reviewed, b"defaults").unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"defaults");
+}
+
+#[test]
 fn failed_write_or_racing_first_create_preserves_original_and_removes_only_its_temp() {
     let fixture = Fixture::new();
     let directory = fixture.directory();
@@ -96,11 +172,22 @@ fn failed_write_or_racing_first_create_preserves_original_and_removes_only_its_t
     directory.write_settings(b"first").unwrap();
     fs::write(root.join("other.tmp"), b"keep").unwrap();
 
-    let failed: io::Result<()> = files::publish(&root, SETTINGS, true, |file| {
-        file.write_all(b"partial")?;
-        Err(io::ErrorKind::StorageFull.into())
-    });
-    let race = files::publish(&root, SETTINGS, false, |file| file.write_all(b"racing"));
+    let stamp = directory.settings().unwrap().stamp;
+    let failed: io::Result<()> = files::publish(
+        &root,
+        SETTINGS,
+        || directory.replacement(stamp),
+        |file| {
+            file.write_all(b"partial")?;
+            Err(io::ErrorKind::StorageFull.into())
+        },
+    );
+    let race = files::publish(
+        &root,
+        SETTINGS,
+        || Ok(None),
+        |file| file.write_all(b"racing"),
+    );
 
     assert!(failed.is_err());
     assert!(race.is_err());
@@ -335,11 +422,17 @@ fn rejects_a_different_destination_even_if_it_has_private_permissions() {
     let root = fixture.path();
     directory.write_settings(b"first").unwrap();
 
-    let result = files::publish(&root, SETTINGS, true, |file| {
-        file.write_all(b"new")?;
-        fs::rename(root.join(SETTINGS), root.join("moved"))?;
-        fs::write(root.join(SETTINGS), b"other")
-    });
+    let stamp = directory.settings().unwrap().stamp;
+    let result = files::publish(
+        &root,
+        SETTINGS,
+        || directory.replacement(stamp),
+        |file| {
+            file.write_all(b"new")?;
+            fs::rename(root.join(SETTINGS), root.join("moved"))?;
+            fs::write(root.join(SETTINGS), b"other")
+        },
+    );
 
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(directory.read_settings().unwrap().unwrap(), b"other");
@@ -354,12 +447,18 @@ fn abrupt_exit_during_publication() {
         let path = PathBuf::from(path);
         assert!(path.starts_with(std::env::temp_dir()));
         assert_eq!(path.file_name().unwrap(), "private");
-        let _instance = Instance::at(&path).unwrap().unwrap();
-        let _: io::Result<()> = files::publish(&path, SETTINGS, true, |file| {
-            file.write_all(b"partial-synthetic")?;
-            file.sync_all()?;
-            std::process::exit(19);
-        });
+        let directory = Instance::at(&path).unwrap().unwrap().directory();
+        let stamp = directory.settings().unwrap().stamp;
+        let _: io::Result<()> = files::publish(
+            &path,
+            SETTINGS,
+            || directory.replacement(stamp),
+            |file| {
+                file.write_all(b"partial-synthetic")?;
+                file.sync_all()?;
+                std::process::exit(19);
+            },
+        );
         panic!("child publication did not run");
     }
 

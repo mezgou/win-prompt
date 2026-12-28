@@ -7,6 +7,20 @@ use crate::app::preferences::Problem;
 use crate::app::{AppState, Command};
 use crate::platform::local::Instance;
 
+impl Workers {
+    pub(in crate::runtime) fn isolated(directory: &Directory) -> Workers {
+        Workers::with_location(
+            directory.clone(),
+            |change| {
+                assert!(change.is_none());
+                Some(false)
+            },
+            || panic!("settings and private index work cannot resolve a Codex home"),
+        )
+        .unwrap()
+    }
+}
+
 fn round_trip(state: &mut AppState, workers: &mut Workers) {
     let start = Instant::now();
     loop {
@@ -97,7 +111,7 @@ fn late_source_failures_cannot_queue_writes_after_the_worker_closes() {
             let wait = deadline
                 .checked_duration_since(Instant::now())
                 .expect("worker stalled");
-            workers.signal().wait(None, Some(wait)).unwrap();
+            workers.signal().wait(None, None, Some(wait)).unwrap();
         }
 
         assert!(state.settled(), "save requested after shutdown");
@@ -211,7 +225,7 @@ fn until(state: &mut AppState, workers: &mut Workers, ready: impl Fn(&AppState) 
         let remaining = Duration::from_secs(8)
             .checked_sub(start.elapsed())
             .expect("lost worker or watch notification");
-        workers.signal().wait(None, Some(remaining)).unwrap();
+        workers.signal().wait(None, None, Some(remaining)).unwrap();
     }
 }
 
@@ -577,3 +591,4 @@ fn a_future_record_reaches_the_ui_without_more_writes_or_notifications() {
 }
 
 mod cleanup;
+mod preferences;

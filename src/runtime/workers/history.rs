@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
-use super::{Operation, Outcome, Preferences, Receiver, Reply, Sender, load, save, sources};
+use super::preferences::{AccountAccess, Changed, Settings, decode};
+use super::{Job, Operation, Outcome, Preferences, Receiver, Reply, Sender, sources};
 use crate::app::Event;
 use crate::app::history::{Observation, Plan, Ticket};
 use crate::domain::usage::{Digest, HistoryError};
@@ -24,6 +25,7 @@ const MAX_DELAY: Duration = Duration::from_secs(2);
 const MAX_PATHS: usize = 128;
 
 struct Follow {
+    generation: u64,
     plan: Plan,
     cancel: Arc<AtomicBool>,
 }
@@ -35,6 +37,7 @@ enum Directive {
 
 #[derive(Default)]
 pub(super) struct Shared {
+    pub(super) account: AccountAccess,
     desired: Mutex<Option<Directive>>,
     progress: Mutex<Option<Observation>>,
     closed: AtomicBool,
@@ -47,7 +50,7 @@ pub(super) struct Control {
 }
 
 impl Control {
-    pub(super) fn set(&mut self, commands: &Sender<Operation>, plan: Option<Plan>) {
+    pub(super) fn set(&mut self, commands: &Sender<Job>, generation: u64, plan: Option<Plan>) {
         let next = plan.as_ref().map(|plan| (plan.ticket, plan.refresh));
         if self
             .current
@@ -70,7 +73,11 @@ impl Control {
                 .map(|(_, _, flag)| flag)
                 .unwrap_or_default();
             self.current = Some((plan.ticket, plan.refresh, Arc::clone(&flag)));
-            Directive::Follow(Follow { plan, cancel: flag })
+            Directive::Follow(Follow {
+                generation,
+                plan,
+                cancel: flag,
+            })
         } else {
             Directive::Stop
         };
@@ -93,7 +100,7 @@ impl Control {
         slot.take().map(Event::UsageObserved)
     }
 
-    pub(super) fn close(&mut self, commands: &Sender<Operation>) {
+    pub(super) fn close(&mut self, commands: &Sender<Job>) {
         if let Some((_, _, flag)) = self.current.take() {
             flag.store(true, Ordering::Release);
         }
@@ -283,11 +290,11 @@ impl Scan {
 
 fn rebuild(
     directory: &Directory,
+    prefs: &Preferences,
     location: &impl Fn() -> io::Result<PathBuf>,
     previous: Digest,
     next: Digest,
 ) -> Result<(), HistoryError> {
-    let prefs = load(directory).map_err(|_| HistoryError::Unavailable)?;
     if !prefs.history_paused || prefs.history != Some(previous) {
         return Err(HistoryError::ScopeChanged);
     }
@@ -297,14 +304,16 @@ fn rebuild(
     clear_index(directory)
 }
 
+type IndexStatus = Result<bool, HistoryError>;
+
 /// Keep private index maintenance independent of Codex access. Preference
 /// acknowledgments always leave the worker before a potentially slow probe.
 #[derive(Default)]
 struct Maintenance {
     quarantine: Quarantine,
     refresh: bool,
-    cleared: Option<Result<bool, HistoryError>>,
-    reported: Option<Result<bool, HistoryError>>,
+    cleared: Option<IndexStatus>,
+    reported: Option<IndexStatus>,
 }
 
 impl Maintenance {
@@ -323,10 +332,9 @@ impl Maintenance {
         }
     }
 
-    fn clear(&mut self, directory: &Directory) -> bool {
-        let prefs = load(directory);
-        self.preferences(prefs.as_ref().ok());
-        if !prefs.is_ok_and(|prefs| prefs.pending_cleanup && prefs.history.is_none()) {
+    fn clear(&mut self, directory: &Directory, prefs: &Preferences) -> bool {
+        self.preferences(Some(prefs));
+        if !prefs.pending_cleanup || prefs.history.is_some() {
             return false;
         }
 
@@ -335,49 +343,56 @@ impl Maintenance {
         result.is_ok()
     }
 
-    fn update(&mut self, directory: &Directory) -> Option<Result<bool, HistoryError>> {
+    fn update(
+        &mut self,
+        directory: &Directory,
+        settings: &Settings,
+    ) -> Result<Option<IndexStatus>, Changed> {
         let status = if let Some(result) = self.cleared.take() {
             result
+        } else if let Some(result) = self.probe(directory, settings)? {
+            result
         } else {
-            self.probe(directory)?
+            return Ok(None);
         };
 
         if self.reported == Some(status) {
-            return None;
+            return Ok(None);
         }
         self.reported = Some(status);
 
-        Some(status)
+        Ok(Some(status))
     }
 
-    fn probe(&mut self, directory: &Directory) -> Option<Result<bool, HistoryError>> {
+    fn probe(
+        &mut self,
+        directory: &Directory,
+        settings: &Settings,
+    ) -> Result<Option<IndexStatus>, Changed> {
         let requested = std::mem::take(&mut self.refresh);
         let now = Timestamp::now();
         if !requested && self.quarantine.delay(now) != Some(Duration::ZERO) {
-            return None;
+            return Ok(None);
         }
 
-        // Recheck the latest persisted decision before expiry, including after
-        // a long sleep or an external replacement of the settings file.
-        let Ok(prefs) = load(directory) else {
-            *self = Self::default();
-            return None;
-        };
+        // A scheduled expiry belongs to the same decision as the initial probe.
+        let file = settings.active(directory)?;
+        let prefs = decode(&file).map_err(|_| Changed)?;
         if prefs.pending_cleanup {
             *self = Self::default();
-            return None;
+            return Ok(None);
         }
 
         let change = self.quarantine.check(directory, now);
         if prefs.history.is_some() {
             self.reported = None;
-            return None;
+            return Ok(None);
         }
         if !requested && change == Ok(false) {
-            return None;
+            return Ok(None);
         }
 
-        Some(change.and_then(|_| inspect_index(directory)))
+        Ok(Some(change.and_then(|_| inspect_index(directory))))
     }
 
     fn delay(&self) -> Option<Duration> {
@@ -385,116 +400,235 @@ impl Maintenance {
     }
 }
 
-pub(super) fn serve(
+struct Local<L, R> {
     directory: Directory,
-    inbox: Receiver<Operation>,
-    out: &Sender<Reply>,
-    shared: &Shared,
-    mut registration: impl FnMut(Option<bool>) -> Option<bool>,
-    location: impl Fn() -> io::Result<PathBuf>,
-) -> io::Result<()> {
-    let mut scan: Option<Scan> = None;
-    let mut maintenance = Maintenance::default();
-    while !shared.closed.load(Ordering::Acquire) {
+    location: L,
+    registration: R,
+    generation: u64,
+    settings: Settings,
+    scan: Option<Scan>,
+    maintenance: Maintenance,
+}
+
+impl<L, R> Local<L, R>
+where
+    L: Fn() -> io::Result<PathBuf>,
+    R: FnMut(Option<bool>) -> Option<bool>,
+{
+    fn follow(&mut self, follow: Follow, out: &Sender<Reply>) -> Result<(), Changed> {
+        if follow.generation != self.generation || follow.cancel.load(Ordering::Acquire) {
+            return Ok(());
+        }
+
+        let file = self.settings.active(&self.directory)?;
+        let prefs = decode(&file).map_err(|_| Changed)?;
+        if prefs.history_paused || prefs.history != Some(follow.plan.scope) {
+            return Err(Changed);
+        }
+
+        let ticket = follow.plan.ticket;
+        let result = if let Some(current) = &mut self.scan
+            && !current.cancelled()
+            && current.follow.plan.ticket.generation == ticket.generation
+        {
+            current.update(follow, &self.location)
+        } else {
+            drop(self.scan.take());
+            Scan::start(follow, &self.location, &self.directory).map(|new| self.scan = Some(new))
+        };
+        if let Err(error) = result {
+            self.scan = None;
+            self.maintenance.refresh |= error == HistoryError::RebuildRequired;
+            out.complete(Reply::HistoryFailed(ticket, error));
+        }
+        Ok(())
+    }
+
+    fn perform(
+        &mut self,
+        operation: Operation,
+        account: &AccountAccess,
+    ) -> Result<Outcome, Changed> {
+        let directory = &self.directory;
+        let outcome = match operation {
+            Operation::Read | Operation::Apply => {
+                let registered = (self.registration)(None);
+                let result = if operation == Operation::Read {
+                    self.settings.read(directory)
+                } else {
+                    Ok(self.settings.apply(directory)?)
+                };
+                let prefs = result.as_ref().ok();
+                self.maintenance.preferences(prefs);
+                account.set(
+                    prefs
+                        .and_then(|p| p.account)
+                        .map(|id| (self.generation, id)),
+                );
+                Outcome::Read(result, registered)
+            }
+            Operation::Review => Outcome::Reviewed(self.settings.review(directory)),
+            Operation::Save(prefs) => {
+                let saved = self.settings.save(directory, &prefs)?;
+                if saved {
+                    self.maintenance.preferences(Some(&prefs));
+                    account.set(prefs.account.map(|id| (self.generation, id)));
+                }
+                Outcome::Saved(saved)
+            }
+            Operation::Inspect(_) => {
+                let _file = self.settings.active(directory)?;
+                Outcome::Location(sources::inspect())
+            }
+            Operation::Folder(_) => {
+                let _file = self.settings.active(directory)?;
+                Outcome::Folder(
+                    (self.location)()
+                        .map_err(|_| HistoryError::ScopeChanged)
+                        .and_then(|path| sources::history_folder(&path)),
+                )
+            }
+            Operation::Startup(enabled) => {
+                let _file = self.settings.active(directory)?;
+                Outcome::Startup((self.registration)(Some(enabled)))
+            }
+            Operation::Rebuild { previous, next } => {
+                self.scan = None;
+                let file = self.settings.active(directory)?;
+                let prefs = decode(&file).map_err(|_| Changed)?;
+                let result = rebuild(directory, &prefs, &self.location, previous, next);
+                if result.is_ok() {
+                    self.maintenance = Maintenance::default();
+                }
+                Outcome::Rebuilt(result)
+            }
+            Operation::ClearIndex => {
+                self.scan = None;
+                let file = self.settings.active(directory)?;
+                let prefs = decode(&file).map_err(|_| Changed)?;
+                Outcome::Cleared(self.maintenance.clear(directory, &prefs))
+            }
+        };
+        Ok(outcome)
+    }
+
+    fn prepare(
+        &mut self,
+        inbox: &Receiver<Job>,
+        out: &Sender<Reply>,
+        shared: &Shared,
+    ) -> Result<bool, Changed> {
+        self.settings.observe(&self.directory)?;
         let request = shared
             .desired
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
         match request {
-            Some(Directive::Follow(follow)) if !follow.cancel.load(Ordering::Acquire) => {
-                let ticket = follow.plan.ticket;
-                let result = if let Some(current) = &mut scan
-                    && !current.cancelled()
-                    && current.follow.plan.ticket.generation == ticket.generation
-                {
-                    current.update(follow, &location)
-                } else {
-                    drop(scan.take());
-                    Scan::start(follow, &location, &directory).map(|new| scan = Some(new))
-                };
-                if let Err(error) = result {
-                    scan = None;
-                    maintenance.refresh |= error == HistoryError::RebuildRequired;
-                    out.complete(Reply::HistoryFailed(ticket, error));
-                }
-            }
-            Some(_) => scan = None,
+            Some(Directive::Follow(follow)) => self.follow(follow, out)?,
+            Some(Directive::Stop) => self.scan = None,
             None => {}
         }
 
-        while let Ok(operation) = inbox.try_recv() {
-            let outcome = match operation {
-                Operation::Inspect(_) => Outcome::Location(sources::inspect()),
-                Operation::Folder(_) => Outcome::Folder(
-                    location()
-                        .map_err(|_| HistoryError::ScopeChanged)
-                        .and_then(|path| sources::history_folder(&path)),
-                ),
-                Operation::Read => {
-                    let result = load(&directory);
-                    maintenance.preferences(result.as_ref().ok());
-                    Outcome::Read(result, registration(None))
-                }
-                Operation::Save(prefs) => {
-                    let saved = save(&directory, &prefs);
-                    if saved {
-                        maintenance.preferences(Some(&prefs));
-                    }
-                    Outcome::Saved(saved)
-                }
-                Operation::Startup(enabled) => Outcome::Startup(registration(Some(enabled))),
-                Operation::Rebuild { previous, next } => {
-                    drop(scan.take());
-                    let result = rebuild(&directory, &location, previous, next);
-                    if result.is_ok() {
-                        maintenance = Maintenance::default();
-                    }
-                    Outcome::Rebuilt(result)
-                }
-                Operation::ClearIndex => {
-                    drop(scan.take());
-                    Outcome::Cleared(maintenance.clear(&directory))
-                }
-            };
+        while let Ok(job) = inbox.try_recv() {
+            if job.generation != self.generation {
+                continue;
+            }
+
+            let outcome = self.perform(job.operation, &shared.account)?;
             if !out.complete(Reply::Preferences(outcome)) {
-                return Ok(());
+                return Ok(false);
             }
         }
 
         if shared.closed.load(Ordering::Acquire) {
-            break;
+            return Ok(false);
         }
-        if let Some(status) = maintenance.update(&directory)
-            && !out.complete(Reply::IndexStatus(status))
-        {
+        if let Some(status) = self.maintenance.update(&self.directory, &self.settings)? {
+            return Ok(out.complete(Reply::IndexStatus(status)));
+        }
+        Ok(true)
+    }
+
+    fn step(
+        &mut self,
+        inbox: &Receiver<Job>,
+        out: &Sender<Reply>,
+        shared: &Shared,
+    ) -> io::Result<()> {
+        let settings = self.settings.handle();
+        let Some(current) = &mut self.scan else {
+            inbox
+                .signal()
+                .wait(None, settings, self.maintenance.delay())?;
+            return Ok(());
+        };
+
+        if current.cancelled() {
+            self.scan = None;
+            return Ok(());
+        }
+        if let Err(error) = current.step(shared, out) {
+            let ticket = current.follow.plan.ticket;
+            self.scan = None;
+            if error == HistoryError::RebuildRequired {
+                let _ = self.directory.quarantine_index();
+                self.maintenance.refresh = true;
+            }
+            out.complete(Reply::HistoryFailed(ticket, error));
             return Ok(());
         }
 
-        if let Some(current) = &mut scan {
-            if current.cancelled() {
-                scan = None;
-                continue;
-            }
-            if let Err(error) = current.step(shared, out) {
-                let ticket = current.follow.plan.ticket;
-                scan = None;
-                if error == HistoryError::RebuildRequired {
-                    let _ = directory.quarantine_index();
-                    maintenance.refresh = true;
+        let timeout = current
+            .delay()
+            .into_iter()
+            .chain(self.maintenance.delay())
+            .min();
+        let history = current.watch.as_ref().map(Watch::handle);
+        if inbox.signal().wait(history, settings, timeout)? {
+            current.notified();
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn serve(
+    directory: Directory,
+    inbox: Receiver<Job>,
+    out: &Sender<Reply>,
+    shared: &Shared,
+    registration: impl FnMut(Option<bool>) -> Option<bool>,
+    location: impl Fn() -> io::Result<PathBuf>,
+) -> io::Result<()> {
+    let mut local = Local {
+        directory,
+        location,
+        registration,
+        generation: 0,
+        settings: Settings::default(),
+        scan: None,
+        maintenance: Maintenance::default(),
+    };
+
+    while !shared.closed.load(Ordering::Acquire) {
+        match local.prepare(&inbox, out, shared) {
+            Ok(false) => break,
+            Ok(true) => local.step(&inbox, out, shared)?,
+            Err(Changed) => {
+                // Invalidate queued commands even when a user action raced
+                // the notification. Only the UI that saw this reply can retry.
+                local.generation = local
+                    .generation
+                    .checked_add(1)
+                    .ok_or(io::ErrorKind::Other)?;
+                shared.account.set(None);
+                local.scan = None;
+                local.maintenance = Maintenance::default();
+                local.settings = Settings::default();
+                if !out.complete(Reply::SettingsChanged(local.generation)) {
+                    break;
                 }
-                out.complete(Reply::HistoryFailed(ticket, error));
-                continue;
             }
-            let timeout = current.delay().into_iter().chain(maintenance.delay()).min();
-            if inbox
-                .signal()
-                .wait(current.watch.as_ref().map(Watch::handle), timeout)?
-            {
-                current.notified();
-            }
-        } else {
-            inbox.signal().wait(None, maintenance.delay())?;
         }
     }
     Ok(())

@@ -1,0 +1,558 @@
+//! Public worker operations against a disposable settings file.
+
+use std::os::windows::fs::OpenOptionsExt;
+
+use super::*;
+use crate::app::preferences::{ReadError, SavedAccess, SavedHistory};
+
+const NEWER: &[u8] = br#"{"version":50,"new-data":"fixture-sentinel"}"#;
+
+fn authorized() -> Preferences {
+    Preferences {
+        account: Some(Binding {
+            home: [1; 32],
+            cli: [2; 32],
+        }),
+        history: Some([3; 32]),
+        ..Default::default()
+    }
+}
+
+fn next_reply(workers: &Workers) -> Reply {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(reply) = workers.replies.try_recv() {
+            return reply;
+        }
+
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .expect("worker stalled");
+        workers.signal().wait(None, None, Some(left)).unwrap();
+    }
+}
+
+// Read acknowledgements deliberately precede private index maintenance.
+// Simulate a separate writer that waits for the checked handle to close.
+fn external_edit(mut edit: impl FnMut() -> io::Result<()>) {
+    let start = Instant::now();
+    loop {
+        match edit() {
+            Ok(()) => return,
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+                assert!(start.elapsed() < Duration::from_secs(2), "{error}");
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("external edit failed: {error}"),
+        }
+    }
+}
+
+fn replace(directory: &Directory, prefs: &Preferences) {
+    let data = settings::encode(prefs).unwrap();
+    replace_bytes(directory, &data);
+}
+
+fn replace_bytes(directory: &Directory, data: &[u8]) {
+    let path = directory.settings_path();
+    let temp = path.with_file_name("external.tmp");
+    fs::write(&temp, data).unwrap();
+    external_edit(|| fs::rename(&temp, &path));
+}
+
+#[test]
+fn a_preference_edit_cannot_replace_newer_settings_or_restore_permissions() {
+    fixture("save-conflict", |directory| {
+        assert!(save(&directory, &authorized()));
+        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+        assert!(state.connection.bound.is_some());
+        assert!(state.history.plan().is_some());
+
+        replace_bytes(&directory, NEWER);
+        state.update(Event::Command(Command::Quiet), &[]);
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+
+        assert_eq!(load(&directory), Err(ReadError::Newer));
+        assert!(state.connection.bound.is_none());
+        assert!(state.history.plan().is_none());
+        assert_eq!(directory.read_settings().unwrap().unwrap(), NEWER);
+    });
+}
+
+#[test]
+fn an_old_confirmation_cannot_reset_a_different_settings_file() {
+    fixture("recover-conflict", |directory| {
+        directory.write_settings(b"{invalid").unwrap();
+        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+        assert_eq!(
+            state.persistence.problem,
+            Some(Problem::Read(ReadError::Invalid))
+        );
+
+        replace_bytes(&directory, NEWER);
+        state.update(Event::Command(Command::RecoverPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+
+        assert_eq!(load(&directory), Err(ReadError::Newer));
+        assert_eq!(directory.read_settings().unwrap().unwrap(), NEWER);
+    });
+}
+
+#[test]
+fn startup_registration_cannot_delay_publication_of_a_stale_grant() {
+    fixture("registration-race", |directory| {
+        assert!(save(&directory, &authorized()));
+        let replace = directory.clone();
+        let mut workers = Workers::with_startup(directory, move |change| {
+            assert!(change.is_none());
+            replace.write_settings(NEWER).unwrap();
+            Some(false)
+        })
+        .unwrap();
+
+        assert!(workers.submit(Operation::Read).is_some());
+        let reply = next_reply(&workers);
+        let start = Instant::now();
+        while !workers.shutdown() {
+            workers.drain();
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        assert!(matches!(
+            reply,
+            Reply::Preferences(Outcome::Read(Err(ReadError::Newer), _))
+        ));
+    });
+}
+
+#[test]
+fn conflicts_cancel_account_work_even_when_the_ui_is_not_draining() {
+    fixture("pending-account", |directory| {
+        assert!(save(&directory, &authorized()));
+        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+
+        // Hold the real query queue without starting Codex or consulting the user's profile.
+        let (queries, held) = mailbox::channel(mailbox::COMMANDS).unwrap();
+        workers.queries = Some(queries);
+        let request = state.connection.account.due(state.clock.now).unwrap();
+        let binding = state.connection.bound.unwrap();
+        assert!(workers.begin(request, binding));
+        let query = held.try_recv().unwrap();
+        state.update(Event::Started(request), &[]);
+        state.update(Event::Command(Command::Lock), &[]);
+        round_trip(&mut state, &mut workers);
+        assert!(!query.cancel.load(Ordering::Acquire));
+
+        replace_bytes(&directory, NEWER);
+        let changed = next_reply(&workers);
+        assert!(matches!(changed, Reply::SettingsChanged(_)));
+        let cancelled = query.cancel.load(Ordering::Acquire);
+        workers.active = None;
+        let restarted = workers.begin(request, binding);
+        assert!(workers.out.complete(changed));
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+
+        assert!(cancelled);
+        assert!(!restarted);
+        assert_eq!(state.persistence.problem, Some(Problem::Changed));
+        assert!(state.connection.account.active().is_none());
+        assert!(state.history.plan().is_none());
+    });
+}
+
+#[test]
+fn live_replacement_closes_the_index_until_the_exact_file_is_reviewed() {
+    with_history(|directory, home, file| {
+        fs::write(&file, record(1)).unwrap();
+        let db = directory.database().unwrap();
+        let mut workers = local_worker(directory.clone(), &home);
+        let mut state = AppState::default();
+        allow(&mut state, &mut workers);
+        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        let previous = state.history.latest.take().unwrap();
+        let ticket = previous.ticket;
+
+        // Same bytes under a new file ID. No UI command triggers the detection.
+        let prefs = state.prefs.clone();
+        let started = Instant::now();
+        replace(&directory, &prefs);
+        until(&mut state, &mut workers, |s| {
+            s.persistence.problem == Some(Problem::Changed)
+        });
+        println!(
+            "External replacement to source shutdown in {:?}",
+            started.elapsed()
+        );
+        assert!(state.history.plan().is_none());
+        assert!(state.history.latest.is_none());
+        assert!(!state.may_clear_history() && !state.may_enable_history());
+
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(db)
+            .unwrap();
+        state.update(Event::Command(Command::ReloadPreferences), &[]);
+        until(&mut state, &mut workers, AppState::settled);
+        assert_eq!(state.persistence.reviewed(), Some((&prefs).into()));
+        assert!(state.history.plan().is_none());
+        assert!(!state.persistence.writable());
+        drop(held);
+
+        state.update(Event::Command(Command::ConfirmReload), &[]);
+        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        let active = state.history.plan().unwrap().ticket;
+        assert_ne!(active.generation, ticket.generation);
+        state.update(Event::UsageObserved(previous), &[]);
+        state.update(
+            Event::HistoryFailed(ticket, HistoryError::ScopeChanged),
+            &[],
+        );
+        assert_eq!(state.history.latest.as_ref().unwrap().ticket, active);
+        assert_eq!(state.prefs, prefs);
+        stop(workers);
+    });
+}
+
+#[test]
+fn missing_settings_are_observed_and_a_preview_is_never_an_account_grant() {
+    fixture("review", |directory| {
+        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut state = AppState::default();
+        until(&mut state, &mut workers, AppState::settled);
+        let mut next = Preferences {
+            account: authorized().account,
+            ..Default::default()
+        };
+        replace(&directory, &next);
+        until(&mut state, &mut workers, |s| {
+            s.persistence.problem.is_some()
+        });
+        assert_eq!(state.persistence.problem, Some(Problem::Changed));
+
+        for action in [
+            Command::RetryPreferences,
+            Command::RecoverPreferences,
+            Command::Refresh,
+            Command::ConfirmReload,
+            Command::Startup,
+        ] {
+            state.update(Event::Command(action), &[]);
+            assert!(state.pending().is_none());
+            assert!(state.connection.bound.is_none());
+        }
+
+        state.update(Event::Command(Command::ReloadPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.persistence.reviewed(), Some((&next).into()));
+        assert!(state.connection.bound.is_none());
+        assert!(state.connection.account.due(state.clock.now).is_none());
+
+        // Identical disclosure, different file. Queue the user's answer before
+        // draining the second notification. The first approval cannot cross over.
+        next.locked = true;
+        replace(&directory, &next);
+        state.update(Event::Command(Command::ConfirmReload), &[]);
+        assert_eq!(state.pending(), Some(Operation::Apply));
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.persistence.problem, Some(Problem::Changed));
+        assert!(state.connection.bound.is_none());
+        assert_eq!(state.persistence.reviewed(), None);
+
+        state.update(Event::Command(Command::ReloadPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        state.update(Event::Command(Command::ConfirmReload), &[]);
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.prefs, next);
+        assert_eq!(state.connection.bound, next.account);
+        assert_eq!(load(&directory), Ok(next));
+        stop(workers);
+    });
+}
+
+#[test]
+fn deletion_reloads_defaults_without_writing_a_new_file() {
+    fixture("missing", |directory| {
+        let path = directory.settings_path();
+        assert!(save(&directory, &authorized()));
+        let mut workers = Workers::isolated(&directory);
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+        let old = state.connection.account.due(state.clock.now).unwrap();
+        state.update(Event::Started(old), &[]);
+        state.update(Event::Command(Command::DisableHistory), &[]);
+
+        external_edit(|| fs::remove_file(&path));
+        until(&mut state, &mut workers, |s| {
+            s.persistence.problem.is_some()
+        });
+        assert_eq!(state.persistence.problem, Some(Problem::Changed));
+        assert!(state.connection.bound.is_none() && state.history.plan().is_none());
+        state.update(Event::Command(Command::ConfirmRemoval), &[]);
+        state.update(Event::Observed(old, Err(Failure::HomeChanged).into()), &[]);
+        assert!(!state.prefs.pending_cleanup);
+        assert!(!state.connection.home_changed);
+
+        state.update(Event::Command(Command::ReloadPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.persistence.reviewed(), Some(SavedAccess::Missing));
+        state.update(Event::Command(Command::ConfirmReload), &[]);
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+
+        assert_eq!(state.prefs, Preferences::default());
+        assert!(state.persistence.writable());
+        assert!(!path.exists());
+    });
+}
+
+#[test]
+fn pending_cleanup_waits_for_explicit_reload_before_removing_data() {
+    fixture("pending-preview", |directory| {
+        let path = directory.database().unwrap().with_file_name("index.key");
+        fs::write(&path, "private-sentinel").unwrap();
+        let mut workers = Workers::isolated(&directory);
+        let mut state = AppState::default();
+        until(&mut state, &mut workers, |s| s.history.residual.is_some());
+
+        let pending = Preferences {
+            pending_cleanup: true,
+            ..Default::default()
+        };
+        replace(&directory, &pending);
+        until(&mut state, &mut workers, |s| {
+            s.persistence.problem.is_some()
+        });
+        state.update(Event::Command(Command::ReloadPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        assert_eq!(
+            state.persistence.reviewed(),
+            Some(SavedAccess::Saved {
+                account: false,
+                history: SavedHistory::Cleanup
+            })
+        );
+        assert!(!state.prefs.pending_cleanup && path.exists());
+
+        state.update(Event::Command(Command::ConfirmReload), &[]);
+        round_trip(&mut state, &mut workers);
+        assert!(!path.exists());
+        assert_eq!(load(&directory), Ok(Preferences::default()));
+        stop(workers);
+    });
+}
+
+#[test]
+fn a_replaced_cleanup_marker_invalidates_even_an_already_queued_removal() {
+    fixture("obsolete-removal", |directory| {
+        let path = directory.database().unwrap().with_file_name("index.key");
+        fs::write(&path, "private-sentinel").unwrap();
+        let marker = Preferences {
+            pending_cleanup: true,
+            ..Default::default()
+        };
+        assert!(save(&directory, &marker));
+        let mut workers = Workers::isolated(&directory);
+        assert!(workers.submit(Operation::Read).is_some());
+        assert!(matches!(
+            next_reply(&workers),
+            Reply::Preferences(Outcome::Read(Ok(_), _))
+        ));
+
+        replace(&directory, &marker);
+        assert!(workers.submit(Operation::ClearIndex).is_some());
+        let changed = next_reply(&workers);
+        assert!(matches!(changed, Reply::SettingsChanged(_)));
+        assert!(workers.out.complete(changed));
+        assert!(matches!(
+            workers.drain().as_slice(),
+            [Event::Completed(Outcome::Changed)]
+        ));
+
+        assert!(workers.submit(Operation::Review).is_some());
+        assert!(matches!(
+            next_reply(&workers),
+            Reply::Preferences(Outcome::Reviewed(Ok(_)))
+        ));
+        stop(workers);
+        assert_eq!(fs::read_to_string(path).unwrap(), "private-sentinel");
+        assert_eq!(load(&directory), Ok(marker));
+    });
+}
+
+#[test]
+fn temporary_read_failure_requires_a_fresh_preview_and_never_offers_reset() {
+    fixture("locked-read", |directory| {
+        let prefs = Preferences {
+            account: authorized().account,
+            ..Default::default()
+        };
+        assert!(save(&directory, &prefs));
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(directory.settings_path())
+            .unwrap();
+        let mut workers = Workers::isolated(&directory);
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+
+        assert_eq!(
+            state.persistence.problem,
+            Some(Problem::Read(ReadError::Unreadable))
+        );
+        state.update(Event::Command(Command::RecoverPreferences), &[]);
+        assert!(state.settled());
+        state.update(Event::Command(Command::ReloadPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        assert!(state.persistence.can_reload());
+        assert!(state.persistence.reviewed().is_none());
+        assert!(state.connection.bound.is_none());
+
+        drop(held);
+        state.update(Event::Command(Command::ReloadPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.persistence.reviewed(), Some((&prefs).into()));
+        assert!(state.connection.bound.is_none());
+        state.update(Event::Command(Command::ConfirmReload), &[]);
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+
+        assert_eq!(state.connection.bound, prefs.account);
+        assert_eq!(load(&directory), Ok(prefs));
+    });
+}
+
+#[test]
+fn a_newer_file_found_on_reload_needs_a_separate_reset() {
+    fixture("reload-newer", |directory| {
+        let mut workers = Workers::with_startup(directory.clone(), |change| {
+            assert!(change.is_none());
+            Some(true)
+        })
+        .unwrap();
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+        replace_bytes(&directory, NEWER);
+        until(&mut state, &mut workers, |s| s.persistence.can_reload());
+
+        state.update(Event::Command(Command::ReloadPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        assert_eq!(
+            state.persistence.problem,
+            Some(Problem::Read(ReadError::Newer))
+        );
+        assert!(state.persistence.reviewed().is_none());
+        state.update(Event::Command(Command::ConfirmReload), &[]);
+        assert!(state.settled());
+        assert_eq!(directory.read_settings().unwrap().unwrap(), NEWER);
+
+        state.update(Event::Command(Command::RecoverPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+        assert_eq!(load(&directory), Ok(Preferences::default()));
+        assert_eq!(state.persistence.registered, Some(true));
+        assert!(state.connection.bound.is_none() && state.history.plan().is_none());
+    });
+}
+
+#[test]
+fn an_in_place_edit_of_the_same_length_retires_a_saved_account() {
+    use std::io::Write;
+
+    fixture("same-length", |directory| {
+        let mut prefs = Preferences {
+            account: authorized().account,
+            ..Default::default()
+        };
+        assert!(save(&directory, &prefs));
+        let mut workers = Workers::isolated(&directory);
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.connection.bound, prefs.account);
+
+        prefs.account.as_mut().unwrap().home = [9; 32];
+        let bytes = settings::encode(&prefs).unwrap();
+        let path = directory.settings_path();
+        assert_eq!(fs::metadata(&path).unwrap().len(), bytes.len() as u64);
+        external_edit(|| {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .write_all(&bytes)
+        });
+        until(&mut state, &mut workers, |s| {
+            s.persistence.problem.is_some()
+        });
+        assert_eq!(state.persistence.problem, Some(Problem::Changed));
+        assert!(state.connection.bound.is_none());
+        assert_eq!(load(&directory), Ok(prefs));
+        stop(workers);
+    });
+}
+
+#[test]
+fn recovery_after_a_busy_file_keeps_later_edits_separate() {
+    fixture("busy-reset", |directory| {
+        directory.write_settings(NEWER).unwrap();
+        let mut workers = Workers::isolated(&directory);
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+        let hold = directory.settings().unwrap();
+
+        state.update(Event::Command(Command::RecoverPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.persistence.problem, Some(Problem::Write));
+        assert!(!state.may_connect() && !state.may_enable_history());
+        assert_eq!(directory.read_settings().unwrap().unwrap(), NEWER);
+        let view = crate::app::view::View::new(&state);
+        assert_eq!(view.notice.action.unwrap().0, Command::RetryPreferences);
+        assert_eq!(view.local.action, view.notice.action);
+
+        drop(hold);
+        state.update(Event::Command(Command::Quiet), &[]);
+        state.update(Event::Command(Command::RetryPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+        assert!(state.persistence.writable());
+        assert!(state.prefs.quiet);
+        assert_eq!(load(&directory), Ok(state.prefs));
+    });
+}
+
+#[test]
+fn a_sharing_conflict_on_an_unchanged_file_keeps_save_retry_available() {
+    fixture("busy-settings", |directory| {
+        assert!(save(&directory, &Preferences::default()));
+        let mut workers = Workers::isolated(&directory);
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+        let hold = directory.settings().unwrap();
+
+        state.update(Event::Command(Command::Quiet), &[]);
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.persistence.problem, Some(Problem::Write));
+        assert_eq!(load(&directory), Ok(Preferences::default()));
+
+        drop(hold);
+        state.update(Event::Command(Command::RetryPreferences), &[]);
+        round_trip(&mut state, &mut workers);
+        stop(workers);
+        assert_eq!(state.persistence.problem, None);
+        assert!(load(&directory).unwrap().quiet);
+    });
+}
+
+#[cfg(test)]
+#[path = "../../../../tests/support/settings_benchmark.rs"]
+mod benchmark;

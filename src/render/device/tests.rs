@@ -395,6 +395,13 @@ fn draw_account_states() {
     capture("account-summary", &state);
     state.update(Event::Escape, &[]);
     capture("account-compact", &state);
+
+    state.update(Event::Completed(Outcome::Changed), &[]);
+    capture("settings-compact", &state);
+    state.update(Event::Command(Command::Open), &[]);
+    capture("settings-review", &state);
+    state.update(Event::Command(Command::Account), &[]);
+    capture("settings-account", &state);
 }
 
 fn draw(device: &ID2D1Device, frame: &Frame<'_>, contrast: bool) -> Result<Vec<u8>> {

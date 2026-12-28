@@ -136,6 +136,36 @@ fn notification(name: &str) -> Vec<u8> {
 }
 
 #[test]
+fn only_known_index_records_can_skip_the_settings_check() {
+    for path in index_names() {
+        assert!(!changes_settings(&notification(path)));
+    }
+
+    for path in [
+        "settings.json",
+        "SETTINGS.JSON",
+        "SETTIN~1.JSO",
+        "folder",
+        "usage.sqlite3:stream",
+        "usage.sqlite3-journal\0",
+    ] {
+        assert!(changes_settings(&notification(path)));
+    }
+    assert!(changes_settings(&[]));
+    assert!(changes_settings(&[0; 11]));
+    let mut unknown_action = notification("usage.sqlite3");
+    unknown_action[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(changes_settings(&unknown_action));
+
+    let mut batch = notification("usage.sqlite3-journal");
+    let offset = batch.len().next_multiple_of(4);
+    batch.resize(offset, 0);
+    batch[..4].copy_from_slice(&(offset as u32).to_le_bytes());
+    batch.extend_from_slice(&notification("settings.json"));
+    assert!(changes_settings(&batch));
+}
+
+#[test]
 fn malformed_or_empty_completions_never_become_paths() {
     let root = Path::new(r"C:\fixture\sessions");
     let mut hints = Vec::new();

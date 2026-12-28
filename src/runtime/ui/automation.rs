@@ -30,6 +30,7 @@ fn identifier(command: Option<Command>, order: usize) -> u32 {
         Some(Command::RetryPreferences) => 32,
         Some(Command::TokenSection) => 33,
         Some(Command::PriceSection) => 34,
+        Some(Command::ReloadPreferences) => 35,
         Some(Command::BucketPage(page)) => 1_000 + page as u32,
         Some(Command::ActivityPage(page)) => 3_000 + page as u32,
         Some(Command::Bucket(index)) => 10_000 + index as u32,

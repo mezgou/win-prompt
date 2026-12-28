@@ -8,6 +8,9 @@ mod usage;
 use super::{AppState, Command, Page};
 use crate::domain::period::Period;
 
+const RELOAD: (Command, &str) = (Command::ReloadPreferences, "Reload settings…");
+const RETRY_SAVE: (Command, &str) = (Command::RetryPreferences, "Retry saving settings");
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Sample {
     #[default]

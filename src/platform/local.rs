@@ -4,10 +4,11 @@ mod files;
 mod index;
 mod key;
 mod permissions;
+mod settings;
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io;
 use std::mem::DropGuard;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -24,6 +25,7 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKno
 use windows::core::{HSTRING, PCWSTR};
 
 pub(crate) use index::{IndexFiles, IndexStamp};
+pub(crate) use settings::{SettingsFile, SettingsStamp};
 
 const SETTINGS: &str = "settings.json";
 const SETTINGS_LIMIT: usize = 64 * 1024;
@@ -35,6 +37,10 @@ const SIDECARS: [&str; 3] = [
     "usage.sqlite3-wal",
     "usage.sqlite3-shm",
 ];
+
+pub(super) fn index_names() -> impl Iterator<Item = &'static str> {
+    [DATABASE, QUARANTINE].into_iter().chain(SIDECARS)
+}
 
 pub(crate) struct Instance(Directory);
 
@@ -104,22 +110,6 @@ impl Directory {
         Ok(path)
     }
 
-    /// Missing settings are distinct from an unreadable or oversized document.
-    pub(crate) fn read_settings(&self) -> io::Result<Option<Vec<u8>>> {
-        files::open(&self.root()?.join(SETTINGS))?
-            .map(|file| files::read(&file, SETTINGS_LIMIT))
-            .transpose()
-    }
-
-    /// The caller validates the schema and consent changes before committing.
-    pub(crate) fn write_settings(&self, data: &[u8]) -> io::Result<()> {
-        if data.len() > SETTINGS_LIMIT {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-
-        files::publish(self.root()?, SETTINGS, true, |file| file.write_all(data))
-    }
-
     /// Validate the database and SQLite's possible adjacent files before opening a connection.
     pub(crate) fn database(&self) -> io::Result<PathBuf> {
         let root = self.root()?;
@@ -145,13 +135,18 @@ impl Directory {
             return key::load(&file, &self.0.id);
         }
 
-        for name in [DATABASE, QUARANTINE].into_iter().chain(SIDECARS) {
+        for name in index_names() {
             if files::open(&root.join(name))?.is_some() {
                 return Err(io::ErrorKind::InvalidData.into());
             }
         }
 
-        files::publish(root, INDEX_KEY, false, |file| key::create(file, &self.0.id))
+        files::publish(
+            root,
+            INDEX_KEY,
+            || Ok(None),
+            |file| key::create(file, &self.0.id),
+        )
     }
 
     /// Isolate a closed, unusable index until cleanup or expiry. Never overwrite a quarantine.

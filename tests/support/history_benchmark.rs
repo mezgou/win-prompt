@@ -30,7 +30,7 @@ fn read_bytes() -> u64 {
     io_counters().ReadTransferCount
 }
 
-fn handles() -> u32 {
+pub(crate) fn handles() -> u32 {
     let mut count = 0;
     // SAFETY: the current process always exists while the stack output remains valid.
     unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count).unwrap() }

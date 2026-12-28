@@ -505,6 +505,162 @@ fn replacing_settings_requires_a_current_explicit_confirmation() {
 }
 
 #[test]
+fn reload_discloses_the_actual_effects_and_never_uses_an_old_answer() {
+    for outage in [false, true] {
+        for (access, copy, button) in [
+            (SavedAccess::Missing, "No settings file", "Use defaults"),
+            (
+                SavedAccess::Saved {
+                    account: false,
+                    history: SavedHistory::Off,
+                },
+                "Local history will be off",
+                "Reload settings",
+            ),
+            (
+                SavedAccess::Saved {
+                    account: true,
+                    history: SavedHistory::Paused,
+                },
+                "stay paused",
+                "Reload settings",
+            ),
+            (
+                SavedAccess::Saved {
+                    account: true,
+                    history: SavedHistory::Enabled,
+                },
+                "across accounts",
+                "Reload settings",
+            ),
+            (
+                SavedAccess::Saved {
+                    account: false,
+                    history: SavedHistory::Cleanup,
+                },
+                "cannot be undone",
+                "Reload and clear",
+            ),
+        ] {
+            let mut state = failed(Preferences::default());
+            state.update(Event::DrawingFailed(outage), &[]);
+            state.update(Event::Completed(Outcome::Changed), &[]);
+            let available = commands(&state);
+            assert!(available.contains(&Command::ReloadPreferences));
+            for blocked in [
+                Command::ConfirmReload,
+                Command::RecoverPreferences,
+                Command::RetryPreferences,
+                Command::Connect,
+                Command::EnableHistory,
+                Command::Startup,
+            ] {
+                assert!(!available.contains(&blocked));
+            }
+
+            choose(&mut state, Command::ReloadPreferences);
+            assert_eq!(state.pending(), Some(Operation::Review));
+            complete(&mut state, Outcome::Reviewed(Ok(access)));
+            let command = Command::ConfirmReload;
+            let prompt = Recovery {
+                revision: 3,
+                current: Question::confirmation(&state, command),
+            };
+            let question = prompt.current.as_ref().unwrap();
+            assert!(question.body.contains(copy));
+            assert!(question.body.contains("Unsaved changes"));
+            if let SavedAccess::Saved { account, .. } = access {
+                assert_eq!(question.body.contains("check your account"), account);
+                assert_eq!(question.body.contains("connection will be off"), !account);
+            }
+            assert_eq!(question.action, Some((command, button.to_owned())));
+            assert_eq!(prompt.answer(&state, 2, true), None);
+            assert_eq!(prompt.answer(&state, 3, true), Some(command));
+            assert_eq!(prompt.answer(&state, 3, false), Some(Command::Collapse));
+            assert!(state.pending().is_none());
+            assert!(!state.persistence.writable());
+
+            state.update(Event::DismissReload, &[]);
+            assert_eq!(prompt.answer(&state, 3, true), None);
+            choose(&mut state, command);
+            assert!(state.pending().is_none());
+            choose(&mut state, Command::ReloadPreferences);
+            complete(&mut state, Outcome::Reviewed(Ok(access)));
+            state.update(Event::Completed(Outcome::Changed), &[]);
+            assert_eq!(prompt.answer(&state, 3, true), None);
+            assert!(state.pending().is_none());
+        }
+    }
+}
+
+#[test]
+fn interruption_cancels_both_a_pending_reload_and_a_ready_question() {
+    for answered in [false, true] {
+        let mut state = failed(Preferences::default());
+        state.update(Event::Completed(Outcome::Changed), &[]);
+        choose(&mut state, Command::ReloadPreferences);
+        state.update(Event::Accepted(Operation::Review), &[]);
+        let review = || Event::Completed(Outcome::Reviewed(Ok(SavedAccess::Missing)));
+        if answered {
+            state.update(review(), &[]);
+            assert!(Question::confirmation(&state, Command::ConfirmReload).is_some());
+        }
+
+        for locked in [true, false] {
+            state.update(
+                Event::Desktop {
+                    observation: Desktop {
+                        locked,
+                        ..Default::default()
+                    },
+                    external_change: false,
+                },
+                &[],
+            );
+        }
+        if !answered {
+            state.update(review(), &[]);
+        }
+
+        assert!(Question::confirmation(&state, Command::ConfirmReload).is_none());
+        choose(&mut state, Command::ConfirmReload);
+        assert!(state.settled());
+        assert_eq!(state.persistence.problem, Some(Problem::Changed));
+        assert!(state.persistence.can_reload());
+    }
+}
+
+#[test]
+fn navigation_retires_an_unfinished_review_and_repeat_input_cannot_replace_it() {
+    for leave in [
+        Event::Escape,
+        Event::Command(Command::Back),
+        Event::Command(Command::Collapse),
+        Event::Command(Command::Open),
+        Event::Command(Command::Quiet),
+        Event::DismissReload,
+    ] {
+        let mut state = failed(Preferences::default());
+        state.update(Event::DrawingFailed(false), &[]);
+        state.update(Event::Completed(Outcome::Changed), &[]);
+        choose(&mut state, Command::Account);
+        choose(&mut state, Command::ReloadPreferences);
+        state.update(Event::Accepted(Operation::Review), &[]);
+        state.update(leave, &[]);
+        let review = || Outcome::Reviewed(Ok(SavedAccess::Missing));
+        state.update(Event::Completed(review()), &[]);
+        assert!(Question::confirmation(&state, Command::ConfirmReload).is_none());
+        assert!(state.settled());
+
+        choose(&mut state, Command::ReloadPreferences);
+        complete(&mut state, review());
+        choose(&mut state, Command::ReloadPreferences);
+        assert!(Question::confirmation(&state, Command::ConfirmReload).is_some());
+        assert!(state.settled());
+    }
+}
+
+#[test]
 fn a_queued_refresh_cannot_start_a_child_in_a_locked_session() {
     for observation in [
         Desktop {

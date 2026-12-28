@@ -71,6 +71,8 @@ pub(crate) enum Command {
     Startup,
     RetryPreferences,
     RecoverPreferences,
+    ReloadPreferences,
+    ConfirmReload,
     Exit,
 }
 
@@ -97,6 +99,7 @@ pub(crate) enum Event {
     Observed(Request, AccountRead),
     Accepted(Operation),
     Completed(Outcome),
+    DismissReload,
     Desktop {
         observation: Desktop,
         external_change: bool,
@@ -158,6 +161,7 @@ impl AppState {
     }
 
     fn end_visit(&mut self) {
+        self.persistence.dismiss_review();
         self.connection.dismiss();
         self.visit = false;
         self.page = Page::Summary;
@@ -170,6 +174,7 @@ impl AppState {
             return Effect::None;
         }
 
+        self.persistence.dismiss_review();
         self.visit = true;
         self.collapsed = false;
         // A nested history prompt returns to Usage first. Keep the summary
@@ -219,6 +224,10 @@ impl AppState {
 
     fn apply(&mut self, event: Event, tabs: &[Command]) -> Effect {
         use Command::*;
+
+        if matches!(event, Event::Escape | Event::Command(Back)) {
+            self.persistence.dismiss_review();
+        }
 
         match event {
             Event::Command(command)
@@ -288,20 +297,34 @@ impl AppState {
             Event::Command(BucketPage(page)) => self.browse_limits(page),
             Event::Command(ActivityPage(page)) => self.browse_activity(page),
             Event::Accepted(operation) => self.persistence.accepted(operation),
-            Event::Completed(outcome) => self.persistence.result(
-                outcome,
-                &mut self.prefs,
-                &mut self.connection,
-                &mut self.history,
-            ),
+            Event::Completed(outcome) => {
+                if let Err(problem) = self.persistence.result(
+                    outcome,
+                    &mut self.prefs,
+                    &mut self.connection,
+                    &mut self.history,
+                ) {
+                    self.stop_sources(problem);
+                }
+            }
             Event::Command(Startup) => self.persistence.toggle_startup(),
             Event::Command(RetryPreferences) => self.persistence.retry(),
             Event::Command(RecoverPreferences) => self.persistence.recover(&mut self.prefs),
+            Event::Command(ReloadPreferences) if !self.desktop.suppressed() => {
+                self.persistence.review()
+            }
+            Event::Command(ConfirmReload) if !self.desktop.suppressed() => {
+                self.persistence.confirm_reload()
+            }
+            Event::DismissReload => self.persistence.dismiss_review(),
             Event::Desktop {
                 observation,
                 external_change,
             } => {
                 self.desktop = observation;
+                if external_change {
+                    self.persistence.dismiss_review();
+                }
                 if observation.suppressed() {
                     self.held = None;
                     self.end_visit();

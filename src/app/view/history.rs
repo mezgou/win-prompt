@@ -13,10 +13,14 @@ fn status(state: &AppState) -> Notice {
     if let Some(problem) = state.persistence.problem
         && (!state.persistence.writable() || problem == Problem::Write)
     {
-        let retry = state
-            .persistence
-            .writable()
-            .then_some((Command::RetryPreferences, "Retry saving settings"));
+        if state.persistence.can_reload() {
+            return Notice::new("Local history is off", "—").with(
+                "WinPrompt won’t read history or clear its index during review.",
+                Some(super::RELOAD),
+            );
+        }
+
+        let retry = (problem == Problem::Write).then_some(super::RETRY_SAVE);
         return Notice::new("Settings unavailable", "—").with(problem.label(), retry);
     }
     if state.prefs.pending_cleanup {

@@ -3,6 +3,7 @@
 use super::allowance::{credits, name, when};
 use super::{AppState, Block, Command, Notice, Page, Service, View};
 use crate::app::connection::{BUCKETS_PER_PAGE, DAYS_PER_PAGE};
+use crate::app::preferences::Problem;
 use crate::domain::account::{AccountKind, Action, Cap, Failure};
 
 const SESSION: &str = "Use your installed Codex session to check your limits.";
@@ -50,7 +51,12 @@ fn notice(state: &AppState) -> Notice {
     if let Some(problem) = state.persistence.problem
         && !state.persistence.writable()
     {
-        return Notice::new("Settings unavailable", "Unavailable").with(problem.label(), None);
+        if state.persistence.can_reload() {
+            return Notice::new("Review settings", "Sources off")
+                .with(problem.label(), Some(super::RELOAD));
+        }
+        let retry = (problem == Problem::Write).then_some(super::RETRY_SAVE);
+        return Notice::new("Settings unavailable", "Unavailable").with(problem.label(), retry);
     }
     if state.prefs.account.is_none() {
         let title = if source.home_changed {
@@ -63,10 +69,8 @@ fn notice(state: &AppState) -> Notice {
     }
     if source.bound.is_none() {
         if let Some(problem) = state.persistence.problem {
-            return Notice::new("Connection not saved", "Not saved").with(
-                problem.label(),
-                Some((Command::RetryPreferences, "Retry saving settings")),
-            );
+            return Notice::new("Connection not saved", "Not saved")
+                .with(problem.label(), Some(super::RETRY_SAVE));
         }
         return Notice::new("Saving permission…", "Saving…");
     }
@@ -253,7 +257,9 @@ impl View {
         if let Some(plan) = &self.plan {
             self.details.push(Pair("Plan".into(), plan.clone()));
         }
-        if let Some(problem) = state.persistence.problem {
+        if let Some(problem) = state.persistence.problem
+            && self.notice.body != problem.label()
+        {
             self.details.push(Text(problem.label().into()));
         }
         if source.limits().is_none() || account.failure().is_some() {

@@ -3,7 +3,7 @@
 
 use super::connection::{Connection, Location};
 use super::history::{Folder, History};
-use super::{AppState, Preferences};
+use super::{AppState, Command, Page, Preferences};
 use crate::domain::account::Failure;
 use crate::domain::usage::{Digest, HistoryError};
 
@@ -17,6 +17,7 @@ pub(crate) enum ReadError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Problem {
     Read(ReadError),
+    Changed,
     Write,
     Startup,
     Worker,
@@ -28,6 +29,7 @@ impl Problem {
             Self::Read(ReadError::Newer) => "Settings require a newer version of WinPrompt.",
             Self::Read(ReadError::Invalid) => "Settings are damaged. Data sources are off.",
             Self::Read(ReadError::Unreadable) => "Couldn’t load settings. Data sources are off.",
+            Self::Changed => "Saved settings changed or became unavailable. Data sources are off.",
             Self::Write => "Couldn’t save preferences. Changes may be lost on exit.",
             Self::Startup => "Couldn’t change startup. Check Windows Startup Apps.",
             Self::Worker => "The local worker stopped. Restart WinPrompt to retry.",
@@ -35,9 +37,56 @@ impl Problem {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SavedHistory {
+    Off,
+    Paused,
+    Enabled,
+    Cleanup,
+}
+
+/// Disclose the effects of reloading without adopting the candidate's grants.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SavedAccess {
+    Missing,
+    Saved {
+        account: bool,
+        history: SavedHistory,
+    },
+}
+
+impl From<&Preferences> for SavedAccess {
+    fn from(prefs: &Preferences) -> Self {
+        let history = if prefs.pending_cleanup {
+            SavedHistory::Cleanup
+        } else if prefs.history_paused {
+            SavedHistory::Paused
+        } else if prefs.history.is_some() {
+            SavedHistory::Enabled
+        } else {
+            SavedHistory::Off
+        };
+        Self::Saved {
+            account: prefs.account.is_some(),
+            history,
+        }
+    }
+}
+
+#[derive(Default)]
+enum Reload {
+    #[default]
+    Idle,
+    Requested,
+    Ready(SavedAccess),
+    Confirmed,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Operation {
     Read,
+    Review,
+    Apply,
     Save(Box<Preferences>),
     Startup(bool),
     Inspect(u64),
@@ -48,6 +97,8 @@ pub(crate) enum Operation {
 
 pub(crate) enum Outcome {
     Read(Result<Preferences, ReadError>, Option<bool>),
+    Reviewed(Result<SavedAccess, ReadError>),
+    Changed,
     Saved(bool),
     Startup(Option<bool>),
     Location(Result<Location, Failure>),
@@ -64,7 +115,8 @@ pub(crate) struct Persistence {
     pub(crate) problem: Option<Problem>,
     pub(crate) registered: Option<bool>,
     want_startup: Option<bool>,
-    force: bool,
+    restoring: bool,
+    reload: Reload,
 }
 
 impl Persistence {
@@ -73,7 +125,7 @@ impl Persistence {
     }
 
     pub(crate) fn loading(&self) -> bool {
-        self.acknowledged.is_none() && self.problem.is_none()
+        self.acknowledged.is_none() && self.problem.is_none() && !self.restoring
     }
 
     pub(crate) fn writable(&self) -> bool {
@@ -90,7 +142,44 @@ impl Persistence {
     }
 
     pub(super) fn retry(&mut self) {
-        if !matches!(self.problem, Some(Problem::Worker)) {
+        if matches!(self.problem, Some(Problem::Write | Problem::Startup)) {
+            self.problem = None;
+        }
+    }
+
+    pub(crate) fn can_reload(&self) -> bool {
+        matches!(
+            self.problem,
+            Some(Problem::Changed | Problem::Read(ReadError::Unreadable))
+        )
+    }
+
+    pub(crate) fn reviewed(&self) -> Option<SavedAccess> {
+        match self.reload {
+            Reload::Ready(access) => Some(access),
+            _ => None,
+        }
+    }
+
+    pub(super) fn review(&mut self) {
+        if self.can_reload() && self.sending.is_none() && matches!(self.reload, Reload::Idle) {
+            self.reload = Reload::Requested;
+        }
+    }
+
+    pub(crate) fn reviewing(&self) -> bool {
+        matches!(self.reload, Reload::Requested | Reload::Ready(_))
+    }
+
+    pub(super) fn dismiss_review(&mut self) {
+        if self.reviewing() {
+            self.reload = Reload::Idle;
+        }
+    }
+
+    pub(super) fn confirm_reload(&mut self) {
+        if self.reviewed().is_some() {
+            self.reload = Reload::Confirmed;
             self.problem = None;
         }
     }
@@ -104,8 +193,8 @@ impl Persistence {
         }
 
         *prefs = Preferences::default();
-        self.acknowledged = Some(prefs.clone());
-        self.force = true;
+        self.acknowledged = None;
+        self.restoring = true;
         self.problem = None;
     }
 
@@ -115,7 +204,7 @@ impl Persistence {
         prefs: &mut Preferences,
         source: &mut Connection,
         history: &mut History,
-    ) {
+    ) -> Result<(), Problem> {
         let operation = self.sending.take();
         match (operation, outcome) {
             (Some(Operation::Folder(id)), Outcome::Folder(result)) => history.folder(id, result),
@@ -142,7 +231,19 @@ impl Persistence {
                     source.preview = Some(result);
                 }
             }
-            (Some(Operation::Read), Outcome::Read(result, registered)) => {
+            (Some(Operation::Review), Outcome::Reviewed(result)) => {
+                if matches!(self.reload, Reload::Requested) {
+                    match result {
+                        Ok(access) => self.reload = Reload::Ready(access),
+                        Err(error) => {
+                            self.reload = Reload::Idle;
+                            self.problem = Some(Problem::Read(error));
+                        }
+                    }
+                }
+            }
+            (Some(Operation::Read | Operation::Apply), Outcome::Read(result, registered)) => {
+                self.reload = Reload::Idle;
                 self.registered = registered;
                 match result {
                     Ok(loaded) => {
@@ -159,7 +260,7 @@ impl Persistence {
             }
             (Some(Operation::Save(saved)), Outcome::Saved(true)) => {
                 self.acknowledged = Some(*saved);
-                self.force = false;
+                self.restoring = false;
                 if self.problem == Some(Problem::Write) {
                     self.problem = None;
                 }
@@ -178,8 +279,10 @@ impl Persistence {
                     self.problem = Some(Problem::Startup);
                 }
             }
-            _ => self.problem = Some(Problem::Worker),
+            (_, Outcome::Changed) => return Err(Problem::Changed),
+            _ => return Err(Problem::Worker),
         }
+        Ok(())
     }
 
     pub(super) fn accepted(&mut self, operation: Operation) {
@@ -191,6 +294,31 @@ impl Persistence {
 }
 
 impl AppState {
+    /// Retire the entire old decision, including an accepted but unacknowledged
+    /// edit. Keep placement and visibility until a reviewed file takes over.
+    pub(super) fn stop_sources(&mut self, problem: Problem) {
+        self.persistence = Persistence {
+            // Windows owns the startup entry. Preserve its last observation
+            // for a reset. A successful reload samples it again.
+            registered: self.persistence.registered,
+            problem: Some(problem),
+            ..Default::default()
+        };
+        self.disconnect();
+        self.connection.home_changed = false;
+        self.prefs.history = None;
+        self.prefs.history_paused = false;
+        self.prefs.pending_cleanup = false;
+        self.history.cleanup_failed = false;
+        self.history.rebuild = None;
+        self.history.problem = None;
+
+        self.held = None;
+        self.page = Page::Summary;
+        self.opener = None;
+        self.focus = self.visit.then_some(Command::Account);
+    }
+
     pub(crate) fn settled(&self) -> bool {
         self.persistence.sending.is_none() && self.pending().is_none()
     }
@@ -199,6 +327,17 @@ impl AppState {
         let writes = &self.persistence;
         if self.sample.is_some() || writes.sending.is_some() {
             return None;
+        }
+        if matches!(writes.reload, Reload::Requested) {
+            return Some(Operation::Review);
+        }
+        if matches!(writes.reload, Reload::Confirmed) {
+            return Some(Operation::Apply);
+        }
+        // A reset authorizes defaults only. Edits made while the replacement
+        // is pending can be saved after that exact write succeeds.
+        if writes.restoring && writes.problem.is_none() {
+            return Some(Operation::Save(Box::default()));
         }
         if writes.loading() {
             return Some(Operation::Read);
@@ -210,7 +349,7 @@ impl AppState {
         if let Some(enabled) = writes.want_startup {
             return Some(Operation::Startup(enabled));
         }
-        if writes.force || writes.acknowledged.as_ref() != Some(&self.prefs) {
+        if writes.acknowledged.as_ref() != Some(&self.prefs) {
             return Some(Operation::Save(Box::new(self.prefs.clone())));
         }
         if self.prefs.pending_cleanup && !self.history.cleanup_failed {
@@ -322,6 +461,28 @@ mod tests {
     }
 
     #[test]
+    fn an_unmatched_completion_retires_both_sources() {
+        let mut state = loaded(
+            Preferences {
+                account: Some(crate::app::Binding {
+                    home: [1; 32],
+                    cli: [2; 32],
+                }),
+                history: Some([3; 32]),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(state.connection.bound.is_some() && state.history.plan().is_some());
+
+        state.update(Event::Completed(Outcome::Saved(true)), &[]);
+        assert_eq!(state.persistence.problem, Some(Problem::Worker));
+        assert!(state.connection.bound.is_none() && state.history.plan().is_none());
+        assert!(state.persistence.persisted().is_none());
+        assert!(state.settled());
+    }
+
+    #[test]
     fn recovery_is_the_only_way_to_replace_a_newer_or_invalid_file() {
         for error in [ReadError::Invalid, ReadError::Newer] {
             let mut state = AppState::default();
@@ -339,6 +500,35 @@ mod tests {
             state.update(Event::Command(Command::RecoverPreferences), &[]);
             submit(&mut state, Operation::Save(Box::default()));
         }
+    }
+
+    #[test]
+    fn recovery_persists_only_reviewed_defaults_before_later_edits() {
+        let mut state = AppState::default();
+        submit(&mut state, Operation::Read);
+        state.update(
+            Event::Completed(Outcome::Read(Err(ReadError::Invalid), Some(false))),
+            &[],
+        );
+        state.update(Event::Command(Command::RecoverPreferences), &[]);
+        submit(&mut state, Operation::Save(Box::default()));
+        state.update(Event::Completed(Outcome::Saved(false)), &[]);
+
+        state.update(Event::Command(Command::Quiet), &[]);
+        state.update(Event::Command(Command::Startup), &[]);
+        assert!(!state.persistence.writable());
+        assert!(state.persistence.persisted().is_none());
+        assert!(state.settled());
+        state.update(Event::Command(Command::RetryPreferences), &[]);
+        submit(&mut state, Operation::Save(Box::default()));
+        state.update(Event::Completed(Outcome::Saved(true)), &[]);
+
+        assert!(state.persistence.writable());
+        assert!(state.prefs.quiet);
+        assert_eq!(
+            state.pending(),
+            Some(Operation::Save(Box::new(state.prefs.clone())))
+        );
     }
 
     #[test]

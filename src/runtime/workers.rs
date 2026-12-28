@@ -1,6 +1,7 @@
 //! Worker ownership lives outside native callbacks. Shutdown keeps pumping the UI.
 
 mod history;
+mod preferences;
 
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -26,12 +27,18 @@ use crate::storage::settings;
 
 enum Reply {
     Preferences(Outcome),
+    SettingsChanged(u64),
     IndexStatus(Result<bool, HistoryError>),
     Usage(Observation),
     HistoryFailed(Ticket, HistoryError),
     Account(Request, AccountRead),
     SyncStopped,
     Stopped(bool),
+}
+
+struct Job {
+    generation: u64,
+    operation: Operation,
 }
 
 struct Query {
@@ -41,7 +48,8 @@ struct Query {
 }
 
 pub(super) struct Workers {
-    commands: Option<Sender<Operation>>,
+    commands: Option<Sender<Job>>,
+    generation: u64,
     replies: Receiver<Reply>,
     local: Option<JoinHandle<()>>,
     history: history::Control,
@@ -92,10 +100,12 @@ impl Workers {
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     history::serve(directory, inbox, &out, &shared, registration, location)
                 }));
+                shared.account.set(None);
                 out.complete(Reply::Stopped(matches!(result, Ok(Ok(())))));
             })?;
         Ok(Self {
             commands: Some(commands),
+            generation: 0,
             history,
             replies,
             local: Some(local),
@@ -122,7 +132,7 @@ impl Workers {
 
     pub(super) fn history(&mut self, plan: Option<Plan>) {
         if let Some(commands) = &self.commands {
-            self.history.set(commands, plan);
+            self.history.set(commands, self.generation, plan);
         }
     }
 
@@ -140,11 +150,21 @@ impl Workers {
 
     /// There is only one operation in flight, including while cancellation drains.
     pub(super) fn begin(&mut self, request: Request, binding: Binding) -> bool {
+        if !self.idle() {
+            return false;
+        }
+        let Some(cancel) = self
+            .history
+            .shared
+            .account
+            .reserve(self.generation, binding)
+        else {
+            return false;
+        };
         if self.queries.is_none() && self.start_sync().is_err() {
             return false;
         }
 
-        let cancel = Arc::new(AtomicBool::new(false));
         let query = Query {
             request,
             binding,
@@ -166,7 +186,11 @@ impl Workers {
     }
 
     pub(super) fn submit(&self, operation: Operation) -> Option<Event> {
-        match self.commands.as_ref()?.try_send(operation.clone()) {
+        let job = Job {
+            generation: self.generation,
+            operation: operation.clone(),
+        };
+        match self.commands.as_ref()?.try_send(job) {
             Ok(()) => Some(Event::Accepted(operation)),
             Err(TrySendError::Full(_)) => None,
             Err(TrySendError::Disconnected(_)) => Some(Event::Completed(Outcome::Failed)),
@@ -207,6 +231,10 @@ impl Workers {
                 }
                 Reply::Usage(result) => events.push(Event::UsageObserved(result)),
                 Reply::Preferences(outcome) => events.push(Event::Completed(outcome)),
+                Reply::SettingsChanged(generation) => {
+                    self.generation = generation;
+                    events.push(Event::Completed(Outcome::Changed));
+                }
                 Reply::IndexStatus(status) => {
                     if self.commands.is_some() {
                         events.push(Event::IndexStatus(status));
@@ -255,15 +283,12 @@ fn serve_account(inbox: Receiver<Query>, out: &Sender<Reply>) {
     }
 }
 
+#[cfg(test)]
 fn load(directory: &Directory) -> Result<Preferences, ReadError> {
-    match directory.read_settings() {
-        Ok(Some(bytes)) => settings::decode(&bytes),
-        Ok(None) => Ok(Preferences::default()),
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(ReadError::Invalid),
-        Err(_) => Err(ReadError::Unreadable),
-    }
+    preferences::decode(&directory.settings().map_err(|_| ReadError::Unreadable)?)
 }
 
+#[cfg(test)]
 fn save(directory: &Directory, prefs: &Preferences) -> bool {
     settings::encode(prefs).is_some_and(|bytes| directory.write_settings(&bytes).is_ok())
 }

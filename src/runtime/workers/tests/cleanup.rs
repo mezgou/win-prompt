@@ -2,15 +2,6 @@
 
 use super::*;
 
-fn isolated(directory: &Directory) -> Workers {
-    Workers::with_location(
-        directory.clone(),
-        |_| Some(false),
-        || panic!("index maintenance must not resolve a Codex home"),
-    )
-    .unwrap()
-}
-
 fn receive(workers: &mut Workers, minimum: usize) -> Vec<Event> {
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut replies = Vec::new();
@@ -23,7 +14,7 @@ fn receive(workers: &mut Workers, minimum: usize) -> Vec<Event> {
         let left = deadline
             .checked_duration_since(Instant::now())
             .expect("worker stalled");
-        workers.signal().wait(None, Some(left)).unwrap();
+        workers.signal().wait(None, None, Some(left)).unwrap();
     }
 }
 
@@ -40,7 +31,7 @@ fn missing_settings_report_an_orphan_after_read_and_after_authorized_removal() {
     fixture("orphan", |directory| {
         let path = directory.database().unwrap().with_file_name("index.key");
         fs::write(&path, b"synthetic unreadable key").unwrap();
-        let mut workers = isolated(&directory);
+        let mut workers = Workers::isolated(&directory);
 
         let read = submit(&mut workers, Operation::Read, 2);
         assert!(matches!(
@@ -97,7 +88,7 @@ fn recovery_reports_preserved_files_and_never_adopts_a_newer_index() {
             .unwrap();
         let original = fs::read(&path).unwrap();
         directory.write_settings(br#"{"version":50}"#).unwrap();
-        let mut workers = isolated(&directory);
+        let mut workers = Workers::isolated(&directory);
 
         let read = submit(&mut workers, Operation::Read, 1);
         assert!(matches!(
@@ -143,7 +134,7 @@ fn an_active_scope_suppresses_orphan_status_and_shutdown_discards_a_late_result(
             ..Default::default()
         };
         assert!(save(&directory, &scoped));
-        let mut workers = isolated(&directory);
+        let mut workers = Workers::isolated(&directory);
 
         let read = submit(&mut workers, Operation::Read, 1);
         assert!(matches!(
@@ -194,14 +185,14 @@ fn quarantine_expiry_wakes_an_idle_worker_without_access_to_codex() {
             newer.write_settings(settings).unwrap();
             let (archive, key) = prepare(&directory);
             let (protected, retained_key) = prepare(&newer);
-            let mut control = isolated(&newer);
+            let mut control = Workers::isolated(&newer);
             let blocked = submit(&mut control, Operation::Read, 1);
             assert!(matches!(
                 blocked.as_slice(),
                 [Event::Completed(Outcome::Read(Err(ReadError::Newer), _))]
             ));
 
-            let mut worker = isolated(&directory);
+            let mut worker = Workers::isolated(&directory);
             let start = Instant::now();
             let read = submit(&mut worker, Operation::Read, 2);
             assert!(matches!(

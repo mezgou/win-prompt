@@ -107,16 +107,10 @@ pub(super) fn read(mut file: &File, limit: usize) -> io::Result<Vec<u8>> {
 pub(super) fn publish<T>(
     path: &Path,
     name: &str,
-    replace: bool,
+    replacement: impl FnOnce() -> io::Result<Option<File>>,
     write: impl FnOnce(&mut File) -> io::Result<T>,
 ) -> io::Result<T> {
     let destination = path.join(name);
-    let previous = if replace {
-        open(&destination)?.as_ref().map(identity).transpose()?
-    } else {
-        None
-    };
-
     let mut nonce = [0; 16];
     key::random(&mut nonce)?;
     let temp = path.join(format!(".{:032x}.tmp", u128::from_le_bytes(nonce)));
@@ -137,20 +131,22 @@ pub(super) fn publish<T>(
     let value = write(&mut file)?;
     file.sync_all()?;
 
-    if let Some(expected) = previous {
-        let current = open(&destination)?.ok_or(io::ErrorKind::NotFound)?;
-        if identity(&current)? != expected {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-    }
-
-    delete_on_close(&file, false)?;
-    rename(&file, &destination, previous.is_some())?;
+    rename(&file, &destination, || {
+        // Check after flushing and preparing the rename buffer. Hold the
+        // previous file until the last possible moment before replacement.
+        let current = replacement()?;
+        delete_on_close(&file, false)?;
+        Ok(current.is_some())
+    })?;
     drop(DropGuard::dismiss(file));
     Ok(value)
 }
 
-fn rename(file: &File, destination: &Path, replace: bool) -> io::Result<()> {
+fn rename(
+    file: &File,
+    destination: &Path,
+    replace: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<()> {
     let name = super::native_path(destination);
     if name.len() >= 32_768 {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -167,12 +163,20 @@ fn rename(file: &File, destination: &Path, replace: bool) -> io::Result<()> {
     // SAFETY: The zeroed, aligned buffer extends past the filename and its NUL.
     // The source handle has DELETE access. All storage outlives the synchronous rename.
     unsafe {
-        (*info).Anonymous.ReplaceIfExists = replace;
         (*info).FileNameLength = length as u32;
         let target = info
             .cast::<u8>()
             .add(offset_of!(FILE_RENAME_INFO, FileName));
         ptr::copy_nonoverlapping(name.as_ptr(), target.cast(), name.len());
+    }
+
+    // The destination cannot stay open through FileRenameInfo. The private
+    // instance lock serializes WinPrompt writers. A first creation must never
+    // replace a file that appears after validation.
+    let replace = replace()?;
+    // SAFETY: The prepared record is still live and the same handle owns the source.
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace;
         SetFileInformationByHandle(handle(file), FileRenameInfo, info.cast(), bytes as u32)?;
     }
     Ok(())
@@ -180,7 +184,7 @@ fn rename(file: &File, destination: &Path, replace: bool) -> io::Result<()> {
 
 pub(super) fn isolate(source: &Path, destination: &Path) -> io::Result<()> {
     if let Some(file) = checked(source, GENERIC_READ.0 | DELETE.0, 0)? {
-        rename(&file, destination, false)?;
+        rename(&file, destination, || Ok(false))?;
     }
     Ok(())
 }

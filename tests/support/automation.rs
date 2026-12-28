@@ -50,6 +50,7 @@ fn shared_retry_has_one_identity_and_one_tab_stop() -> Result<()> {
         for (command, id) in [
             (WidgetCommand::Refresh, 24),
             (WidgetCommand::RetryPreferences, 32),
+            (WidgetCommand::ReloadPreferences, 35),
         ] {
             view.notice.action = Some((command, "Retry"));
             view.local.action = Some((command, "Retry"));

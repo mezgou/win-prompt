@@ -2,6 +2,7 @@
 //! presentation differs. The worker still verifies the selected folder and CLI.
 
 use super::{Problem, ReadError, Ui};
+use crate::app::preferences::{SavedAccess, SavedHistory};
 use crate::app::view::{Block, View};
 use crate::app::{AppState, Binding, Command, Event, Page};
 use crate::domain::usage::Digest;
@@ -19,6 +20,7 @@ pub(super) struct Recovery {
 enum Subject {
     SignIn(Binding),
     Defaults(ReadError),
+    Reload(SavedAccess),
     Account(u64, Option<Binding>),
     History {
         inspection: (u64, u64),
@@ -76,6 +78,16 @@ impl Question {
                     action: Some((command, "Replace settings".into())),
                 })
             }
+            Command::ConfirmReload => {
+                let access = state.persistence.reviewed()?;
+                let (body, action) = reload_copy(access);
+                Some(Self {
+                    subject: Subject::Reload(access),
+                    title: "WinPrompt · Reload settings",
+                    body,
+                    action: Some((command, action.into())),
+                })
+            }
             _ => None,
         }
     }
@@ -84,6 +96,7 @@ impl Question {
         match self.subject {
             Subject::SignIn(_) => Some(Command::SignIn),
             Subject::Defaults(_) => Some(Command::RecoverPreferences),
+            Subject::Reload(_) => Some(Command::ConfirmReload),
             _ => None,
         }
     }
@@ -182,6 +195,44 @@ impl Question {
     }
 }
 
+fn reload_copy(access: SavedAccess) -> (String, &'static str) {
+    let warning = "Unsaved changes will be lost.";
+    let SavedAccess::Saved { account, history } = access else {
+        return (
+            format!(
+                "No settings file was found. Use defaults with both data sources off?\r\n\r\n{warning}"
+            ),
+            "Use defaults",
+        );
+    };
+
+    let account = if account {
+        "WinPrompt can check your account and limits through the saved Codex installation."
+    } else {
+        "The Codex connection will be off."
+    };
+    let (history, action) = match history {
+        SavedHistory::Off => ("Local history will be off.", "Reload settings"),
+        SavedHistory::Paused => ("Local history will stay paused.", "Reload settings"),
+        SavedHistory::Enabled => (
+            "WinPrompt can read local history across accounts in the saved Codex folder.",
+            "Reload settings",
+        ),
+        SavedHistory::Cleanup => (
+            concat!(
+                "Local history will be off. WinPrompt will resume removing its saved index ",
+                "and key. This cannot be undone. Codex files stay unchanged."
+            ),
+            "Reload and clear",
+        ),
+    };
+
+    (
+        format!("Use saved permissions?\r\n\r\n{account}\r\n\r\n{history}\r\n\r\n{warning}"),
+        action,
+    )
+}
+
 impl Recovery {
     fn answer(&self, state: &AppState, revision: usize, accepted: bool) -> Option<Command> {
         let current = self.current.as_ref()?;
@@ -231,6 +282,9 @@ impl Ui {
     }
 
     pub(super) fn dismiss_review(&mut self) {
+        if self.state.persistence.reviewing() {
+            self.dispatch(Event::DismissReload);
+        }
         self.recovery.current = None;
         self.host.dismiss_review();
     }
@@ -301,20 +355,22 @@ impl Ui {
             return;
         };
 
-        if self
+        if let Some(action) = self
             .recovery
             .current
             .as_ref()
             .and_then(Question::tray_action)
-            .is_some()
         {
-            self.dismiss_review();
             if accepted {
                 self.dispatch(Event::Command(command));
                 if command == Command::RecoverPreferences {
                     self.resolve_monitor();
                     self.resample();
                 }
+            }
+            self.dismiss_review();
+            if action == Command::ConfirmReload && self.state.presentation().interactive {
+                self.activate = !self.state.drawing_failed;
             }
             return;
         }

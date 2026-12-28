@@ -23,26 +23,28 @@ impl Signal {
         HANDLE(self.0.as_raw_handle())
     }
 
-    /// A command has priority over simultaneous file activity. The caller
-    /// keeps both handles live and drains them on their sole waiting thread.
+    /// Return true when the history watch needs draining. Check settings on
+    /// every wake, even if a command or a history append arrived concurrently.
     pub(crate) fn wait(
         &self,
-        directory: Option<BorrowedHandle<'_>>,
+        history: Option<BorrowedHandle<'_>>,
+        settings: Option<BorrowedHandle<'_>>,
         timeout: Option<Duration>,
     ) -> io::Result<bool> {
-        let mut handles = [self.raw(), HANDLE::default()];
-        let length = if let Some(watch) = directory {
-            handles[1] = HANDLE(watch.as_raw_handle());
-            2
-        } else {
-            1
-        };
+        let mut handles = [self.raw(), HANDLE::default(), HANDLE::default()];
+        let mut length = 1;
+        for watch in [settings, history].into_iter().flatten() {
+            handles[length] = HANDLE(watch.as_raw_handle());
+            length += 1;
+        }
+
         // SAFETY: Each handle is a live event borrowed across this single wait.
         let result = unsafe { WaitForMultipleObjects(&handles[..length], false, millis(timeout)) };
-        if result == WAIT_OBJECT_0 || result == WAIT_TIMEOUT {
+        let index = result.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+        if result == WAIT_TIMEOUT {
             Ok(false)
-        } else if length == 2 && result.0 == WAIT_OBJECT_0.0 + 1 {
-            Ok(true)
+        } else if index < length {
+            Ok(history.is_some() && index == length - 1)
         } else {
             Err(io::Error::last_os_error())
         }
@@ -66,6 +68,8 @@ pub(super) fn millis(timeout: Option<Duration>) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::io::AsHandle;
+
     use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::WaitForSingleObject;
 
@@ -77,6 +81,43 @@ mod tests {
         assert_eq!(millis(Some(Duration::MAX)), u32::MAX - 1);
         assert_eq!(millis(Some(Duration::ZERO)), 0);
         assert_eq!(millis(Some(Duration::from_nanos(1))), 1);
+    }
+
+    #[test]
+    fn commands_and_settings_take_priority_over_history_notifications() {
+        let commands = Signal::new().unwrap();
+        let settings = Signal::new().unwrap();
+        let history = Signal::new().unwrap();
+        let wait = || {
+            commands
+                .wait(
+                    Some(history.0.as_handle()),
+                    Some(settings.0.as_handle()),
+                    Some(Duration::ZERO),
+                )
+                .unwrap()
+        };
+
+        history.notify();
+        settings.notify();
+        commands.notify();
+        assert!(!wait());
+        assert!(!wait());
+        assert!(wait());
+        assert!(!wait());
+
+        settings.notify();
+        assert!(
+            !commands
+                .wait(None, Some(settings.0.as_handle()), Some(Duration::ZERO))
+                .unwrap()
+        );
+        history.notify();
+        assert!(
+            commands
+                .wait(Some(history.0.as_handle()), None, Some(Duration::ZERO))
+                .unwrap()
+        );
     }
 
     #[test]

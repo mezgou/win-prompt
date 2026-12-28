@@ -13,6 +13,26 @@ fn next() -> Option<Event> {
     EVENTS.with_borrow_mut(VecDeque::pop_front)
 }
 
+impl Host {
+    /// Exercise only the own-process confirmation on a private test desktop.
+    pub(crate) fn answer_test_review(&self, accept: bool) -> Result<()> {
+        let dialog = self.review.as_ref().unwrap().0;
+        // SAFETY: Both windows and the child controls belong to this STA.
+        // The button message cannot direct input at another application.
+        unsafe {
+            assert!(IsWindowVisible(dialog).as_bool());
+            assert!(!IsWindowVisible(self.widget()).as_bool());
+            let default = SendMessageW(dialog, DM_GETDEFID, None, None);
+            assert_eq!(default.0 as u16, IDCANCEL.0 as u16);
+            let id = if accept { ACTION } else { IDCANCEL.0 };
+            let button = GetDlgItem(Some(dialog), id)?;
+            assert!(IsWindowEnabled(button).as_bool());
+            SendMessageW(button, BM_CLICK, None, None);
+        }
+        Ok(())
+    }
+}
+
 #[test]
 fn hidden_dialog_defaults_to_cancel_and_delivers_only_enabled_actions() -> Result<()> {
     let dialog = Dialog::new(None)?;

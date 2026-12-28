@@ -10,7 +10,7 @@ use windows::core::Result;
 
 use super::workers::Workers;
 use crate::app::connection::Clock;
-use crate::app::preferences::{Problem, ReadError};
+use crate::app::preferences::{Outcome, Problem, ReadError};
 use crate::app::presentation::Form;
 use crate::app::schedule::Now;
 use crate::app::view::{Sample, View};
@@ -113,14 +113,10 @@ impl Ui {
                     self.host.next(Some(workers.signal()), None)?;
                     continue;
                 }
-                if self.state.persistence.loading() {
-                    let event = self.host.next(Some(workers.signal()), None)?;
-                    self.handle(event);
-                    continue;
-                }
             }
             if !self.tray.registered
                 && !self.state.desktop.suppressed()
+                && !self.settings_busy()
                 && (self.state.drawing_failed || self.state.presentation().form == Form::Hidden)
             {
                 self.dispatch(Event::Command(Command::Open));
@@ -155,13 +151,28 @@ impl Ui {
     }
 
     fn service(&mut self, workers: &mut Workers) {
+        let mut reviewed = false;
         for event in workers.drain() {
+            if matches!(event, Event::Completed(Outcome::Changed | Outcome::Failed)) {
+                self.cancel();
+                self.dismiss_review();
+                self.hover = None;
+                self.activate = false;
+            }
+            reviewed |= matches!(event, Event::Completed(Outcome::Reviewed(Ok(_))));
             let loading = self.state.persistence.loading();
             self.dispatch(event);
-            if loading && !self.state.exiting {
+            if loading && !self.state.persistence.loading() && !self.state.exiting {
                 self.resolve_monitor();
                 self.resample();
             }
+        }
+
+        if reviewed && self.state.persistence.reviewed().is_some() {
+            // Foreground or session notifications can still be queued behind
+            // the file reply. Do not raise a question over another application.
+            self.resample();
+            self.request_confirmation(Command::ConfirmReload);
         }
 
         if !self.state.exiting {
@@ -227,7 +238,9 @@ impl Ui {
         let previous = self.state.persistence.problem;
         let forget = matches!(
             event,
-            Event::Observed(..) | Event::Command(Command::Disconnect)
+            Event::Observed(..)
+                | Event::Command(Command::Disconnect)
+                | Event::Completed(Outcome::Changed | Outcome::Failed)
         );
         self.refresh_view |= !matches!(event, Event::Tick | Event::Accepted(_) | Event::Moved(_));
         let clock = Clock {
@@ -300,7 +313,7 @@ impl Ui {
             return Effect::None;
         }
 
-        if self.state.drawing_failed
+        if (self.state.drawing_failed || self.settings_busy())
             && matches!(
                 event,
                 Input::Pointer(..)
@@ -511,8 +524,8 @@ impl Ui {
                     "Reset unreadable settings…",
                     false,
                 ))),
-                Problem::Read(ReadError::Unreadable) => {
-                    items.push(Some((RetryPreferences, "Retry loading settings", false)))
+                Problem::Changed | Problem::Read(ReadError::Unreadable) => {
+                    items.push(Some((ReloadPreferences, "Reload settings…", false)))
                 }
                 Problem::Write => {
                     items.push(Some((RetryPreferences, "Retry saving settings", false)))
@@ -543,6 +556,8 @@ impl Ui {
         if self.reviewing() {
             self.dismiss_review();
             self.dispatch(Event::Command(Command::Collapse));
+        } else if self.state.persistence.reviewing() {
+            self.dispatch(Event::DismissReload);
         }
         self.cancel();
         self.dispatch(Event::Hold(true));
@@ -671,12 +686,20 @@ impl Ui {
         }
     }
 
+    fn settings_busy(&self) -> bool {
+        self.state.sample.is_none()
+            && (self.state.persistence.loading() || self.state.persistence.reviewed().is_some())
+    }
+
     fn present(&mut self) -> Result<()> {
         let policy = self.state.presentation();
         // A display change may allow recovery. Finish a pending native review
         // before restoring the widget, even if a retry is already scheduled.
         let failed = self.state.drawing_failed && (!self.retry_render || self.reviewing());
-        if policy.form == Form::Hidden || failed {
+        if policy.form == Form::Hidden || failed || self.settings_busy() {
+            if self.drag.is_some() || self.pressed.is_some() {
+                self.cancel();
+            }
             self.motion = Motion::default();
             self.host.hide();
             if self.view.take().is_some() {
@@ -854,3 +877,7 @@ fn fit_view(state: &mut AppState, view: &mut View, layout: &mut Layout, height: 
 fn system_zone() -> TimeZone {
     TimeZone::try_system_with_tz_env(None).unwrap_or_else(|_| TimeZone::unknown())
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/settings.rs"]
+mod settings;
