@@ -58,7 +58,7 @@ impl Index {
         db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         db.execute_batch(
             "PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;
-            PRAGMA temp_store = MEMORY; PRAGMA cache_size = -1024; PRAGMA secure_delete = ON;",
+            PRAGMA temp_store = MEMORY; PRAGMA secure_delete = ON;",
         )?;
 
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -75,6 +75,10 @@ impl Index {
                 if occupied {
                     return Err(HistoryError::RebuildRequired);
                 }
+
+                // Smaller pages limit journal traffic from random response keys.
+                // Keep the existing page size on every previously created index.
+                db.execute_batch("PRAGMA page_size = 2048")?;
             }
             n if n > SCHEMA => return Err(HistoryError::NewerIndex),
             _ => return Err(HistoryError::RebuildRequired),
@@ -84,7 +88,7 @@ impl Index {
         if journal != "delete" {
             return Err(HistoryError::Unavailable);
         }
-        db.execute_batch("PRAGMA synchronous = FULL")?;
+        db.execute_batch("PRAGMA cache_size = -1024; PRAGMA synchronous = FULL")?;
 
         if version == 0 {
             let tx = db.transaction()?;

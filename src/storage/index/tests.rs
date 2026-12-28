@@ -357,3 +357,72 @@ fn alternate_times_are_paged_idempotently_and_expire_with_the_fact() {
         assert_eq!(remaining, 0);
     }
 }
+
+#[test]
+fn fresh_indexes_keep_a_full_rollback_journal_with_smaller_pages() {
+    let files = Fixture::new();
+    let index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+
+    let value = |sql| {
+        index
+            .db
+            .query_row(sql, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let journal: String = index
+        .db
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+
+    assert_eq!(journal, "delete");
+    assert_eq!(value("PRAGMA synchronous"), 2);
+    assert_eq!(value("PRAGMA page_size"), 2048);
+    assert_eq!(value("PRAGMA cache_size"), -1024);
+    assert_eq!(value("PRAGMA foreign_keys"), 1);
+    assert_eq!(value("PRAGMA secure_delete"), 1);
+}
+
+#[test]
+fn an_existing_response_ordered_index_still_opens_and_deduplicates() {
+    let files = Fixture::new();
+    let path = files.0.join("usage.sqlite3");
+    let seed = Connection::open(&path).unwrap();
+    seed.execute_batch("PRAGMA page_size = 4096; VACUUM;")
+        .unwrap();
+    drop(seed);
+
+    let mut original = Index::open(&path, [1; 32]).unwrap();
+    original
+        .db
+        .execute_batch(
+            "DROP TABLE fact;
+             CREATE TABLE fact (
+                 response BLOB PRIMARY KEY, at_ms INTEGER, attribution INTEGER, model BLOB,
+                 input INTEGER, reads INTEGER, writes INTEGER, output INTEGER, reasoning INTEGER,
+                 total INTEGER, conflict INTEGER
+             ) STRICT, WITHOUT ROWID;
+             CREATE INDEX fact_time ON fact(at_ms);",
+        )
+        .unwrap();
+    let records = batch(10);
+    let initial = update(&records);
+    let cursor = initial.next;
+    original.commit(initial, &|| false).unwrap().unwrap();
+    drop(original);
+
+    let mut restored = Index::open(&path, [1; 32]).unwrap();
+    let mut replay = update(&records);
+    replay.previous = Some(cursor);
+    let delta = restored.commit(replay, &|| false).unwrap().unwrap();
+    let page = restored.page(Cursor::from_ms(NOW - 1), NOW).unwrap();
+
+    let size: i64 = restored
+        .db
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(size, 4096);
+    assert!(delta.added.is_empty());
+    assert_eq!(page.facts.len(), 10);
+    assert!(!restored.prune(NOW, true).unwrap());
+    assert_eq!(counts(&restored), (1, 0, 0));
+}

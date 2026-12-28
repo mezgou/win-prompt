@@ -33,8 +33,10 @@ CREATE TABLE source_day (
 
 CREATE INDEX source_day_time ON source_day(day_ms);
 
+-- A response remains unique regardless of its timestamp. Keep rows in
+-- observation order so paging through retained dates only visits nearby pages.
 CREATE TABLE fact (
-    response BLOB PRIMARY KEY CHECK (length(response) = 32),
+    response BLOB NOT NULL UNIQUE CHECK (length(response) = 32),
     at_ms INTEGER NOT NULL CHECK (at_ms >= 0),
     attribution INTEGER NOT NULL CHECK (attribution IN (0,1)),
     model BLOB NOT NULL CHECK (length(model) = 32),
@@ -44,10 +46,9 @@ CREATE TABLE fact (
     output INTEGER NOT NULL CHECK (output >= 0),
     reasoning INTEGER NOT NULL CHECK (reasoning >= 0 AND reasoning <= output),
     total INTEGER NOT NULL CHECK (total = input + output),
-    conflict INTEGER NOT NULL CHECK (conflict IN (0,1))
+    conflict INTEGER NOT NULL CHECK (conflict IN (0,1)),
+    PRIMARY KEY (at_ms, response)
 ) STRICT, WITHOUT ROWID;
-
-CREATE INDEX fact_time ON fact(at_ms);
 
 -- Preserve distinct later instants for period-specific attribution after clock or zone changes.
 CREATE TABLE alternate_time (
