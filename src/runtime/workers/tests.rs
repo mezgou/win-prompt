@@ -255,19 +255,18 @@ fn record_at(number: usize, when: jiff::Timestamp) -> String {
     format!("{row}\n")
 }
 
+fn history_profile(root: &std::path::Path) -> (Directory, PathBuf) {
+    let base = std::path::Path::new(root.to_str().unwrap().trim_start_matches(r"\\?\"));
+    let data = base.join("private");
+    let directory = Instance::at(&data).unwrap().unwrap().directory();
+    (directory, base.join("home-PRIVATE_SENTINEL"))
+}
+
 fn with_history(case: impl FnOnce(Directory, PathBuf, PathBuf)) {
     use crate::history_fixture::Fixture;
 
     let temp = Fixture::new();
-    let base = temp
-        .0
-        .as_os_str()
-        .to_str()
-        .unwrap()
-        .trim_start_matches(r"\\?\");
-    let data = PathBuf::from(base).join("private");
-    let directory = Instance::at(&data).unwrap().unwrap().directory();
-    let home = PathBuf::from(base).join("home-PRIVATE_SENTINEL");
+    let (directory, home) = history_profile(&temp.0);
     let time = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now());
     let rel = time
         .strftime("sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S")
@@ -731,3 +730,4 @@ fn calendar_notifications_cannot_release_the_worker_retention_hold_early() {
 
 mod cleanup;
 mod preferences;
+mod restart;

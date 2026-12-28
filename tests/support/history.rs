@@ -8,6 +8,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(crate) struct Fixture(pub(crate) PathBuf);
 
 impl Fixture {
+    /// Restrict subprocess tests to a disposable history root in the temp directory.
+    pub(crate) fn child_root() -> PathBuf {
+        let root = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        assert_eq!(root.parent(), Some(base.as_path()));
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("winprompt-history-")
+        );
+        root
+    }
+
     pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
 

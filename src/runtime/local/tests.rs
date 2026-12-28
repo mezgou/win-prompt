@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use super::*;
-use crate::domain::usage::Totals;
+use crate::domain::usage::{Batch, Totals};
 use crate::history_fixture::Fixture;
 
 const SAMPLE: &str = include_str!("../../../tests/fixtures/rollout-0.180.0.jsonl");
@@ -94,6 +94,41 @@ fn settle(history: &mut History) -> UsageSnapshot {
 
 fn total(history: &mut History) -> Totals {
     settle(history).totals.unwrap()
+}
+
+impl History {
+    /// Stage a real append for a storage fault. Coalesce reader yields so a slow machine
+    /// still attempts enough inserts in one transaction to require another SQLite page.
+    pub(in crate::runtime) fn with_append(
+        &mut self,
+        path: PathBuf,
+        facts: usize,
+        commit: impl FnOnce(&mut Index, Update<'_>),
+    ) {
+        self.begin(path, true).unwrap();
+        let Work::Read(mut task, _) = self.queue.next(false) else {
+            panic!("expected an append to a committed source");
+        };
+        assert!(task.previous.is_some());
+        let mut batch = Batch::default();
+        let next = loop {
+            let (next, slice) = task.reader.slice(&self.keys, &|| false).unwrap().unwrap();
+            assert_eq!(next.state, ScanState::Reading);
+            batch.facts.extend(slice.facts);
+            batch.issues.extend(slice.issues);
+            if batch.facts.len() >= facts {
+                break next;
+            }
+        };
+        let update = Update {
+            source: task.key,
+            previous: task.previous,
+            next,
+            batch: &batch,
+            now_ms: self.retention_time(),
+        };
+        commit(&mut self.index, update);
+    }
 }
 
 #[test]
