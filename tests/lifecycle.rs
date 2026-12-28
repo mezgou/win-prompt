@@ -121,7 +121,8 @@ fn registers_and_removes_a_real_tray_icon() {
         assert!(start.elapsed() < Duration::from_secs(5), "did not exit");
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(process.wait().unwrap().success());
+    let status = process.wait().unwrap();
+    assert!(status.success(), "sample failed on exit: {status}");
 
     // SAFETY: The shell looks up the old handle value without dereferencing it.
     assert!(unsafe { Shell_NotifyIconGetRect(&icon) }.is_err());
