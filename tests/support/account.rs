@@ -173,6 +173,9 @@ fn interrupted_pipes(exe: &Path, home: &Path) {
     let mut exited = connect(exe, home, "exit", &limit);
 
     assert_eq!(exited.pipes.receive(), Err(Failure::Transport));
+    // stdout can reach EOF while Windows is still closing the peer's stdin.
+    // Wait for this exact peer before testing a write to the broken pipe.
+    Witness::new(exited.process.as_ref().unwrap()).clean_exit_within(GRACE);
     assert_eq!(exited.pipes.send(json!({})), Err(Failure::Transport));
     drop(exited);
 

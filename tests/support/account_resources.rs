@@ -4,7 +4,7 @@
 mod metrics;
 
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
@@ -23,6 +23,12 @@ impl Witness {
 
     /// The caller has dropped the connection, including its job and all pipe helpers.
     pub(crate) fn clean_exit(self) -> u128 {
+        self.clean_exit_within(Duration::ZERO)
+    }
+
+    /// Wait only for this owned process, without closing either pipe locally.
+    pub(crate) fn clean_exit_within(self, timeout: Duration) -> u128 {
+        let ms = u32::try_from(timeout.as_millis()).unwrap();
         let handle = HANDLE(self.0.as_raw_handle());
         let mut code = 0;
         let mut creation = FILETIME::default();
@@ -31,9 +37,9 @@ impl Witness {
         let mut user = FILETIME::default();
 
         // SAFETY: This duplicate handle stays open throughout the observations.
-        // All outputs are initialized locals. A zero wait never masks a live child.
+        // All outputs are initialized locals. Check exit before reading the counters.
         unsafe {
-            assert_eq!(WaitForSingleObject(handle, 0), WAIT_OBJECT_0);
+            assert_eq!(WaitForSingleObject(handle, ms), WAIT_OBJECT_0);
             GetExitCodeProcess(handle, &mut code).unwrap();
             GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user).unwrap();
         }
