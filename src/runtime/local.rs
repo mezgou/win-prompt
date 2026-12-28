@@ -64,6 +64,7 @@ pub(crate) struct History {
     summaries: Summaries,
     query: Option<Cursor>,
     future_ms: Option<i64>,
+    future_gaps: Vec<(Gap, i64)>,
     queue: Queue,
     refresh_gaps: bool,
     corrected: bool,
@@ -108,6 +109,7 @@ impl History {
             summaries: Summaries::default(),
             query: Some(Cursor::from_ms(cutoff - RETENTION_MS)),
             future_ms: None,
+            future_gaps: Vec::new(),
             queue,
             refresh_gaps: false,
             corrected: false,
@@ -168,7 +170,12 @@ impl History {
             return Some(Duration::ZERO);
         }
 
-        let future = self.future_ms.map(|at| {
+        let next = self
+            .future_ms
+            .into_iter()
+            .chain(self.future_gaps.iter().map(|(_, at)| *at))
+            .min();
+        let future = next.map(|at| {
             let next = at.saturating_add(1);
             let wait_ms = next.saturating_sub(now.as_millisecond()).max(0);
             Duration::from_millis(wait_ms as u64)
@@ -217,9 +224,25 @@ impl History {
         {
             self.set_calendar(now, self.calendar.zone.clone())?;
         } else if self.query.is_none() {
+            let previous = self.calendar.cutoff_ms;
             self.calendar.cutoff_ms = cutoff;
+            self.future_gaps.retain(|(reason, at)| {
+                if *at >= cutoff {
+                    return true;
+                }
+
+                self.summaries.gap(&self.calendar, *reason, Some(*at));
+                false
+            });
+
             if self.future_ms.is_some_and(|at| at < cutoff) {
-                self.query_all();
+                if self.corrected {
+                    self.query_all();
+                } else {
+                    // Earlier facts are unchanged and already included in all three periods.
+                    self.future_ms = None;
+                    self.query = Some(Cursor::new_facts(previous));
+                }
             }
         }
 
@@ -273,10 +296,26 @@ impl History {
         }
     }
 
+    fn note_gap(&mut self, reason: Gap, at: Option<i64>) {
+        let Some(at) = at.filter(|&at| at >= self.calendar.cutoff_ms) else {
+            self.summaries.gap(&self.calendar, reason, at);
+            return;
+        };
+
+        // One deadline per reason suffices. A new local day or time zone requeries
+        // every period before any later occurrence can affect a different date.
+        if let Some((_, earliest)) = self.future_gaps.iter_mut().find(|(gap, _)| *gap == reason) {
+            *earliest = at.min(*earliest);
+        } else {
+            self.future_gaps.push((reason, at));
+        }
+    }
+
     fn query_all(&mut self) {
         self.summaries = Summaries::default();
         self.query = Some(Cursor::from_ms(self.calendar.cutoff_ms - RETENTION_MS));
         self.future_ms = None;
+        self.future_gaps.clear();
         self.corrected = false;
         self.refresh_gaps = false;
     }
@@ -300,10 +339,7 @@ impl History {
         }
 
         for (gap, at) in page.gaps {
-            if let Some(instant) = at {
-                self.note_future(instant);
-            }
-            self.summaries.gap(&self.calendar, gap, at);
+            self.note_gap(gap, at);
         }
 
         self.query = page.next;
@@ -463,6 +499,8 @@ impl History {
             self.query_all();
         } else if self.refresh_gaps {
             self.summaries.clear_source_gaps();
+            self.future_gaps
+                .retain(|(gap, _)| matches!(gap, Gap::Attribution | Gap::Conflict));
             self.query = Some(Cursor::Gaps(0));
             self.refresh_gaps = false;
         }

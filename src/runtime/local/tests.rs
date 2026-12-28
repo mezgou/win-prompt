@@ -489,6 +489,84 @@ fn cutoff_is_exclusive_until_the_next_observation() {
 }
 
 #[test]
+fn a_future_deadline_advances_only_the_new_interval_and_preserves_totals() {
+    let files = Files::new();
+    let mut input: String = (0..600).map(record).collect();
+    input.push_str(&record(600).replace("01:00:00.001", "02:00:00.001"));
+    input.push_str(&record(601).replace("01:00:00.001", "02:00:00.011"));
+    fs::write(&files.file, input).unwrap();
+    let mut history = files.open();
+    assert_eq!(total(&mut history).tokens, 600 * 14_600);
+    assert_eq!(history.delay(now()), Some(Duration::from_millis(2)));
+    drop(history);
+
+    let mut restored = files.open();
+    assert_eq!(total(&mut restored).tokens, 600 * 14_600);
+    let first = "2026-12-27T02:00:00.002Z".parse().unwrap();
+    restored.step(first, || false).unwrap();
+    let snapshot = restored.snapshot();
+    assert_eq!(snapshot[0].totals.unwrap().tokens, 601 * 14_600);
+    settle_at(&mut restored, first);
+    assert_eq!(restored.delay(first), Some(Duration::from_millis(10)));
+
+    let second = "2026-12-27T02:00:00.012Z".parse().unwrap();
+    restored.step(second, || false).unwrap();
+    let result = settle_at(&mut restored, second);
+
+    assert_eq!(restored.delay(second), None);
+    for period in result {
+        assert_eq!(period.totals.unwrap().tokens, 602 * 14_600);
+        assert!(period.gaps.is_empty());
+    }
+}
+
+#[test]
+fn a_series_of_future_gaps_needs_only_one_wake_per_reason() {
+    let files = Files::new();
+    let mut records = record(0);
+    for n in 1..=600 {
+        let stamp = format!("02:00:00.{n:03}");
+        records.push_str(
+            &record(n)
+                .replace("01:00:00.001", &stamp)
+                .replace(":4000,", ":-1,"),
+        );
+    }
+    fs::write(&files.file, records).unwrap();
+    let mut history = files.open();
+    assert_eq!(total(&mut history).tokens, 14_600);
+    assert_eq!(history.delay(now()), Some(Duration::from_millis(2)));
+
+    let later = "2026-12-27T02:00:00.002Z".parse().unwrap();
+    history.step(later, || false).unwrap();
+    let [today, _, _] = history.snapshot();
+
+    assert_eq!(today.gaps, [Gap::InvalidRecord]);
+    assert_eq!(today.totals.unwrap().tokens, 14_600);
+    assert_eq!(history.delay(later), None);
+}
+
+#[test]
+fn repairing_an_unseen_gap_removes_its_deadline() {
+    let files = Files::new();
+    let invalid = record(1)
+        .replace("01:00:00.001", "02:00:00.001")
+        .replace(":4000,", ":-1,");
+    fs::write(&files.file, invalid).unwrap();
+    let mut history = files.open();
+    assert_eq!(total(&mut history).tokens, 0);
+    assert_eq!(history.delay(now()), Some(Duration::from_millis(2)));
+
+    fs::write(&files.file, record(1)).unwrap();
+    history.changed(&files.file);
+    let today = settle(&mut history);
+
+    assert_eq!(today.totals.unwrap().tokens, 14_600);
+    assert!(today.gaps.is_empty());
+    assert_eq!(history.delay(now()), None);
+}
+
+#[test]
 fn clock_jump_cannot_acknowledge_unseen_work_outside_a_false_retention_window() {
     let files = Files::new();
     fs::write(&files.file, record(1)).unwrap();

@@ -41,7 +41,7 @@ impl StoredFact {
 
 pub(crate) enum Cursor {
     Facts {
-        floor: i64,
+        floor: Option<i64>,
         time: i64,
         response: Digest,
     },
@@ -54,9 +54,18 @@ pub(crate) enum Cursor {
 
 impl Cursor {
     pub(crate) fn from_ms(first: i64) -> Self {
+        Self::start(first, Some(first))
+    }
+
+    /// The caller already queried gaps and retained the earliest deadline for each reason.
+    pub(crate) fn new_facts(first: i64) -> Self {
+        Self::start(first, None)
+    }
+
+    fn start(first: i64, floor: Option<i64>) -> Self {
         // The keyset predicate is strictly greater than the prior time and response pair.
         Self::Facts {
-            floor: first,
+            floor,
             time: first.saturating_sub(1),
             response: [u8::MAX; 32],
         }
@@ -102,7 +111,7 @@ impl Index {
 
     fn facts(
         db: &Connection,
-        floor: i64,
+        floor: Option<i64>,
         time: i64,
         response: Digest,
         cutoff: i64,
@@ -117,16 +126,16 @@ impl Index {
         let facts: Vec<StoredFact> = rows.collect::<Result<_, _>>()?;
 
         let next = match facts.last() {
-            Some(row) if facts.len() == PAGE => Cursor::Facts {
+            Some(row) if facts.len() == PAGE => Some(Cursor::Facts {
                 floor,
                 time: row.fact.at_ms,
                 response: row.fact.response,
-            },
-            _ => Cursor::Alternates { floor, row: 0 },
+            }),
+            _ => floor.map(|floor| Cursor::Alternates { floor, row: 0 }),
         };
 
         Ok(Page {
-            next: Some(next),
+            next,
             facts,
             gaps: Vec::new(),
         })
