@@ -52,6 +52,14 @@ pub(super) struct Workers {
 
 impl Workers {
     pub(super) fn start(directory: Directory) -> io::Result<Self> {
+        #[cfg(test)]
+        if super::response::active() {
+            return Self::with_startup(directory, |change| {
+                assert!(change.is_none());
+                Some(false)
+            });
+        }
+
         Self::with_startup(directory, |change| {
             if let Some(enabled) = change {
                 startup::set(enabled).ok()?;

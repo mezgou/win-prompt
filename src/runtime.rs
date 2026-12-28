@@ -5,6 +5,10 @@ mod sync;
 mod ui;
 mod workers;
 
+#[cfg(test)]
+#[path = "../tests/support/response.rs"]
+mod response;
+
 use std::env;
 
 use crate::app::view::Sample;

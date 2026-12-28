@@ -31,7 +31,7 @@ fn main() -> io::Result<()> {
         }
         Some(
             mode @ ("storm" | "cancel-storm" | "stale" | "ambiguous" | "changed" | "wrong-home"
-            | "gateway"),
+            | "gateway" | "held"),
         ) => exchange(mode)?,
         Some("read") => serve()?,
         Some("login") => await_cancel(false)?,
@@ -196,6 +196,13 @@ fn exchange(mode: &str) -> io::Result<()> {
     }
     println!(r#"{{"id":2,"result":{{"providerId":"openai","required":false}}}}"#);
     expect("account/read")?;
+    if mode == "held" {
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let marker = home.parent().unwrap().join("read.pending");
+        std::fs::write(&marker, b"synthetic")?;
+        expect_eof()?;
+        return std::fs::remove_file(marker);
+    }
     owner(3, Some("alpha"));
     expect("account/rateLimits/read")?;
 

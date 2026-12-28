@@ -110,6 +110,11 @@ pub(super) fn account(
     if root.scope != binding.home {
         return Err(Failure::HomeChanged);
     }
+    #[cfg(test)]
+    if super::response::active() {
+        return sync::held(&root.path, action, cancelled);
+    }
+
     let exe = process::installed_cli().ok_or(Failure::MissingCli)?;
     if cli_id(&exe) != binding.cli {
         return Err(Failure::HomeChanged);

@@ -167,6 +167,10 @@ impl Ui {
         if !self.state.exiting {
             self.dispatch(Event::Tick);
         }
+
+        #[cfg(test)]
+        super::response::observe(&mut self.state, self.tray.registered);
+
         workers.history(self.state.history.plan());
         if let Some(pending) = self.state.pending()
             && let Some(event) = workers.submit(pending)
@@ -288,6 +292,13 @@ impl Ui {
 
     fn handle(&mut self, event: window::Event) -> Effect {
         use window::Event as Input;
+
+        #[cfg(test)]
+        if super::response::active()
+            && matches!(event, Input::Menu(_) | Input::Command(Command::Open))
+        {
+            return Effect::None;
+        }
 
         if self.state.drawing_failed
             && matches!(

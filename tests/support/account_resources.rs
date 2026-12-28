@@ -108,3 +108,6 @@ pub(crate) fn measure(mut refresh: impl FnMut() -> u128) {
     assert!(!commits.windows(2).all(|pair| pair[1] > pair[0]));
     assert!(!residents.windows(2).all(|pair| pair[1] > pair[0]));
 }
+
+#[path = "response_native.rs"]
+pub(crate) mod response;

@@ -140,3 +140,6 @@ impl Drop for Connection<'_> {
 #[cfg(test)]
 #[path = "../../tests/support/account.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(super) use tests::{held, with_peer};

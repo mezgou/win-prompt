@@ -27,7 +27,7 @@ fn connect<'a>(exe: &Path, home: &Path, scenario: &str, budget: &'a Budget) -> C
     Connection::attach(budget, launch).unwrap()
 }
 
-fn with_peer(name: &str, run: impl FnOnce(&Path, &Path)) {
+pub(in crate::runtime) fn with_peer(name: &str, run: impl FnOnce(&Path, &Path)) {
     let root = std::env::temp_dir().join(format!("WinPrompt-{name}-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     let cleanup = DropGuard::new(&root, |root| {
@@ -432,4 +432,30 @@ fn account_refresh_resources() {
             child_ticks
         });
     });
+}
+
+/// Run the real read path until the fixture's account request is cancelled.
+pub(in crate::runtime) fn held(
+    home: &Path,
+    action: Action,
+    cancelled: Arc<AtomicBool>,
+) -> Result<AccountRead, Failure> {
+    assert_eq!(action, Action::Refresh);
+    let helper = home.parent().unwrap().join("fake-codex.exe");
+    let limit = Budget {
+        deadline: Instant::now() + REFRESH,
+        cancelled,
+    };
+    let mut connection = connect(&helper, home, "held", &limit);
+    let witness = Witness::new(connection.process.as_ref().unwrap());
+
+    let result = codex::read(&mut connection.pipes, home, action, |_| {
+        panic!("unexpected handoff")
+    });
+    assert_eq!(result.result, Err(Failure::Cancelled));
+    assert!(connection.finish());
+    witness.clean_exit();
+    println!("\nWP_UI REAPED");
+
+    Ok(result)
 }
