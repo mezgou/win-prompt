@@ -4,12 +4,20 @@
 use std::collections::VecDeque;
 
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_CLUSTER_METRICS, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_AXIS_TAG_WEIGHT,
+    DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
-    IDWriteTextLayout1,
+    IDWriteTextLayout4, IDWriteTypography,
 };
 use windows::core::{BOOL, Interface, PCWSTR, Result, w};
+
+const VARIABLE: [PCWSTR; 3] = [
+    w!("Segoe UI Variable Small"),
+    w!("Segoe UI Variable Text"),
+    w!("Segoe UI Variable Display"),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Style {
@@ -61,17 +69,15 @@ struct Entry {
 
 pub(crate) struct Text {
     factory: IDWriteFactory,
-    families: [PCWSTR; 3],
+    tabular: IDWriteTypography,
+    variable: [bool; 3],
+    advances: Vec<(Style, f32)>,
     cache: VecDeque<Entry>,
 }
 
 impl Text {
     pub(crate) fn new() -> Result<Self> {
-        let mut families = [
-            w!("Segoe UI Variable Small"),
-            w!("Segoe UI Variable Text"),
-            w!("Segoe UI Variable Display"),
-        ];
+        let mut variable = [false; 3];
 
         // SAFETY: All names are static NUL-terminated strings. DirectWrite returns
         // owned COM references and writes to local, properly aligned out parameters.
@@ -80,25 +86,37 @@ impl Text {
             let mut fonts = None;
             factory.GetSystemFontCollection(&mut fonts, false)?;
             if let Some(fonts) = fonts {
-                for family in &mut families {
+                for (family, available) in VARIABLE.into_iter().zip(&mut variable) {
                     let mut exists = BOOL(0);
-                    fonts.FindFamilyName(*family, &mut 0, &mut exists)?;
-                    if !exists.as_bool() {
-                        *family = w!("Segoe UI");
-                    }
+                    fonts.FindFamilyName(family, &mut 0, &mut exists)?;
+                    *available = exists.as_bool();
                 }
             }
 
+            let tabular = factory.CreateTypography()?;
+            tabular.AddFontFeature(DWRITE_FONT_FEATURE {
+                nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                parameter: 1,
+            })?;
             Ok(Self {
                 factory,
-                families,
+                tabular,
+                variable,
+                advances: Vec::new(),
                 cache: VecDeque::new(),
             })
         }
     }
 
     pub(crate) fn clear(&mut self) {
+        self.advances.clear();
         self.cache.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn use_fallback(&mut self) {
+        self.clear();
+        self.variable = [false; 3];
     }
 
     pub(super) fn measure(&mut self, text: &str, style: Style, wrap: Option<f32>) -> Result<Label> {
@@ -123,21 +141,25 @@ impl Text {
         Ok(label)
     }
 
-    fn create(&self, text: &str, style: Style, wrap: Option<f32>) -> Result<Label> {
-        let units: Vec<_> = text.encode_utf16().collect();
+    fn layout(&self, units: &[u16], style: Style, wrap: Option<f32>) -> Result<IDWriteTextLayout4> {
         let (family, size, weight, tracking) = style.font();
-        let unit = match style {
-            Style::Number if text.ends_with('%') => Some((units.len() - 1, 29.0)),
-            Style::Single if text.ends_with('%') => Some((units.len() - 1, 35.0)),
-            Style::Value if text.starts_with('≈') => Some((0, 19.0)),
-            _ => None,
+        let (name, weight) = if self.variable[family] {
+            (VARIABLE[family], weight)
+        } else {
+            let nearest = match weight {
+                500 => 400,
+                550 => 600,
+                650 => 700,
+                _ => weight,
+            };
+            (w!("Segoe UI"), nearest)
         };
 
         // SAFETY: The names are static, units live through CreateTextLayout and
         // all ranges are measured in UTF-16 units from this exact buffer.
         unsafe {
             let format = self.factory.CreateTextFormat(
-                self.families[family],
+                name,
                 None,
                 DWRITE_FONT_WEIGHT(weight),
                 DWRITE_FONT_STYLE_NORMAL,
@@ -151,44 +173,133 @@ impl Text {
 
             let layout =
                 self.factory
-                    .CreateTextLayout(&units, &format, wrap.unwrap_or(16384.0), 16384.0)?;
-            if tracking != 0.0 {
-                let extended: IDWriteTextLayout1 = layout.cast()?;
-                extended.SetCharacterSpacing(
-                    0.0,
-                    tracking,
-                    0.0,
-                    DWRITE_TEXT_RANGE {
-                        startPosition: 0,
-                        length: units.len() as u32,
-                    },
-                )?;
-                if let Some((index, size)) = unit {
-                    let range = DWRITE_TEXT_RANGE {
-                        startPosition: index as u32,
-                        length: 1,
-                    };
-                    layout.SetFontSize(size, range)?;
-                    layout.SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, range)?;
-                    extended.SetCharacterSpacing(
-                        if index == 0 { 0.0 } else { 2.0 },
-                        0.0,
-                        0.0,
-                        range,
-                    )?;
-                }
+                    .CreateTextLayout(units, &format, wrap.unwrap_or(16384.0), 16384.0)?;
+            let all = DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: units.len() as u32,
+            };
+            if units.iter().any(is_digit) {
+                layout.SetTypography(&self.tabular, all)?;
             }
 
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            layout.GetMetrics(&mut metrics)?;
-            Ok(Label {
-                layout,
-                width: metrics.width,
-                height: metrics.height,
-            })
+            // Legacy weight selection snaps to a nearby named instance.
+            let extended: IDWriteTextLayout4 = layout.cast()?;
+            if self.variable[family] {
+                extended.SetFontAxisValues(&[axis(weight as f32)], all)?;
+            }
+            if tracking != 0.0 {
+                extended.SetCharacterSpacing(0.0, tracking, 0.0, all)?;
+            }
+            Ok(extended)
         }
     }
+
+    // Some faces keep a narrower seven even with tabular figures enabled.
+    // Probe each style once and only correct those with differing advances.
+    fn digit_advance(&mut self, style: Style) -> Result<f32> {
+        if let Some((_, width)) = self.advances.iter().find(|(kind, _)| *kind == style) {
+            return Ok(*width);
+        }
+
+        let digits = (*b"0123456789").map(u16::from);
+        let layout = self.layout(&digits, style, None)?;
+        let mut metrics = [DWRITE_CLUSTER_METRICS::default(); 10];
+        let mut count = 0;
+        // SAFETY: The buffer has one slot for each UTF-16 unit in the layout.
+        unsafe { layout.GetClusterMetrics(Some(&mut metrics), &mut count)? };
+
+        let mut width = 0.0_f32;
+        if count == 10 && metrics.iter().any(|m| m.width != metrics[0].width) {
+            width = metrics.iter().map(|m| m.width).fold(0.0, f32::max);
+        }
+        self.advances.push((style, width));
+        Ok(width)
+    }
+
+    fn align_digits(
+        &mut self,
+        layout: &IDWriteTextLayout4,
+        units: &[u16],
+        style: Style,
+    ) -> Result<()> {
+        if !units.iter().any(is_digit) {
+            return Ok(());
+        }
+        let min = self.digit_advance(style)?;
+        if min == 0.0 {
+            return Ok(());
+        }
+
+        let mut index = 0;
+        for run in units.chunk_by(|a, b| is_digit(a) == is_digit(b)) {
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: index,
+                length: run.len() as u32,
+            };
+            if is_digit(&run[0]) {
+                // SAFETY: Each run contains only consecutive ASCII digits from this layout.
+                unsafe { layout.SetCharacterSpacing(0.0, style.font().3, min, range)? };
+            }
+            index += range.length;
+        }
+        Ok(())
+    }
+
+    fn create(&mut self, text: &str, style: Style, wrap: Option<f32>) -> Result<Label> {
+        let units: Vec<_> = text.encode_utf16().collect();
+        let layout = self.layout(&units, style, wrap)?;
+        self.align_digits(&layout, &units, style)?;
+
+        let unit = match style {
+            Style::Number if text.ends_with('%') => Some((units.len() - 1, 29.0)),
+            Style::Single if text.ends_with('%') => Some((units.len() - 1, 35.0)),
+            Style::Value if text.starts_with('≈') => Some((0, 19.0)),
+            _ => None,
+        };
+
+        if let Some((index, size)) = unit {
+            let range = DWRITE_TEXT_RANGE {
+                startPosition: index as u32,
+                length: 1,
+            };
+            let (leading, trailing) = if index == 0 { (0.0, 0.0) } else { (2.0, -1.0) };
+
+            // SAFETY: Both units are single UTF-16 code units within the measured string.
+            unsafe {
+                layout.SetFontSize(size, range)?;
+                layout.SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, range)?;
+                if self.variable[style.font().0] {
+                    layout.SetFontAxisValues(&[axis(400.0)], range)?;
+                }
+                layout.SetCharacterSpacing(leading, trailing, 0.0, range)?;
+            }
+        }
+
+        let layout: IDWriteTextLayout = layout.into();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: DirectWrite writes metrics to one correctly sized output value.
+        unsafe { layout.GetMetrics(&mut metrics)? };
+        Ok(Label {
+            layout,
+            width: metrics.width,
+            height: metrics.height,
+        })
+    }
 }
+
+fn axis(value: f32) -> DWRITE_FONT_AXIS_VALUE {
+    DWRITE_FONT_AXIS_VALUE {
+        axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+        value,
+    }
+}
+
+fn is_digit(unit: &u16) -> bool {
+    (u16::from(b'0')..=u16::from(b'9')).contains(unit)
+}
+
+#[cfg(test)]
+mod face_probe;
 
 #[cfg(test)]
 mod tests {
@@ -209,5 +320,35 @@ mod tests {
         assert_eq!(text.cache.len(), 128);
         text.clear();
         assert!(text.cache.is_empty());
+    }
+
+    #[test]
+    fn decimal_digits_keep_their_advance_in_both_typefaces() {
+        let mut text = Text::new().unwrap();
+        for fallback in [false, true] {
+            if fallback {
+                text.use_fallback();
+            }
+            for style in [
+                Style::Number,
+                Style::Single,
+                Style::Value,
+                Style::Label,
+                Style::Button,
+                Style::Caption,
+                Style::Body,
+                Style::Period,
+                Style::Selected,
+            ] {
+                let expected = text.measure("000", style, None).unwrap().width;
+
+                for n in 1..=9 {
+                    let value = format!("{n}{n}{n}");
+                    let label = text.measure(&value, style, None).unwrap();
+
+                    assert!((label.width - expected).abs() < 0.001);
+                }
+            }
+        }
     }
 }
