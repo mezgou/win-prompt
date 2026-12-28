@@ -1,5 +1,8 @@
 //! Real Windows pipes and process containment, with no dependency on an installed CLI.
 
+#[path = "account_active.rs"]
+mod active;
+
 use std::mem::DropGuard;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};

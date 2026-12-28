@@ -1,5 +1,8 @@
 //! Test-only process observations. Every retained handle refers to a child we launched.
 
+#[path = "account_job.rs"]
+pub(crate) mod activity;
+
 #[path = "metrics.rs"]
 mod metrics;
 
