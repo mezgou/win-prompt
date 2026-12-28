@@ -89,7 +89,7 @@ fn check_navigation(layout: &mut Layout, height: f32) {
         let mid = (b.x + b.w / 2.0, b.y + b.h / 2.0);
         assert_eq!(layout.hit(mid).and_then(|hit| hit.command), Some(command));
         if let Some((_, height)) = layout.viewport()
-            && target.h + 8.0 <= height
+            && target.h <= height
         {
             assert!((b.h - target.h).abs() < 0.01);
         }
@@ -127,6 +127,86 @@ fn scaled_capsules_preserve_both_rings_and_the_open_action() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn narrow_capsules_trim_only_the_source_and_keep_the_complete_selection() {
+    let mut text = Text::new().unwrap();
+    let mut state = AppState::new(Some(Sample::Full), false);
+    state.update(Event::Command(Command::Select(Period::ThisMonth)), &[]);
+    let mut view = View::new(&state);
+    view.sample = false;
+    let name = "Northwest Engineering · Limited preview · 資料";
+    view.bucket = Some((1, name.into()));
+    let cost = &view.usage.as_ref().unwrap().cost;
+    for fallback in [false, true] {
+        if fallback {
+            text.use_fallback();
+        }
+        for scale in [1.0, 1.25, 1.5, 2.0, 2.25] {
+            for width in [320.0, 376.0, 540.0, 1920.0] {
+                let layout =
+                    Layout::measure_in(&view, &mut text, (width, 188.0), scale, false).unwrap();
+                let amount = text.measure(cost, super::Style::Button, None).unwrap();
+
+                let rings = layout
+                    .elements
+                    .iter()
+                    .filter(|e| matches!(e.paint, Paint::Ring(100)))
+                    .count();
+                assert_eq!(rings, 2, "{width} {scale} {fallback}");
+                assert!(layout.elements.iter().any(
+                    |e| matches!(&e.paint, Paint::Text(label, _) if label.layout == amount.layout)
+                ));
+                assert!(layout.targets[0].name.contains(name));
+                assert!(layout.targets[0].name.contains(cost));
+                check_bounds(&layout);
+            }
+        }
+    }
+}
+
+#[test]
+fn both_period_orientations_paint_the_selection_before_every_period_label() {
+    let mut text = Text::new().unwrap();
+    let mut state = AppState::new(Some(Sample::Standard), false);
+    state.update(Event::Command(Command::Open), &[]);
+    for (width, scale, stacked) in [(376.0, 1.0, false), (320.0, 2.0, true)] {
+        for period in Period::ALL {
+            state.update(Event::Command(Command::Select(period)), &[]);
+            let view = View::new(&state);
+
+            let mut layout =
+                Layout::measure_in(&view, &mut text, (width, 188.0), scale, false).unwrap();
+
+            let selector = layout
+                .elements
+                .iter()
+                .position(|e| matches!(e.paint, Paint::Selector))
+                .unwrap();
+            let thumb = layout
+                .elements
+                .iter()
+                .position(|e| matches!(e.paint, Paint::Period))
+                .unwrap();
+            assert_eq!(thumb - selector, if stacked { 3 } else { 1 });
+            assert!(
+                layout.elements[thumb + 1..thumb + 4]
+                    .iter()
+                    .all(|e| matches!(e.paint, Paint::Text(..)))
+            );
+            assert_eq!(
+                layout
+                    .tabs
+                    .iter()
+                    .filter(|c| matches!(c, Command::Select(_)))
+                    .count(),
+                1
+            );
+            assert!(layout.tabs.contains(&Command::Select(period)));
+            check_navigation(&mut layout, 188.0);
         }
     }
 }

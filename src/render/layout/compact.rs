@@ -52,30 +52,35 @@ fn margins(first: &Group, height: f32, row: f32, pad: f32) -> (f32, f32) {
 fn groups(view: &View, text: &mut Text) -> Result<Vec<Group>> {
     let dual = view.limits.len() == 2;
     let mut groups = Vec::with_capacity(4);
-    let source = if let Some((_, name)) = &view.bucket {
-        let mut short: String = name.chars().take(12).collect();
-        if short.len() < name.len() {
-            short.push('…');
-        }
-        Some(short)
-    } else {
-        None
-    };
+    let source = view.bucket.as_ref().map(|(_, name)| name.as_str());
+    let source_width = Some(96.0 * text.scale());
 
-    if view.stale || view.restriction.is_some() {
-        let state = if view.stale { "Stale" } else { "Restricted" };
-        groups.push(Group::new(
-            text,
-            72.0,
-            source.as_deref().unwrap_or("Limits"),
-            state,
-        )?);
-    } else if view.limits.is_empty() {
-        let caption = source.as_deref().unwrap_or(view.service.label());
-        groups.push(Group::new(text, 64.0, caption, &view.notice.compact)?);
+    if view.stale || view.restriction.is_some() || view.limits.is_empty() {
+        let (nominal, title, state) = if view.stale {
+            (72.0, "Limits", "Stale")
+        } else if view.restriction.is_some() {
+            (72.0, "Limits", "Restricted")
+        } else {
+            (64.0, view.service.label(), view.notice.compact.as_str())
+        };
+        let caption = match source {
+            Some(name) => text.measure(name, Style::SourceCaption, source_width)?,
+            None => text.measure(title, Style::Caption, None)?,
+        };
+        groups.push(Group {
+            nominal,
+            ring: None,
+            caption: Some(caption),
+            value: text.measure(state, Style::Button, None)?,
+        });
     } else {
         if let Some(source) = source {
-            groups.push(Group::new(text, 64.0, "Limits", &source)?);
+            groups.push(Group {
+                nominal: 64.0,
+                ring: None,
+                caption: Some(text.measure("Limits", Style::Caption, None)?),
+                value: text.measure(source, Style::Source, source_width)?,
+            });
         }
         for (index, limit) in view.limits.iter().enumerate() {
             let x = if dual {
@@ -210,7 +215,7 @@ impl Layout {
         let height = (2.0 * row + 32.0).min(work.1).min(self.width);
         let pad = (height - 2.0 * row - 8.0) / 2.0;
         if pad >= 8.0 {
-            if view.sample && groups.len() >= 4 {
+            if (view.sample || view.bucket.is_some()) && groups.len() >= 3 {
                 let before_api = groups.len() - 1;
                 groups[..before_api].rotate_left(1);
             }
@@ -225,6 +230,33 @@ impl Layout {
                 // without losing digits. Opening shows the unabridged amount.
                 api.value = text.measure("Details", Style::Button, None)?;
             }
+
+            // Keep the windows together, then trim only the descriptive
+            // identifier to the actual space beside the period and estimate.
+            if let Some((_, name)) = &view.bucket
+                && !view.sample
+                && groups.len() >= 3
+            {
+                let i = groups.len() - 2;
+                let space = self.width - groups[i + 1].width() - 8.0;
+                let (left, right) = margins(&groups[i], height, row, pad);
+                let remaining = space - left - right;
+                if remaining < groups[i].width() {
+                    if groups[i]
+                        .caption
+                        .as_ref()
+                        .is_some_and(|c| c.width <= remaining)
+                    {
+                        groups[i].value = text.measure(name, Style::Source, Some(remaining))?;
+                    } else {
+                        groups[i].caption = None;
+                        let (left, right) = margins(&groups[i], height, row, pad);
+                        let width = (space - left - right).max(16.0 * scale);
+                        groups[i].value = text.measure(name, Style::SourceCaption, Some(width))?;
+                    }
+                }
+            }
+
             let split = (1..groups.len())
                 .map(|i| (i, required(&groups[..i]).max(required(&groups[i..]))))
                 .filter(|&(_, width)| width <= self.width)

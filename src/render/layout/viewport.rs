@@ -64,8 +64,12 @@ impl Layout {
             return self.offset();
         }
 
-        let start = row.y - self.offset() - self.viewport.top - 4.0;
-        let end = row.y + row.h - self.offset() - self.height + BOTTOM + 4.0;
+        // On very short monitors use the available margin before clipping
+        // part of a focus target that could otherwise fit in full.
+        let spare = self.height - self.viewport.top - BOTTOM - row.h;
+        let margin = (spare / 2.0).clamp(0.0, 4.0);
+        let start = row.y - self.offset() - self.viewport.top - margin;
+        let end = row.y + row.h - self.offset() - self.height + BOTTOM + margin;
         let amount = if start < 0.0 {
             start
         } else {

@@ -8,9 +8,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_HIT_TEST_METRICS, DWRITE_LINE_METRICS,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
-    IDWriteTextLayout4, IDWriteTypography,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+    IDWriteFactory, IDWriteTextLayout, IDWriteTextLayout4, IDWriteTypography,
 };
 use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 
@@ -31,6 +31,8 @@ pub(super) enum Style {
     Value,
     Header,
     Button,
+    Source,
+    SourceCaption,
     Action,
     Body,
     Heading,
@@ -43,12 +45,12 @@ impl Style {
             Self::Number => (2, 52.0, 550, -1.56),
             Self::Single => (2, 64.0, 550, -1.92),
             Self::Label => (1, 15.0, 600, -0.25),
-            Self::Caption => (0, 12.0, 400, 0.0),
+            Self::Caption | Self::SourceCaption => (0, 12.0, 400, 0.0),
             Self::Period => (0, 12.0, 500, 0.0),
             Self::Selected => (0, 12.0, 650, 0.0),
             Self::Value => (2, 24.0, 550, -0.75),
             Self::Header => (1, 16.0, 600, -0.4),
-            Self::Button | Self::Action => (1, 14.0, 600, 0.0),
+            Self::Button | Self::Action | Self::Source => (1, 14.0, 600, 0.0),
             Self::Body => (1, 14.0, 400, 0.0),
             Self::Heading => (1, 22.0, 600, -0.5),
         }
@@ -230,6 +232,14 @@ impl Text {
             )?;
             if wrap.is_none() {
                 format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            } else if matches!(style, Style::Source | Style::SourceCaption) {
+                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                let ellipsis = self.factory.CreateEllipsisTrimmingSign(&format)?;
+                let trim = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                };
+                format.SetTrimming(&trim, &ellipsis)?;
             } else if style == Style::Action {
                 format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             }
