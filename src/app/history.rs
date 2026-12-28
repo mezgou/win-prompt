@@ -249,7 +249,7 @@ impl AppState {
                 !p.history_paused && !self.prefs.history_paused && self.persistence.writable()
             })
             .and_then(|p| p.history)
-            .filter(|&id| Some(id) == self.prefs.history);
+            .filter(|&id| !self.exiting && Some(id) == self.prefs.history);
         let shown = self.presentation().form != Form::Hidden;
         let paused = self.desktop.locked || self.desktop.suspended;
         let source = &mut self.history;

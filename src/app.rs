@@ -124,6 +124,7 @@ pub(crate) struct AppState {
     pub(crate) history: History,
     pub(crate) clock: Clock,
     pub(crate) desktop: Desktop,
+    pub(crate) exiting: bool,
     visit: bool,
     held: Option<Presentation>,
     collapsed: bool,
@@ -189,6 +190,12 @@ impl AppState {
     }
 
     pub(crate) fn update_at(&mut self, event: Event, tabs: &[Command], clock: Clock) -> Effect {
+        // A terminal source reply can arrive after the settings mailbox closes.
+        // Only finish the persistence work requested before Exit.
+        if self.exiting && !matches!(event, Event::Accepted(_) | Event::Completed(_)) {
+            return Effect::None;
+        }
+
         self.clock = clock;
         let effect = self.apply(event, tabs);
         self.synchronize_account();
@@ -298,7 +305,12 @@ impl AppState {
                 return effect;
             }
             Event::Moved(anchor) if !self.prefs.locked => self.prefs.anchor = anchor,
-            Event::Command(Exit) => return Effect::Exit,
+            Event::Command(Exit) => {
+                self.exiting = true;
+                self.held = None;
+                self.end_visit();
+                return Effect::Exit;
+            }
             Event::Command(command @ (Open | Account | Tokens | Cost)) => {
                 return self.open(command);
             }

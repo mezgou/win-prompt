@@ -94,12 +94,11 @@ impl Ui {
             .map(Workers::start)
             .transpose()
             .map_err(|_| "Could not start the local worker.")?;
-        let mut exiting = false;
         self.resample();
         loop {
             if let Some(workers) = &mut workers {
-                self.service(workers, exiting);
-                if exiting {
+                self.service(workers);
+                if self.state.exiting {
                     if self.state.settled() && workers.shutdown() {
                         return Ok(());
                     }
@@ -108,7 +107,7 @@ impl Ui {
                 }
                 if self.state.persistence.loading() {
                     let event = self.host.next(Some(workers.signal()), None)?;
-                    exiting = self.handle(event) == Effect::Exit;
+                    self.handle(event);
                     continue;
                 }
             }
@@ -137,36 +136,31 @@ impl Ui {
                 if workers.is_none() {
                     return Ok(());
                 }
-                exiting = true;
             }
         }
     }
 
-    fn service(&mut self, workers: &mut Workers, exiting: bool) {
+    fn service(&mut self, workers: &mut Workers) {
         for event in workers.drain() {
             let loading = self.state.persistence.loading();
             self.dispatch(event);
-            if loading {
+            if loading && !self.state.exiting {
                 self.resolve_monitor();
                 self.resample();
             }
         }
 
-        if !exiting {
+        if !self.state.exiting {
             self.dispatch(Event::Tick);
         }
-        workers.history(if exiting {
-            None
-        } else {
-            self.state.history.plan()
-        });
+        workers.history(self.state.history.plan());
         if let Some(pending) = self.state.pending()
             && let Some(event) = workers.submit(pending)
         {
             self.dispatch(event);
         }
 
-        if exiting {
+        if self.state.exiting {
             workers.cancel_unless(None);
             return;
         }

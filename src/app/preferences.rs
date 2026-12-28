@@ -258,6 +258,37 @@ mod tests {
     }
 
     #[test]
+    fn exit_finishes_accepted_preferences_without_reactivating_sources() {
+        let mut state = loaded(Preferences::default(), false);
+        state.prefs.history = Some([7; 32]);
+        let first = state.pending().unwrap();
+        submit(&mut state, first);
+        state.update(Event::Command(Command::Quiet), &[]);
+        state.update(Event::Command(Command::Startup), &[]);
+
+        state.update(Event::Command(Command::Exit), &[]);
+        state.update(Event::Command(Command::Quiet), &[]);
+        state.update(Event::Completed(Outcome::Saved(true)), &[]);
+        assert!(state.history.plan().is_none());
+        assert!(state.prefs.quiet);
+        submit(&mut state, Operation::Startup(true));
+        state.update(Event::Completed(Outcome::Startup(Some(true))), &[]);
+
+        let final_save = Preferences {
+            quiet: true,
+            startup: true,
+            history: Some([7; 32]),
+            ..Default::default()
+        };
+        submit(&mut state, Operation::Save(Box::new(final_save.clone())));
+        state.update(Event::Completed(Outcome::Saved(true)), &[]);
+
+        assert_eq!(state.persistence.persisted(), Some(&final_save));
+        assert!(state.history.plan().is_none());
+        assert!(state.settled());
+    }
+
+    #[test]
     fn failed_writes_require_explicit_retry_and_never_advance_the_snapshot() {
         let mut state = loaded(Preferences::default(), false);
         state.update(Event::Command(Command::Quiet), &[]);

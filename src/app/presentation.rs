@@ -52,7 +52,7 @@ impl Default for Anchor {
 }
 
 pub(super) fn presentation(state: &super::AppState) -> Presentation {
-    if state.desktop.suppressed() {
+    if state.exiting || state.desktop.suppressed() {
         return Presentation::default();
     }
     if let Some(held) = state.held {

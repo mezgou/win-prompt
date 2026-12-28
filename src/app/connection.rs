@@ -168,7 +168,7 @@ impl AppState {
             .persistence
             .persisted()
             .and_then(|p| p.account)
-            .filter(|binding| Some(*binding) == self.prefs.account);
+            .filter(|binding| !self.exiting && Some(*binding) == self.prefs.account);
         let source = &mut self.connection;
         if source.bound != authorized {
             source.bound = authorized;

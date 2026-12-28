@@ -51,6 +51,64 @@ fn fixture(name: &str, case: impl FnOnce(Directory)) {
 }
 
 #[test]
+fn late_source_failures_cannot_queue_writes_after_the_worker_closes() {
+    fixture("late-replies", |directory| {
+        let prefs = Preferences {
+            account: Some(Binding {
+                home: [1; 32],
+                cli: [2; 32],
+            }),
+            history: Some([3; 32]),
+            ..Default::default()
+        };
+        assert!(save(&directory, &prefs));
+        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut state = AppState::default();
+        round_trip(&mut state, &mut workers);
+        let request = state.connection.account.due(state.clock.now).unwrap();
+        state.update(Event::Started(request), &[]);
+        let ticket = state.history.plan().unwrap().ticket;
+
+        state.update(Event::Command(Command::Exit), &[]);
+        assert!(workers.drain().is_empty());
+        assert!(state.settled());
+
+        // A terminal result can land between the last drain and closing the
+        // command mailbox. Queue both replies in that exact interval.
+        assert!(
+            workers
+                .out
+                .complete(Reply::Account(request, Err(Failure::HomeChanged)))
+        );
+        assert!(
+            workers
+                .out
+                .complete(Reply::HistoryFailed(ticket, HistoryError::ScopeChanged))
+        );
+        assert!(!workers.shutdown());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            for event in workers.drain() {
+                state.update(event, &[]);
+            }
+            if workers.shutdown() {
+                break;
+            }
+            let wait = deadline
+                .checked_duration_since(Instant::now())
+                .expect("worker stalled");
+            workers.signal().wait(None, Some(wait)).unwrap();
+        }
+
+        assert!(state.settled(), "save requested after shutdown");
+        assert_eq!(state.prefs, prefs);
+        assert_eq!(load(&directory).unwrap(), prefs);
+        assert!(state.connection.account.active().is_none());
+        assert!(state.history.plan().is_none());
+    });
+}
+
+#[test]
 fn preference_worker_saves_actual_startup_and_placement_then_reopens_without_enabling() {
     fixture("save", |directory| {
         let mut state = AppState::default();
