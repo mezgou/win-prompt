@@ -205,6 +205,73 @@ fn non_subscription_modes_never_read_limits_or_launch_login() {
 }
 
 #[test]
+fn a_missing_account_is_not_a_signed_out_session() {
+    for required in [true, false] {
+        let mut peer = Peer::connected();
+        peer.reply(3, json!({"requiresOpenaiAuth":required}));
+
+        assert_eq!(peer.refresh(), Err(Failure::Protocol));
+        assert_eq!(peer.sent.len(), 4);
+    }
+}
+
+#[test]
+fn a_missing_account_never_authorizes_a_login_request() {
+    let mut peer = Peer::connected();
+    peer.reply(3, json!({"requiresOpenaiAuth":true}));
+
+    let result = read(&mut peer, Path::new(HOME), Action::SignIn, |_| {
+        panic!("unexpected handoff")
+    });
+
+    assert_eq!(peer.sent.last().unwrap()["method"], "account/read");
+    assert_eq!(result.result, Err(Failure::Protocol));
+}
+
+#[test]
+fn a_missing_account_invalidates_the_entire_recheck() {
+    let mut peer = Peer::authenticated();
+    peer.reply(4, json!({"rateLimits":{"primary":{"usedPercent":26}}}));
+    peer.reply(5, json!({"requiresOpenaiAuth":true}));
+
+    assert_eq!(peer.refresh(), Err(Failure::Protocol));
+
+    let mut peer = signing_in();
+    peer.push(
+        json!({"method":"account/login/completed","params":{"loginId":"pending","success":true}}),
+    );
+    peer.reply(5, json!({"requiresOpenaiAuth":true}));
+
+    let result = read(&mut peer, Path::new(HOME), Action::SignIn, |_| Ok(()));
+
+    assert_eq!(result.result, Err(Failure::Protocol));
+    assert_eq!(peer.sent.len(), 6);
+}
+
+#[test]
+fn a_conflicting_owner_never_authorizes_a_login_request() {
+    for invalid in [
+        json!({"account":null,"requiresOpenaiAuth":true,"workspaceRouting":["alpha"]}),
+        json!({"account":null,"requiresOpenaiAuth":true,"userId":" "}),
+        json!({"account":null,"requiresOpenaiAuth":true,"userId":"one"}),
+        json!({
+            "account":null, "requiresOpenaiAuth":true,
+            "workspaceRouting":{"chatgptAccountId":"alpha"},
+        }),
+    ] {
+        let mut peer = Peer::connected();
+        peer.reply(3, invalid);
+
+        let result = read(&mut peer, Path::new(HOME), Action::SignIn, |_| {
+            panic!("unexpected handoff")
+        });
+
+        assert_eq!(peer.sent.last().unwrap()["method"], "account/read");
+        assert_eq!(result.result, Err(Failure::Protocol));
+    }
+}
+
+#[test]
 fn empty_and_weekly_only_pro_never_fabricate_another_limit() {
     let empty =
         with_limits(json!({"rateLimitsByLimitId":{}, "rateLimits":{"primary":{"usedPercent":40}}}));
@@ -455,7 +522,10 @@ fn malformed_frames_and_unmatched_replies_end_the_burst() {
 
 fn signing_in() -> Peer {
     let mut peer = Peer::connected();
-    peer.reply(3, json!({"account":null,"requiresOpenaiAuth":true}));
+    peer.reply(
+        3,
+        json!({"account":null,"requiresOpenaiAuth":true,"userId":null,"workspaceRouting":null}),
+    );
     let mut url = url::Url::parse("https://auth.openai.com/oauth/authorize").unwrap();
     url.query_pairs_mut()
         .append_pair("redirect_uri", "http://127.0.0.1:41234/auth/callback");

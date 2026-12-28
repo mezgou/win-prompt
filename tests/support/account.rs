@@ -305,10 +305,24 @@ fn synthetic_profile_and_server_boundaries() {
             checked_read(exe, home, "gateway").0.result,
             Err(Failure::UnsupportedProvider)
         );
+        reject_incomplete_account(exe, home);
         verify_observations(exe, home);
         interrupt_storm(exe, home);
         drop(guard);
     });
+}
+
+fn reject_incomplete_account(exe: &Path, home: &Path) {
+    let limit = budget(REFRESH);
+    let mut connection = connect(exe, home, "missing-account", &limit);
+
+    let result = codex::read(&mut connection.pipes, home, Action::SignIn, |_| {
+        panic!("incomplete account triggered browser handoff")
+    });
+
+    // The peer expects EOF immediately after account/read. Extra RPCs fail its exit.
+    assert!(connection.finish());
+    assert_eq!(result.result, Err(Failure::Protocol));
 }
 
 fn now(seconds: u64) -> Now {
@@ -363,6 +377,18 @@ fn verify_observations(exe: &Path, home: &Path) {
     read(&mut account, "changed", now(970));
     assert_eq!(account.snapshot(), None);
     assert_eq!(account.failure(), Some(Failure::IdentityChanged));
+
+    account.manual(Action::Refresh, now(980));
+    read(&mut account, "burst", now(980));
+    assert_eq!(account.last_success(), Some(980));
+
+    account.manual(Action::Refresh, now(990));
+    read(&mut account, "missing-recheck", now(990));
+    assert_eq!(account.failure(), Some(Failure::Protocol));
+    assert_eq!(account.snapshot(), None);
+    assert_eq!(account.last_success(), None);
+    assert!(!account.stale());
+    assert_eq!(account.next(now(2_000)), None);
 }
 
 fn interrupt_storm(exe: &Path, home: &Path) {

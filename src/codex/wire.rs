@@ -121,8 +121,9 @@ pub(super) struct AccountRead<'a> {
     pub(super) user_id: Option<String>,
     #[serde(borrow)]
     pub(super) workspace_routing: Option<&'a RawValue>,
+    // A missing member must not deserialize as an explicit signed-out null.
     #[serde(borrow)]
-    pub(super) account: Option<&'a RawValue>,
+    pub(super) account: &'a RawValue,
 }
 
 #[derive(Deserialize)]

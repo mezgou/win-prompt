@@ -22,11 +22,20 @@ const MAX_DATE_BYTES: usize = 64;
 
 pub(super) fn account(value: &RawValue) -> Result<AccountSnapshot, Failure> {
     let read: wire::AccountRead<'_> = object(value)?;
-    let account = read.account.map(object::<wire::Account>).transpose()?;
+    let account = match read.account.get() {
+        "null" => None,
+        _ => Some(object::<wire::Account>(read.account)?),
+    };
     let kind = match account.as_ref().map(|account| account.kind.as_str()) {
         Some("chatgpt") => AccountKind::ChatGpt,
         Some("apiKey") => AccountKind::ApiKey,
-        None if read.requires_openai_auth => AccountKind::SignedOut,
+        None if read.requires_openai_auth => {
+            // Sign-in affects other clients. Do not start it on a contradictory owner report.
+            if read.user_id.is_some() || read.workspace_routing.is_some() {
+                return Err(Failure::Protocol);
+            }
+            AccountKind::SignedOut
+        }
         _ => AccountKind::Unsupported,
     };
 

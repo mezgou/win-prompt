@@ -34,7 +34,7 @@ fn main() -> io::Result<()> {
         }
         Some(
             mode @ ("storm" | "cancel-storm" | "stale" | "ambiguous" | "changed" | "wrong-home"
-            | "gateway" | "held"),
+            | "gateway" | "held" | "missing-account" | "missing-recheck"),
         ) => exchange(mode)?,
         Some("read") => serve()?,
         Some("login") => await_cancel(false)?,
@@ -199,6 +199,9 @@ fn exchange(mode: &str) -> io::Result<()> {
     }
     println!(r#"{{"id":2,"result":{{"providerId":"openai","required":false}}}}"#);
     expect("account/read")?;
+    if mode == "missing-account" {
+        return incomplete_account(3);
+    }
     if mode == "held" {
         let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
         let marker = home.parent().unwrap().join("read.pending");
@@ -224,12 +227,20 @@ fn exchange(mode: &str) -> io::Result<()> {
     }
 
     expect("account/read")?;
+    if mode == "missing-recheck" {
+        return incomplete_account(5);
+    }
     let final_workspace = match mode {
         "changed" => Some("beta"),
         "ambiguous" => None,
         _ => Some("alpha"),
     };
     owner(5, final_workspace);
+    expect_eof()
+}
+
+fn incomplete_account(id: u32) -> io::Result<()> {
+    println!(r#"{{"id":{id},"result":{{"requiresOpenaiAuth":true}}}}"#);
     expect_eof()
 }
 
