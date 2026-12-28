@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WinPrompt · Design reference</title>
+<link rel="icon" href="../../resources/windows/WinPrompt.ico">
+<style>
+*{box-sizing:border-box}
+:root{--text:"Segoe UI Variable Text","Segoe UI Variable","Segoe UI",sans-serif;--small:"Segoe UI Variable Small",var(--text);--display:"Segoe UI Variable Display",var(--text);font:14px/1.4 var(--text);font-optical-sizing:auto;color-scheme:light;--ink:#21242b;--sub:#515864;--line:#c6cbd3;--paper:#e7eaf0;--control:#ffffff98}
+body{margin:0;color:var(--ink);background:var(--paper);min-height:100vh;display:grid;place-items:center}
+body.dark{color-scheme:dark;--paper:#20232b;--ink:#f7f8fb;--sub:#b6bcc7;--line:#4c505a;--control:#343841}
+button,select{cursor:pointer;color:inherit;background:transparent;border:0;padding:0;line-height:inherit;font:inherit}
+button:focus-visible,select:focus-visible{outline:2px solid #4986d6;outline-offset:2px}
+svg{display:block;flex:none}
+main{width:min(920px,100%);padding:24px 0}
+.tools,footer{margin:0 40px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{display:flex;align-items:center;font-size:17px;font-weight:650;letter-spacing:-.4px;margin:0}
+h1 img{margin-right:9px}
+h1 span{font-size:14px;color:var(--sub);padding-left:12px;font-weight:400;letter-spacing:0}
+.controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.controls>*{border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:13px;font-weight:550;background:var(--control)}
+.controls>*:hover{border-color:var(--sub)}
+option{background:var(--paper)}
+.gallery{display:grid;grid-template-columns:repeat(2,376px);justify-content:space-between;align-items:center;gap:52px;padding:40px 42px 44px;background:var(--paper)}
+footer{color:var(--sub);font-size:13px;justify-content:center;text-align:center}
+.pair{position:relative;height:504px;display:grid;grid-template-rows:400px 60px;row-gap:44px;justify-items:center;align-items:center}
+.pair[data-mode=expanded] .compact,.pair[data-mode=compact] .card{display:none}
+.pair[data-mode=expanded] .card,.pair[data-mode=compact] .compact{position:absolute;bottom:0;right:0}
+.pair[data-mode=expanded] .card{animation:open 220ms cubic-bezier(.2,0,0,1)}
+.pair.single{--inset:40px}
+.pair[data-mode=compact] .compact{animation:show 180ms ease-out}
+@keyframes open{from{clip-path:inset(calc(100% - 60px) 0 0 var(--inset,8px) round 30px)}to{clip-path:inset(0 round 36px)}}
+@keyframes show{from{opacity:.55}to{opacity:1}}
+.glass{--white:#f7f8fb;--soft:#b8bbc5;--track:#262629;position:relative;isolation:isolate;color:var(--white);text-align:left;background:#000;
+box-shadow:0 2px 4px #0e101525,0 13px 24px -8px #11172755,0 26px 45px -22px #151a282e;
+font-variant-numeric:tabular-nums;letter-spacing:normal}
+.glass::before,.glass::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:-1}
+.glass::before{box-shadow:inset 0 0 0 1px #ffffff21}
+@supports (backdrop-filter:blur(1px)){
+ @media (prefers-reduced-transparency:no-preference) and (forced-colors:none){
+  .glass{background:linear-gradient(180deg,#000000dc,#000000f3 4%,#000000fc 25%,#000000fc 76%,#000000f3 96%,#000000e1);backdrop-filter:blur(17px) saturate(145%)}
+  .glass.compact{background:linear-gradient(180deg,#000000d4,#000000f2 12%,#000000fa 32%,#000000fa 68%,#000000f2 88%,#000000d9);backdrop-filter:blur(13px) saturate(145%)}
+  .glass::before{box-shadow:inset 0 1px 5px #ffffff0f,inset 0 -2px 6px #edf3ff10;background:radial-gradient(ellipse 42% 5px at 28% 0%,#ffffff24,transparent),radial-gradient(ellipse 40% 4px at 78% 100%,#e0eaff32,transparent)}
+  .glass::after{padding:1px;background:linear-gradient(146deg,#ffffff33,#ffffff99 13%,#ffffff27 29%,#ffffff14 47%,#ffffff23 73%,#ffffff80 89%,#ffffff30 100%);mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude}
+ }
+}
+.wall .gallery{border-radius:24px;background:radial-gradient(ellipse 110% 100% at 108% -6%,#0a1435 0%,#364eb0 37%,#98bfff 47%,#decfff 49%,transparent 49.8%),radial-gradient(ellipse 90% 115% at -10% -30%,#afcfff 16%,#7689d8 50%,#343375 77%,#171638 87%,transparent 87.6%),radial-gradient(ellipse 120% 115% at 8% 125%,#141335 10%,#5068bf 42%,#9fb5fa 59%,#f3d9ff 66%,#9458c5 67%,#211943 81%)}
+.wall .tools{margin-bottom:20px}
+.wall footer{margin-top:20px}
+.glass :focus-visible,.compact:focus-visible{outline:2px solid #c5dcff;outline-offset:2px}
+.card{width:376px;height:400px;border-radius:36px}
+.single .card{height:336px}
+.header{position:absolute;left:20px;right:20px;top:20px;height:36px;display:flex;align-items:center;gap:4px}
+.brand,.action,.back{display:flex;align-items:center;border-radius:16px;height:36px}
+.brand{margin-right:auto;border-radius:9px}
+.brand img{width:auto;height:36px;display:block}
+.brand span{display:none;font-size:16px;font-weight:600;letter-spacing:-.4px;padding-inline:6px}
+.brand:hover{background:#ffffff0b}
+.back:hover{color:white;text-shadow:0 0 8px #ffffff57}
+.action{position:relative;width:36px;justify-content:center;color:#e8e9ee;border-radius:50%}
+.action::before{content:"";position:absolute;inset:2px;border-radius:50%;border:1px solid #ffffff2d;background:linear-gradient(148deg,#ffffff33,#ffffff10 60%,#ffffff21);box-shadow:inset 1px 1px 2px #ffffff1c,0 2px 4px #0008;z-index:-1;transition:background-color 80ms}
+.action:hover::before{background-color:#ffffff21}
+.action:active::before{background-color:#ffffff12}
+.quota{--fill:#e2e8f7;position:absolute;top:72px;left:26px;right:26px;height:76px}
+.quota + .quota{top:166px}
+.big{position:absolute;top:0;display:flex;align-items:baseline;line-height:60px;font-family:var(--display);font-size:52px;font-weight:550;letter-spacing:-.03em}
+.quota.full .meta{left:122px}
+.single .quota.full .meta{left:144px}
+.pct{font-size:29px;font-weight:400;letter-spacing:-1px;margin-left:2px;color:#dcdee5;line-height:1}
+.meta{position:absolute;top:12px;left:112px}
+.label{font-size:15px;font-weight:600;line-height:20px;letter-spacing:-.26px}
+.reset{font-family:var(--small);display:flex;align-items:center;gap:5px;margin-top:3px;color:var(--soft);font-size:12px;line-height:18px}
+.track{height:6px;position:absolute;inset:auto 0 0;background:linear-gradient(#0002,transparent),var(--track);border-radius:10px;box-shadow:inset 0 1px 2px #0005}
+.fill{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--fill) 0%,color-mix(in srgb,var(--fill),white 16%) 85%,white);box-shadow:0 0 10px color-mix(in srgb,var(--fill),transparent 72%),inset 0 1px 1px #ffffff8a;transition:width 160ms ease-out}
+.single .quota{top:76px;height:96px}
+.single .big{font-size:64px;line-height:76px}
+.single .pct{font-size:35px}
+.single .meta{left:118px;top:18px}
+.single .track{height:8px}
+.period{position:absolute;bottom:96px;left:26px;width:324px;height:38px;display:flex;border-radius:19px;padding:3px;background:#ffffff14;box-shadow:inset 0 1px 2px #0003}
+.period::before{position:absolute;content:"";left:3px;top:3px;bottom:3px;width:106px;box-sizing:border-box;border-radius:16px;box-shadow:0 2px 5px #0005,inset 0 1px 1px #ffffff17;background:linear-gradient(160deg,#ffffff30,#ffffff14);border:1px solid #ffffff35;transform:translateX(calc(var(--p,0) * 100%));transition:transform 140ms cubic-bezier(.2,0,0,1)}
+.period button{font-family:var(--small);position:relative;flex:1;font-size:12px;color:var(--soft);font-weight:500;border-radius:16px}
+.period button[aria-checked=true]{font-weight:650;color:white}
+.period button:hover{color:white;background:#ffffff08}
+.totals{display:flex;position:absolute;left:26px;right:26px;bottom:24px;height:52px}
+.totals button{width:50%;flex:none;display:grid;align-content:space-between;border-radius:6px;text-align:left}
+.totals button+button{padding-left:24px}
+.totals::before{content:"";position:absolute;left:50%;height:100%;width:1px;background:#ffffff1a}
+.totals button:hover{background:#ffffff08}
+.totals span{font-family:var(--small);font-size:12px;line-height:18px;color:var(--soft)}
+.totals strong{font-family:var(--display);font-size:24px;font-weight:550;height:30px;line-height:30px;letter-spacing:-.75px}
+.totals small{font-weight:400;color:#dcdee5;font-size:19px;line-height:1}
+.compact{width:368px;height:60px;border-radius:30px;box-shadow:0 2px 4px #0e101525,0 9px 16px -6px #10172b47}
+.compact>*{position:absolute;top:50%;transform:translateY(-50%)}
+.logo{left:8px;width:48px;height:48px}
+.sing{display:flex;align-items:center;gap:8px;left:72px}
+.sing+.sing{left:154px}
+.readout{display:grid}
+.sing.readout{gap:0}
+.readout span{font:400 12px/16px var(--small);color:var(--soft)}
+.readout strong{font-size:14px;line-height:19px;font-weight:600}
+.api{left:242px}
+.expand{right:20px}
+.single .compact{width:336px}
+.single .sing{left:84px}
+.single .api{left:192px}
+.compact:hover::before{background-color:#ffffff07}
+.detail{position:absolute;inset:18px 26px 22px}
+.back{font-size:13px;gap:6px;color:var(--soft)}
+.detail h2{margin:14px 0 18px;font-size:22px;font-weight:600;letter-spacing:-.5px}
+.detail p{font-size:13px;color:var(--soft);line-height:1.55}
+.detail .line{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;font-size:14px;padding-bottom:10px;border-bottom:1px solid #ffffff20}
+.detail b{font-weight:600}
+.detail .context{color:#d8e4ff}
+[hidden]{display:none!important}
+@media (max-width:890px){.gallery{grid-template-columns:376px;justify-content:center;padding-inline:0}.tools,footer{margin-inline:22px;justify-content:center}.tools{flex-direction:column}.controls{justify-content:center}}
+@media (max-width:389px){.gallery{zoom:.8}}
+@media (forced-colors:active){
+ .brand img,.compact .logo,.glass::before,.glass::after,.period::before{display:none}
+ .brand span{display:block}
+ .glass,.action{outline:1px solid CanvasText;outline-offset:-1px}
+ .period button[aria-checked=true]{outline:2px solid Highlight;outline-offset:-2px}
+ .track{border:1px solid CanvasText}
+ .fill{background:Highlight;forced-color-adjust:none}
+ .sing circle:first-child{stroke:GrayText}
+ .sing circle:last-child{stroke:CanvasText}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
+<defs>
+<symbol id="clock" viewBox="0 0 16 16"><path d="M1.8 7a6.1 6.1 0 1 1 1.4 5M1.8 3.7V7H5M8 4.5V8l2.2 1.5" stroke="currentColor" fill="none" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="fold" viewBox="0 0 16 16"><path d="M2.2 2.2 6 6M2.5 6H6V2.5M13.8 13.8 10 10M13.5 10H10v3.5" stroke="currentColor" fill="none" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="open" viewBox="0 0 16 16"><path d="m2.5 2.5 3.6 3.6M6 2.5H2.5V6m11 7.5L9.9 9.9m.1 3.6h3.5V10" stroke="currentColor" fill="none" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</defs>
+</svg>
+<main>
+<header class="tools">
+<h1><img src="../../resources/brand/winprompt/WinPrompt.png" alt="" width="32" height="32">WinPrompt<span>Design preview</span></h1>
+<div class="controls">
+<select id="sample" aria-label="Sample data"><option value="normal">Standard</option><option value="low">Low limits</option><option value="full">Full limits</option><option value="partial">Partial pricing</option><option value="offline">Offline</option></select>
+<select id="canvas" aria-label="Desktop background"><option value="light">Light desktop</option><option value="dark">Dark desktop</option><option value="wall">Wallpaper</option></select>
+<button id="restore">Reset preview</button>
+</div>
+</header>
+<div class="gallery" aria-label="Two independent layout examples"></div>
+<footer>Sample data only. Select a period, open account details or use the arrows. Reset restores both sizes.</footer>
+</main>
+<script>
+const $ = s=>document.querySelector(s)
+const icon=(name,size=16,cls='')=>`<svg class="${cls}" width="${size}" height="${size}" aria-hidden="true"><use href="#${name}"/></svg>`
+const periods=[
+ ['Today','Today','1.24M','1,240,000','12.84','9.15','900,000'],
+ ['7 days','7 days','6.83M','6,830,000','70.15','52.74','5,000,000'],
+ ['This month','Month','21.48M','21,480,000','216.09','178.26','17,800,000']
+]
+const pairs=[]
+function create({plan,windowCount}){
+ const box=document.createElement('section')
+ const single=windowCount===1
+ box.className=single?'pair single':'pair'
+ box.setAttribute('aria-label',plan+' example')
+ $('.gallery').append(box)
+ let p=0, detail='', mode='both', sample='normal'
+ const query=s=>box.querySelector(s)
+ function draw(focus){
+  const [period,short,count,exact,total,subtotal,priced]=periods[p]
+  const low=sample==='low',offline=sample==='offline', partial=sample==='partial'
+  const cost=partial?subtotal:total
+  const full=sample==='full'
+  const windows=[[full?100:low?17:74,'5-hour limit','5h','2h 43m'],[full?100:low?4:38,'Weekly limit','Week','3d 12h']].slice(single?1:0)
+  const tone=n=>offline?'#adb1bd':n<=5?'#ff9b9b':n<=20?'#ffcf89':'#e2e8f7'
+  const summary=windows.map(([n,name,short,reset])=>`<div class="quota${full?' full':''}" style="--fill:${tone(n)}" role="group" aria-label="${name}, ${n} percent remaining">
+   <div class="big">${n}<span class="pct">%</span></div>
+   <div class="meta"><div class="label">${name}</div><div class="reset">${icon('clock',12)}${offline?'Last updated 10:42 AM':'Resets in '+reset}</div></div>
+   <div class="track"><div class="fill" style="width:${n}%"></div></div></div>`).join('')
+  const rings=offline?`<span class="sing readout"><span>Limits</span><strong>Stale</strong></span>`:windows.map(([n,name,short])=>`<span class="sing">
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke-width="2.4" aria-hidden="true">
+     <circle cx="10" cy="10" r="8.3" stroke="var(--track)"/>
+     <circle cx="10" cy="10" r="8.3" stroke="${tone(n)}" stroke-linecap="round" transform="rotate(-90 10 10)" pathLength="100" stroke-dasharray="${n} 100"/>
+    </svg>
+    <span class="readout"><span>${short}</span><strong>${n}%</strong></span></span>`).join('')
+  const line=(a,b,key='')=>`<div class="line ${key===detail?'context':''}"><span>${a}</span><b>${b}</b></div>`
+  const account=detail==='account'
+  const details=account?`<h2>Account details</h2>${line('Plan',plan)}
+      ${windows.map(([n,name])=>line(name,n+'% remaining')).join('')}
+      <p>${offline?'Offline · Last updated 10:42 AM':'Limits reported by Codex. Both account and usage values in this preview are examples.'}</p>`:
+     `<h2>Usage details · ${period}</h2>${line('Tokens · This PC',exact,'tokens')}${line(partial?'Partial estimate':'API equivalent','≈ $'+cost,'cost')}
+      <p>${partial?'Priced '+priced+' of '+exact+' tokens. ':''}Estimated at standard API text rates. Your actual charges may differ.</p><p>Includes available Codex history on this PC across accounts using the selected folder.</p>`
+  const buttonTitle=offline?'Last updated 10:42 AM':windows.map(([n,name,short,reset])=>name+' · '+n+'% remaining · Resets in '+reset).join('\n')
+  box.dataset.mode=mode
+  box.innerHTML=`<article class="card glass">
+    <div class="overview" ${detail?'hidden':''}>
+    <div class="header">
+      <button class="brand" data-do="account" title="Account details · ${plan}" aria-label="Account details, ChatGPT, ${plan} plan"><img alt="ChatGPT" src="../../resources/brand/chatgpt/OAI_ChatGPT_Lockup_White.svg"><span>ChatGPT</span></button>
+      <button class="action" data-do="fold" aria-label="Collapse" title="Collapse">${icon('fold')}</button>
+    </div>
+    ${summary}
+    <div class="period" role="radiogroup" aria-label="Usage period" style="--p:${p}">
+      ${periods.map(([name],i)=>`<button role="radio" data-p="${i}" tabindex="${p===i?0:-1}" aria-checked="${p===i}">${name}</button>`).join('')}
+    </div>
+    <div class="totals">
+      <button data-do="tokens" title="${exact} tokens on this PC"><span>Tokens · This PC</span><strong>${count}</strong></button>
+      <button data-do="cost" title="${partial?'Partial pricing':'Estimate at standard API text rates'}"><span>${partial?'API · Partial':'API equivalent'}</span><strong><small>≈</small> $${cost}</strong></button>
+    </div>
+    </div>
+    <div class="detail" ${detail?'':'hidden'}><button class="back" data-do="back">‹ &nbsp; Back</button>${details}</div>
+   </article>
+   <button class="compact glass" data-do="open" title="${buttonTitle}" aria-label="Open WinPrompt, ChatGPT, ${plan} plan. ${buttonTitle}. ${period} ${partial?'partial estimate':'API equivalent $'+cost}">
+    <img class="logo" src="../../resources/brand/chatgpt/OAI_OpenAI-Blossom_White.svg" alt="">${rings}
+    <span class="readout api"><span>API · ${short}</span><strong>${partial?'Partial':'≈ $'+cost}</strong></span>${icon('open',16,'expand')}
+   </button>`
+   if(focus) query(focus)?.focus({preventScroll:true})
+ }
+ function choose(i,keyboard){
+  const prev=p
+  p=(i+3)%3
+  draw(keyboard?'[data-p="'+p+'"]':null)
+  if (p!==prev){
+   const el=query('.period')
+   el.style.setProperty('--p',prev)
+   el.getBoundingClientRect()
+   el.style.setProperty('--p',p)
+  }
+ }
+ function closeDetails(){const origin=detail; detail=''; draw('[data-do="'+origin+'"]')}
+ box.addEventListener('keydown',e=>{
+   if(e.key==='Escape'){
+     if(detail)closeDetails()
+     else if(mode!=='both'){mode='both';draw('[data-do="open"]')}
+     return
+   }
+   if(e.target.matches('[data-p]')&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+    e.preventDefault()
+    choose(p+(['ArrowRight','ArrowDown'].includes(e.key)?1:-1),true)
+   }
+ })
+ box.addEventListener('click',e=>{
+  const btn=e.target.closest('button')
+  if(!btn)return
+  const {p:period,do:action}=btn.dataset
+  if(period!==undefined){choose(Number(period),true);return}
+  if(action==='back'){closeDetails();return}
+  if(action==='fold'||action==='open'){
+    detail='';mode=action==='fold'?'compact':'expanded'
+    draw(mode==='compact'?'[data-do="open"]':'[data-do="account"]');return
+  }
+  detail=action;draw('.back')
+ })
+ pairs.push({set(value){sample=value;detail='';draw()},reset(){p=0;detail='';mode='both';sample='normal';draw()}})
+ draw()
+}
+create({plan:'Plus',windowCount:2})
+create({plan:'Pro',windowCount:1})
+$('#sample').onchange=e=>pairs.forEach(x=>x.set(e.target.value))
+function canvas(value){document.body.classList.toggle('dark',value!=='light');document.body.classList.toggle('wall',value==='wall')}
+$('#canvas').onchange=e=>canvas(e.target.value)
+$('#restore').onclick=()=>{canvas('light');$('#canvas').value='light';$('#sample').value='normal';pairs.forEach(x=>x.reset())}
+</script>
+</body>
+</html>
