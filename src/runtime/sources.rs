@@ -1,5 +1,6 @@
 //! Resolve paths only on a worker and keep the physical home stable during each burst.
 
+use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -13,8 +14,9 @@ use crate::app::Binding;
 use crate::app::connection::Location;
 use crate::app::history::Folder;
 use crate::domain::account::{AccountSnapshot, Action, Failure};
-use crate::domain::usage::HistoryError;
-use crate::platform::local::{known_folder, scope_id};
+use crate::domain::usage::{Digest, HistoryError};
+use crate::platform::history::Home;
+use crate::platform::local::{known_folder, resolve_scope, scope_id};
 use crate::platform::process;
 
 pub(super) fn home() -> io::Result<PathBuf> {
@@ -24,10 +26,52 @@ pub(super) fn home() -> io::Result<PathBuf> {
     }
 }
 
+pub(super) struct Root {
+    pub(super) path: PathBuf,
+    pub(super) scope: Digest,
+    _lease: Vec<File>,
+}
+
+impl Root {
+    fn open(path: &Path) -> io::Result<Self> {
+        let (path, scope) = resolve_scope(path)?;
+        let lease = process::hold_directory(&path)?;
+        if scope_id(&path)? != scope || path.to_str().is_none() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+
+        Ok(Self {
+            path,
+            scope,
+            _lease: lease,
+        })
+    }
+
+    fn history(path: &Path) -> Result<Self, HistoryError> {
+        let root = Self::open(path).map_err(|_| HistoryError::ScopeChanged)?;
+        Home::bind(&root.path).map_err(|_| HistoryError::ScopeChanged)?;
+        Ok(root)
+    }
+
+    pub(super) fn approved(
+        location: &impl Fn() -> io::Result<PathBuf>,
+        expected: Digest,
+    ) -> Result<Self, HistoryError> {
+        let path = location().map_err(|_| HistoryError::ScopeChanged)?;
+        let root = Self::history(&path)?;
+        if root.scope != expected {
+            return Err(HistoryError::ScopeChanged);
+        }
+        Ok(root)
+    }
+}
+
 pub(super) fn history_folder(path: &Path) -> Result<Folder, HistoryError> {
-    let scope = scope_id(path).map_err(|_| HistoryError::ScopeChanged)?;
-    let path = path.to_str().ok_or(HistoryError::ScopeChanged)?.to_owned();
-    Ok(Folder { path, scope })
+    let root = Root::history(path)?;
+    Ok(Folder {
+        path: root.path.to_string_lossy().into_owned(),
+        scope: root.scope,
+    })
 }
 
 fn cli_id(exe: &Path) -> [u8; 32] {
@@ -41,13 +85,12 @@ fn cli_id(exe: &Path) -> [u8; 32] {
 /// Metadata only. The consent preview never starts a CLI or reads records.
 pub(super) fn inspect() -> Result<Location, Failure> {
     let home = home().map_err(|_| Failure::HomeChanged)?;
-    let path = home.to_str().ok_or(Failure::HomeChanged)?.to_owned();
-    let identity = scope_id(&home).map_err(|_| Failure::HomeChanged)?;
+    let root = Root::open(&home).map_err(|_| Failure::HomeChanged)?;
     let exe = process::installed_cli().ok_or(Failure::MissingCli)?;
     Ok(Location {
-        path,
+        path: root.path.to_string_lossy().into_owned(),
         binding: Binding {
-            home: identity,
+            home: root.scope,
             cli: cli_id(&exe),
         },
     })
@@ -63,8 +106,8 @@ pub(super) fn account(
     }
 
     let home = home().map_err(|_| Failure::HomeChanged)?;
-    let _guard = process::hold_directory(&home).map_err(|_| Failure::HomeChanged)?;
-    if scope_id(&home).ok() != Some(binding.home) {
+    let root = Root::open(&home).map_err(|_| Failure::HomeChanged)?;
+    if root.scope != binding.home {
         return Err(Failure::HomeChanged);
     }
     let exe = process::installed_cli().ok_or(Failure::MissingCli)?;
@@ -72,5 +115,5 @@ pub(super) fn account(
         return Err(Failure::HomeChanged);
     }
 
-    sync::run(&exe, &home, action, cancelled)
+    sync::run(&exe, &root.path, action, cancelled)
 }

@@ -5,7 +5,7 @@ use super::connection::{Connection, Location};
 use super::history::{Folder, History};
 use super::{AppState, Preferences};
 use crate::domain::account::Failure;
-use crate::domain::usage::HistoryError;
+use crate::domain::usage::{Digest, HistoryError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReadError {
@@ -43,6 +43,7 @@ pub(crate) enum Operation {
     Inspect(u64),
     Folder(u64),
     ClearIndex,
+    Rebuild { previous: Digest, next: Digest },
 }
 
 pub(crate) enum Outcome {
@@ -52,6 +53,7 @@ pub(crate) enum Outcome {
     Location(Result<Location, Failure>),
     Folder(Result<Folder, HistoryError>),
     Cleared(bool),
+    Rebuilt(Result<(), HistoryError>),
     Failed,
 }
 
@@ -121,7 +123,17 @@ impl Persistence {
                 history.cleanup_failed = !ok;
                 if ok {
                     prefs.pending_cleanup = false;
-                    prefs.history = history.restore.take();
+                }
+            }
+            (Some(Operation::Rebuild { previous, next }), Outcome::Rebuilt(result)) => {
+                if history.rebuild.take() == Some(next) && prefs.history == Some(previous) {
+                    match result {
+                        Ok(()) => {
+                            prefs.history = Some(next);
+                            prefs.history_paused = false;
+                        }
+                        Err(error) => history.problem = Some(error),
+                    }
                 }
             }
             (Some(Operation::Inspect(id)), Outcome::Location(result)) => {
@@ -203,6 +215,12 @@ impl AppState {
         }
         if self.prefs.pending_cleanup && !self.history.cleanup_failed {
             return Some(Operation::ClearIndex);
+        }
+        if let Some(next) = self.history.rebuild
+            && let Some(previous) = self.prefs.history
+            && self.prefs.history_paused
+        {
+            return Some(Operation::Rebuild { previous, next });
         }
         if let Some(id) = self.history.inspect_id {
             return Some(Operation::Folder(id));

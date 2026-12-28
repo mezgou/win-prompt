@@ -228,7 +228,7 @@ impl AppState {
             Event::Command(ConfirmRemoval)
                 if self.page == Page::HistoryRemoval && self.prefs.history.is_some() =>
             {
-                self.clear_history(None)
+                self.clear_history()
             }
             Event::Command(RetryCleanup) if self.prefs.pending_cleanup => {
                 self.history.cleanup_failed = false;

@@ -200,6 +200,11 @@ fn open_directory(path: &Path) -> io::Result<File> {
 /// Bind consent to both the physical directory and its current normalized name.
 /// Reopen and compare before consuming any history, including after a rename.
 pub(crate) fn scope_id(path: &Path) -> io::Result<[u8; 32]> {
+    resolve_scope(path).map(|(_, id)| id)
+}
+
+/// Return the exact DOS name used to bind consent, including the on-disk case.
+pub(crate) fn resolve_scope(path: &Path) -> io::Result<(PathBuf, [u8; 32])> {
     require_local(path)?;
     let directory = open_directory(path)?;
     let id = files::identity(&directory)?;
@@ -226,14 +231,15 @@ pub(crate) fn scope_id(path: &Path) -> io::Result<[u8; 32]> {
     let path = name[..length]
         .strip_prefix(&br"\\?\".map(u16::from))
         .ok_or(io::ErrorKind::InvalidData)?;
-    require_local(Path::new(&OsString::from_wide(path)))?;
+    let resolved = PathBuf::from(OsString::from_wide(path));
+    require_local(&resolved)?;
 
     let mut context = blake3::Hasher::new_derive_key("WinPrompt history consent root v1");
     context.update(&id);
     for unit in path {
         context.update(&unit.to_le_bytes());
     }
-    Ok(*context.finalize().as_bytes())
+    Ok((resolved, *context.finalize().as_bytes()))
 }
 
 pub(super) fn require_local(path: &Path) -> io::Result<()> {

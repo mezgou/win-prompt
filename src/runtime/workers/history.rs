@@ -14,9 +14,8 @@ use jiff::Timestamp;
 use super::{Operation, Outcome, Receiver, Reply, Sender, load, save, sources};
 use crate::app::Event;
 use crate::app::history::{Observation, Plan, Ticket};
-use crate::domain::usage::HistoryError;
-use crate::platform::local::{Directory, scope_id};
-use crate::platform::process::hold_directory;
+use crate::domain::usage::{Digest, HistoryError};
+use crate::platform::local::Directory;
 use crate::platform::watch::{Changes, Watch};
 use crate::runtime::local::History;
 
@@ -170,12 +169,8 @@ impl Scan {
         location: &impl Fn() -> io::Result<PathBuf>,
         data: &Directory,
     ) -> Result<Self, HistoryError> {
-        let home = location().map_err(|_| HistoryError::ScopeChanged)?;
-        let _guard = hold_directory(&home).map_err(|_| HistoryError::ScopeChanged)?;
-        if scope_id(&home).ok() != Some(follow.plan.scope) {
-            return Err(HistoryError::ScopeChanged);
-        }
-
+        let root = sources::Root::approved(location, follow.plan.scope)?;
+        let home = root.path;
         let watch = Watch::start(&home).ok();
         let database = data.database().map_err(index_error)?;
         let key = data.index_key().map_err(index_error)?;
@@ -203,7 +198,12 @@ impl Scan {
     }
 
     /// Reuse the connection on a calendar change or manual refresh.
-    fn update(&mut self, follow: Follow) -> Result<(), HistoryError> {
+    fn update(
+        &mut self,
+        follow: Follow,
+        location: &impl Fn() -> io::Result<PathBuf>,
+    ) -> Result<(), HistoryError> {
+        let _root = sources::Root::approved(location, follow.plan.scope)?;
         if self.watch.is_none() {
             self.watch = Watch::start(&self.home).ok();
         }
@@ -281,6 +281,24 @@ impl Scan {
     }
 }
 
+fn rebuild(
+    directory: &Directory,
+    location: &impl Fn() -> io::Result<PathBuf>,
+    previous: Digest,
+    next: Digest,
+) -> Result<(), HistoryError> {
+    let prefs = load(directory).map_err(|_| HistoryError::Unavailable)?;
+    if !prefs.history_paused || prefs.history != Some(previous) {
+        return Err(HistoryError::ScopeChanged);
+    }
+
+    // Keep the reviewed destination and its ancestors stable through deletion.
+    let _root = sources::Root::approved(location, next)?;
+    directory
+        .clear_index()
+        .map_err(|_| HistoryError::RebuildRequired)
+}
+
 pub(super) fn serve(
     directory: Directory,
     inbox: Receiver<Operation>,
@@ -303,7 +321,7 @@ pub(super) fn serve(
                     && !current.cancelled()
                     && current.follow.plan.ticket.generation == ticket.generation
                 {
-                    current.update(follow)
+                    current.update(follow, &location)
                 } else {
                     drop(scan.take());
                     Scan::start(follow, &location, &directory).map(|new| scan = Some(new))
@@ -328,6 +346,10 @@ pub(super) fn serve(
                 Operation::Read => Outcome::Read(load(&directory), registration(None)),
                 Operation::Save(prefs) => Outcome::Saved(save(&directory, &prefs)),
                 Operation::Startup(enabled) => Outcome::Startup(registration(Some(enabled))),
+                Operation::Rebuild { previous, next } => {
+                    drop(scan.take());
+                    Outcome::Rebuilt(rebuild(&directory, &location, previous, next))
+                }
                 Operation::ClearIndex => {
                     drop(scan.take());
                     Outcome::Cleared(

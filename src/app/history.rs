@@ -41,7 +41,7 @@ pub(crate) struct Observation {
 pub(crate) struct History {
     pub(crate) preview: Option<Result<Folder, HistoryError>>,
     pub(super) inspect_id: Option<u64>,
-    pub(super) restore: Option<Digest>,
+    pub(super) rebuild: Option<Digest>,
     pub(super) from_details: bool,
     pub(crate) cleanup_failed: bool,
     pub(crate) problem: Option<HistoryError>,
@@ -150,6 +150,7 @@ impl AppState {
 
     pub(crate) fn may_enable_history(&self) -> bool {
         !self.prefs.pending_cleanup
+            && self.history.rebuild.is_none()
             && (self.prefs.history.is_none()
                 || self.prefs.history_paused
                 || self.history.problem == Some(HistoryError::RebuildRequired))
@@ -169,23 +170,27 @@ impl AppState {
             return;
         };
         if self.replacing_history(folder.scope) {
-            self.clear_history(Some(folder.scope));
+            // Persist a pause on the old scope. Only an explicit removal may
+            // leave an unconditional cleanup instruction across restarts.
+            self.prefs.history_paused = true;
+            self.history.rebuild = Some(folder.scope);
         } else {
             self.prefs.history = Some(folder.scope);
             self.prefs.history_paused = false;
-            self.history.invalidate();
-            self.page = Page::Usage;
-            self.opener = Some(Command::Tokens);
-            self.focus = Some(Command::Back);
         }
+        self.finish_history_consent();
     }
 
-    pub(super) fn clear_history(&mut self, restore: Option<Digest>) {
+    pub(super) fn clear_history(&mut self) {
         self.prefs.history = None;
         self.prefs.history_paused = false;
         self.prefs.pending_cleanup = true;
-        self.history.restore = restore;
+        self.history.rebuild = None;
         self.history.cleanup_failed = false;
+        self.finish_history_consent();
+    }
+
+    fn finish_history_consent(&mut self) {
         self.history.invalidate();
         self.page = Page::Usage;
         self.opener = Some(Command::Tokens);

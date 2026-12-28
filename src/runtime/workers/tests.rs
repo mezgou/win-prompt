@@ -269,6 +269,118 @@ fn local_worker(directory: Directory, home: &std::path::Path) -> Workers {
     Workers::with_location(directory, |_| Some(false), move || Ok(home.clone())).unwrap()
 }
 
+#[test]
+fn folder_review_and_scanning_agree_on_windows_path_spelling() {
+    with_history(|directory, home, file| {
+        fs::write(&file, record(1)).unwrap();
+        let alias = format!("{}/", home.to_str().unwrap().replace('\\', "/"));
+        let mut workers = local_worker(directory, std::path::Path::new(&alias));
+        let mut state = AppState::default();
+        allow(&mut state, &mut workers);
+        until(&mut state, &mut workers, |s| {
+            total(s).is_some() || s.prefs.history_paused
+        });
+        stop(workers);
+
+        assert_eq!(total(&state), Some(14_600));
+        let folder = sources::history_folder(std::path::Path::new(&alias)).unwrap();
+        assert_eq!(folder.path, home.to_str().unwrap());
+        assert_eq!(Some(folder.scope), state.prefs.history);
+    });
+}
+
+#[test]
+fn refresh_rechecks_the_selected_folder_even_if_the_old_one_still_exists() {
+    with_history(|directory, home, file| {
+        fs::write(&file, record(1)).unwrap();
+        let changed = Arc::new(AtomicBool::new(false));
+        let switch = Arc::clone(&changed);
+        let other = home.with_file_name("other");
+        fs::create_dir(&other).unwrap();
+        let mut workers = Workers::with_location(
+            directory.clone(),
+            |_| Some(false),
+            move || {
+                Ok(if switch.load(Ordering::Acquire) {
+                    other.clone()
+                } else {
+                    home.clone()
+                })
+            },
+        )
+        .unwrap();
+        let mut state = AppState::default();
+        allow(&mut state, &mut workers);
+        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+
+        changed.store(true, Ordering::Release);
+        state.update(Event::Command(Command::Refresh), &[]);
+        until(&mut state, &mut workers, |s| {
+            s.prefs.history_paused && s.settled()
+        });
+        stop(workers);
+
+        assert!(file.exists() && directory.database().unwrap().exists());
+        assert!(state.history.latest.is_none());
+        assert!(load(&directory).unwrap().history_paused);
+    });
+}
+
+#[test]
+fn a_changed_destination_never_discards_the_previous_index() {
+    use std::sync::Mutex;
+
+    with_history(|directory, home, file| {
+        let db = directory.database().unwrap();
+        let key = db.with_file_name("index.key");
+        fs::write(&file, record(1)).unwrap();
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory.clone(), &home);
+        allow(&mut state, &mut workers);
+        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        let old_scope = state.prefs.history;
+        stop(workers);
+        let initial = (fs::read(&db).unwrap(), fs::read(&key).unwrap());
+
+        let next = home.with_file_name("replacement");
+        fs::create_dir(&next).unwrap();
+        let current = Arc::new(Mutex::new(next));
+        let location = Arc::clone(&current);
+        let mut workers = Workers::with_location(
+            directory.clone(),
+            |_| Some(false),
+            move || Ok(location.lock().unwrap().clone()),
+        )
+        .unwrap();
+        let mut state = AppState::default();
+        until(&mut state, &mut workers, |s| {
+            s.prefs.history_paused && s.settled()
+        });
+        state.update(Event::Command(Command::EnableHistory), &[]);
+        until(&mut state, &mut workers, AppState::settled);
+        assert!(matches!(state.history.preview, Some(Ok(_))));
+
+        state.update(Event::Command(Command::GrantHistory), &[]);
+        *current.lock().unwrap() = home.clone();
+        until(&mut state, &mut workers, AppState::settled);
+        stop(workers);
+
+        let saved = load(&directory).unwrap();
+        assert_eq!(saved.history, old_scope);
+        assert!(saved.history_paused && !saved.pending_cleanup);
+        assert_eq!((fs::read(&db).unwrap(), fs::read(&key).unwrap()), initial);
+        assert!(state.history.latest.is_none());
+        assert!(state.may_enable_history());
+
+        let mut workers = local_worker(directory, &home);
+        let mut restarted = AppState::default();
+        until(&mut restarted, &mut workers, AppState::settled);
+        stop(workers);
+        assert_eq!(restarted.prefs, saved);
+        assert!(db.exists() && key.exists());
+    });
+}
+
 fn allow(state: &mut AppState, workers: &mut Workers) {
     until(state, workers, AppState::settled);
     state.update(Event::Command(Command::EnableHistory), &[]);

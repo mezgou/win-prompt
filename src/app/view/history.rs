@@ -28,9 +28,18 @@ fn status(state: &AppState) -> Notice {
         }
         return Notice::new("Clearing local history…", "—");
     }
+    if source.rebuild.is_some() {
+        return Notice::new("Preparing local index…", "—");
+    }
     if state.prefs.history_paused {
+        if source.problem == Some(HistoryError::RebuildRequired) {
+            return Notice::new("Rebuild incomplete", "—").with(
+                "WinPrompt couldn’t clear the previous index. Counting is paused.",
+                Some((Command::EnableHistory, "Review folder")),
+            );
+        }
         return Notice::new("Confirm history folder", "—").with(
-            "The local Codex folder changed. Counting is paused.",
+            "Check the local Codex folder to resume counting.",
             Some((Command::EnableHistory, "Review folder")),
         );
     }

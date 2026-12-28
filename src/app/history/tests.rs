@@ -145,12 +145,47 @@ fn changed_home_pauses_across_restart_and_new_consent_cannot_mix_indices() {
     assert_eq!(View::new(&state).local.title, "Confirm history folder");
 
     consent(&mut state, [2; 32]);
-    finish(&mut state, Outcome::Saved(true));
+    assert_eq!(
+        state.pending(),
+        Some(Operation::Rebuild {
+            previous: ROOT,
+            next: [2; 32]
+        })
+    );
     assert!(state.history.plan().is_none());
-    finish(&mut state, Outcome::Cleared(true));
+    finish(&mut state, Outcome::Rebuilt(Ok(())));
     assert!(state.history.plan().is_none());
     finish(&mut state, Outcome::Saved(true));
     assert_eq!(state.history.plan().unwrap().scope, [2; 32]);
+}
+
+#[test]
+fn failed_or_interrupted_rebuild_does_not_schedule_a_blind_cleanup() {
+    let mut state = enabled();
+    let ticket = state.history.ticket;
+    state.update(
+        Event::HistoryFailed(ticket, HistoryError::RebuildRequired),
+        &[],
+    );
+    consent(&mut state, ROOT);
+    assert!(matches!(state.pending(), Some(Operation::Save(p)) if p.history_paused));
+    finish(&mut state, Outcome::Saved(true));
+
+    let interrupted = load(state.prefs.clone());
+    assert!(interrupted.settled());
+    assert!(interrupted.may_enable_history());
+    assert!(interrupted.history.plan().is_none());
+    assert!(!state.may_enable_history());
+
+    finish(
+        &mut state,
+        Outcome::Rebuilt(Err(HistoryError::RebuildRequired)),
+    );
+    assert!(state.settled());
+    assert!(state.may_enable_history());
+    assert_eq!(View::new(&state).local.title, "Rebuild incomplete");
+    assert_eq!(state.prefs.history, Some(ROOT));
+    assert!(state.prefs.history_paused);
 }
 
 #[test]
