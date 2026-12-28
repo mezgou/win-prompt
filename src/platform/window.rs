@@ -20,14 +20,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EndMenu, HWND_NOTOPMOST,
     HWND_TOPMOST, IDC_ARROW, IsIconic, LoadCursorW, LoadIconW, MSG, MWMO_INPUTAVAILABLE,
     MsgWaitForMultipleObjectsEx, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
-    PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
-    SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_GESTURE, WM_GETOBJECT, WM_POWERBROADCAST,
-    WM_QUIT, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMECHANGE, WM_WTSSESSION_CHANGE, WNDCLASSW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP, WTS_CONSOLE_CONNECT,
-    WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
-    WTS_SESSION_UNLOCK,
+    PBT_POWERSETTINGCHANGE, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW,
+    RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, WM_APP,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_GESTURE,
+    WM_GETOBJECT, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMECHANGE,
+    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
+    WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
@@ -38,6 +38,7 @@ use crate::app::Command;
 pub(super) const TRAY: u32 = WM_APP + 1;
 pub(crate) const DESKTOP: u32 = WM_APP + 2;
 const AUTOMATION: u32 = WM_APP + 3;
+pub(crate) const MATERIAL: u32 = WM_APP + 4;
 // MAKEINTRESOURCEW(1) encodes the resource ID, never a string pointer.
 pub(super) const ICON: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
 const CLASS: PCWSTR = w!("WinPrompt.Host");
@@ -51,6 +52,7 @@ pub(crate) enum Event {
     Command(Command),
     Desktop,
     Display,
+    Repaint,
     Clock,
     Lock(bool),
     Suspend(bool),
@@ -416,6 +418,11 @@ extern "system" fn widget_callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         match msg {
             WM_CLOSE => return post(Event::Command(Command::Exit)),
             WM_DPICHANGED => return post(Event::Display),
+            MATERIAL => return post(Event::Repaint),
+            WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE => {
+                post(Event::Repaint);
+                return LRESULT(1);
+            }
             WM_GESTURE => {
                 if let Some(result) = gestures::pan(hwnd, lp) {
                     return result;

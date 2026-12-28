@@ -20,7 +20,7 @@ fn release_cached_images_on_device_recreation() -> Result<()> {
     // Both sizes populate the cache with device-bound images. Drop immediately
     // after drawing, as on a quick exit or when replacing a lost graphics device.
     for _ in 0..32 {
-        let mut device = Device::new(host.widget())?;
+        let mut device = Device::new(host.widget(), crate::platform::window::MATERIAL)?;
         for layout in [&compact, &expanded, &compact] {
             let frame = Frame {
                 layout,

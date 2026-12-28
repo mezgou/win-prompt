@@ -18,6 +18,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
+use super::backdrop::Glass;
 use super::layout::{Box2, Ink, Paint, Symbol};
 use super::{Frame, Theme};
 pub(super) use images::Images;
@@ -109,6 +110,14 @@ impl<'a> Canvas<'a> {
                 color: color(rgb, 1.0),
             })
             .collect();
+        self.gradient_brush(bounds, &stops)
+    }
+
+    fn gradient_brush(
+        &self,
+        bounds: Box2,
+        stops: &[D2D1_GRADIENT_STOP],
+    ) -> Result<ID2D1LinearGradientBrush> {
         let properties = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
             startPoint: point(bounds.x, bounds.y),
             endPoint: point(bounds.x + bounds.w, bounds.y + bounds.h),
@@ -118,13 +127,65 @@ impl<'a> Canvas<'a> {
         // a reference to the created collection independent of the local value.
         unsafe {
             let collection = self.dc.CreateGradientStopCollection(
-                &stops,
+                stops,
                 D2D1_GAMMA_2_2,
                 D2D1_EXTEND_MODE_CLAMP,
             )?;
             self.dc
                 .CreateLinearGradientBrush(&properties, None, &collection)
         }
+    }
+
+    fn glass(&self, form: Glass, bounds: Box2, radius: f32) -> Result<ID2D1LinearGradientBrush> {
+        // Black source-over bands follow the rounded clip. Each stop describes
+        // the accumulated opacity, so only the rim reveals appreciable color.
+        let (mut opacity, stops) = match form {
+            Glass::Compact => (
+                0.84,
+                [
+                    (1.0, 0.87),
+                    (2.0, 0.90),
+                    (4.0, 0.93),
+                    (7.0, 0.95),
+                    (10.0, 0.97),
+                    (14.0, 0.98),
+                ],
+            ),
+            Glass::Expanded => (
+                0.87,
+                [
+                    (1.0, 0.90),
+                    (2.0, 0.92),
+                    (4.0, 0.95),
+                    (7.0, 0.97),
+                    (11.0, 0.98),
+                    (16.0, 0.99),
+                ],
+            ),
+        };
+
+        // SAFETY: The active render target copies the temporary color.
+        unsafe { self.dc.Clear(Some(&color(0, opacity))) };
+        for (inset, target) in stops {
+            let alpha = (target - opacity) / (1.0 - opacity);
+            self.fill(bounds.inset(inset), radius - inset, 0, alpha);
+            opacity = target;
+        }
+
+        let reflections = [
+            (0.0, 0.10),
+            (0.07, 0.28),
+            (0.19, 0.10),
+            (0.50, 0.06),
+            (0.81, 0.10),
+            (0.93, 0.25),
+            (1.0, 0.10),
+        ]
+        .map(|(position, alpha)| D2D1_GRADIENT_STOP {
+            position,
+            color: color(0xffffff, alpha),
+        });
+        self.gradient_brush(bounds, &reflections)
     }
 
     pub(super) fn paint(&mut self, frame: &Frame<'_>) -> Result<()> {
@@ -136,11 +197,15 @@ impl<'a> Canvas<'a> {
         // SAFETY: All drawing uses the active target on its STA. Every input
         // geometry and brush remains valid for the duration of its draw call.
         unsafe {
-            self.dc.Clear(Some(&color(theme.base, 1.0)));
             if theme.contrast {
+                self.dc.Clear(Some(&color(theme.base, 1.0)));
                 self.dc
                     .DrawRoundedRectangle(&rim, self.solid(theme.text, 1.0), 1.0, None);
+            } else if let Some(form) = theme.glass {
+                let edge = self.glass(form, bounds, layout.radius)?;
+                self.dc.DrawRoundedRectangle(&rim, &edge, 1.0, None);
             } else {
+                self.dc.Clear(Some(&color(theme.base, 1.0)));
                 let edge = self.gradient(
                     bounds,
                     &[

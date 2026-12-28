@@ -12,12 +12,13 @@ pub(crate) mod watch;
 pub(crate) mod window;
 
 use windows::UI::ViewManagement::UISettings;
+use windows::Win32::System::WinRT::RoActivateInstance;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW,
     SPI_GETHIGHCONTRAST, SystemParametersInfoW,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, Interface, RuntimeName, w};
 
 pub(crate) struct Display {
     pub(crate) text: f32,
@@ -26,7 +27,11 @@ pub(crate) struct Display {
 
 impl Display {
     pub(crate) fn read() -> Self {
-        let text = UISettings::new()
+        let name = HSTRING::from(UISettings::NAME);
+        // SAFETY: Activate in this dispatcher's STA. A cached activation factory
+        // may outlive the apartment in which the previous dispatcher used it.
+        let text = unsafe { RoActivateInstance(&name) }
+            .and_then(|instance| instance.cast::<UISettings>())
             .and_then(|settings| settings.TextScaleFactor())
             .unwrap_or(1.0) as f32;
         let mut high = HIGHCONTRASTW {

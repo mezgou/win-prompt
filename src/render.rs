@@ -1,5 +1,6 @@
 //! The widget has no frame pump. Present only changes to the retained scene.
 
+mod backdrop;
 mod device;
 mod layout;
 mod scene;
@@ -9,12 +10,22 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
     COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor,
 };
-use windows::core::Result;
+use windows::Win32::System::WinRT::RoActivateInstance;
+use windows::core::{HSTRING, Interface, Result, RuntimeName};
 
 use crate::app::Command;
 use device::Device;
 pub(crate) use layout::Layout;
 pub(crate) use text::Text;
+
+/// Activate on the current STA. A cached factory can survive a previous
+/// dispatcher's WinRT teardown and point into an unloaded module.
+fn activate<T: RuntimeName + Interface>() -> Result<T> {
+    let name = HSTRING::from(T::NAME);
+    // SAFETY: The class name lives through activation. WinRT returns an owned
+    // inspectable on success and the cast checks the requested interface.
+    unsafe { RoActivateInstance(&name)? }.cast()
+}
 
 pub(crate) struct Frame<'a> {
     pub(crate) layout: &'a Layout,
@@ -26,6 +37,7 @@ pub(crate) struct Frame<'a> {
 }
 
 struct Theme {
+    glass: Option<backdrop::Glass>,
     contrast: bool,
     base: u32,
     text: u32,
@@ -43,6 +55,7 @@ impl Theme {
                 let rgb = |value: u32| value.swap_bytes() >> 8;
                 let text = rgb(GetSysColor(COLOR_WINDOWTEXT));
                 Self {
+                    glass: None,
                     contrast,
                     text,
                     secondary: text,
@@ -54,6 +67,7 @@ impl Theme {
             }
         } else {
             Self {
+                glass: None,
                 contrast,
                 base: 0,
                 text: 0xf7f8fb,
@@ -66,13 +80,21 @@ impl Theme {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Renderer {
+    material_message: u32,
     device: Option<Device>,
     failed: bool,
 }
 
 impl Renderer {
+    pub(crate) fn new(material_message: u32) -> Self {
+        Self {
+            material_message,
+            device: None,
+            failed: false,
+        }
+    }
+
     pub(crate) fn retry(&mut self) {
         self.failed = false;
     }
@@ -100,7 +122,7 @@ impl Renderer {
 
     fn draw(&mut self, hwnd: HWND, frame: &Frame<'_>, theme: &Theme) -> Result<()> {
         if self.device.is_none() {
-            self.device = Some(Device::new(hwnd)?);
+            self.device = Some(Device::new(hwnd, self.material_message)?);
         }
 
         self.device

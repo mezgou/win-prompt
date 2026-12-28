@@ -61,7 +61,7 @@ impl Ui {
         let monitor = Monitor::resolve(&state.prefs.anchor).ok_or(E_FAIL)?;
         Ok(Self {
             observer,
-            renderer: Renderer::default(),
+            renderer: Renderer::new(window::MATERIAL),
             tray,
             host,
             state,
@@ -278,6 +278,7 @@ impl Ui {
                 self.resample();
             }
             Input::Desktop => self.resample(),
+            Input::Repaint => self.paint = true,
             Input::Clock => {
                 self.zone = system_zone();
                 self.dispatch(Event::ClockChanged);

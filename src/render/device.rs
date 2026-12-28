@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod lifetime;
 #[cfg(test)]
+mod material_tests;
+#[cfg(test)]
 mod tests;
 
 use std::mem::DropGuard;
@@ -26,10 +28,12 @@ use windows::Win32::System::WinRT::Composition::{
 use windows::core::{Interface, Result};
 use windows_numerics::Vector2;
 
+use super::backdrop::Backdrop;
 use super::scene::{Canvas, Images};
-use super::{Frame, Theme};
+use super::{Frame, Theme, activate};
 
 pub(super) struct Device {
+    backdrop: Backdrop,
     target: DesktopWindowTarget,
     root: ContainerVisual,
     clip: CompositionRoundedRectangleGeometry,
@@ -42,9 +46,9 @@ pub(super) struct Device {
 }
 
 impl Device {
-    pub(super) fn new(hwnd: HWND) -> Result<Self> {
+    pub(super) fn new(hwnd: HWND, material_message: u32) -> Result<Self> {
         let (d3d, d2d) = graphics()?;
-        let compositor = Compositor::new()?;
+        let compositor = activate::<Compositor>()?;
         let desktop: ICompositorDesktopInterop = compositor.cast()?;
         let interop: ICompositorInterop = compositor.cast()?;
 
@@ -75,6 +79,7 @@ impl Device {
         root.Children()?.InsertAtTop(&sprite)?;
 
         Ok(Self {
+            backdrop: Backdrop::new(hwnd, material_message, &d3d),
             target,
             root,
             clip,
@@ -114,6 +119,12 @@ impl Device {
             Y: radius,
         })?;
 
+        let theme = Theme {
+            glass: self
+                .backdrop
+                .update(&self.compositor, &self.root, frame, theme.contrast),
+            ..*theme
+        };
         let mut offset = POINT::default();
         // SAFETY: A successful BeginDraw returns an owned device context and atlas
         // offset. EndDraw is balanced even on failure. No context escapes this scope.
@@ -123,7 +134,7 @@ impl Device {
             let _ = unsafe { surface.EndDraw() };
         });
 
-        let mut canvas = Canvas::new(&context, offset, frame.scale, theme, &mut self.images)?;
+        let mut canvas = Canvas::new(&context, offset, frame.scale, &theme, &mut self.images)?;
         canvas.paint(frame)?;
         let surface = DropGuard::dismiss(draw);
         // SAFETY: We consumed the only end-draw guard and completed drawing.
@@ -137,6 +148,7 @@ impl Drop for Device {
         // Field destruction would run after Close invalidates the composition surface.
         self.images = Images::default();
 
+        self.backdrop.clear();
         let _ = self.target.Close();
         let _ = self.compositor.Close();
     }
