@@ -1,0 +1,72 @@
+# Interaction
+
+Compact, Expanded and inline details share one surface. A hidden host keeps the tray icon available. The native menu and inline actions cover preferences without a separate settings window.
+
+## Hybrid behavior
+
+Start in **Hybrid**. Reading a limit, moving the widget or switching periods leaves keyboard focus in the current application. Only explicit interaction can take focus.
+
+| What the user does | What happens |
+| --- | --- |
+| Works in an ordinary application | Compact stays above ordinary windows. A maximized editor still counts as work. |
+| Returns to a recognized desktop | Expanded appears at ordinary window level, without taking focus. |
+| Clicks Compact or opens WinPrompt from the tray | Expanded becomes interactive above ordinary windows for this visit. |
+| Selects **Tray only** | The widget hides. Opening from the tray gives one interactive visit. |
+| Enables **Quiet mode** | Automatic display pauses in either mode. Explicit opening still works. |
+
+Use Windows foreground, display and session events. Never poll for focus or cursor position. Ignore WinPrompt's own menus and focus changes when deciding whether the desktop is active. Hold the current form through a brief gap in foreground information. Prefer Compact if desktop recognition fails. Windows may hide the widget during Win+D. Respect that choice and allow recovery through the tray. See [Windows presentation policy](../architecture/03-windows.md).
+
+## Open, inspect and return
+
+Treat the entire capsule as one button. Hover shows a short tooltip with the current values and available reset times. Leaving dismisses it. Hover never expands, refreshes or takes focus. Clicking anywhere, including a metric or the diagonal arrows, opens the summary.
+
+On Expanded, use the [component targets](03-components.md) consistently.
+
+- **Account** opens Account details inline. The entire provider logo is one target. Show the reported plan in a separate row in details. Show a bucket selector under **Limits** when alternatives exist. A selection updates both forms and lasts while the verified account, workspace and bucket remain available.
+- **The diagonal arrows** end the visit and collapse the widget. On a recognized desktop, keep Compact until the next external foreground context change or explicit open. In Tray only or Quiet mode, return to hidden.
+- **Today**, **7 days** and **This month** select a saved reporting period. Update both local statistics and the Compact summary immediately. Leave quota windows and reset times alone.
+- **Tokens · This PC** and **API equivalent** open Usage details with focus on the corresponding section. Keep the selected period. Explain incomplete observations using the [data and copy rules](04-data-and-copy.md).
+
+Opening details from an automatically expanded widget starts an interactive visit. Back restores the summary and focus to the invoking control. Activating another application ends the visit, closes details and restores the current automatic presentation. A browser sign-in can continue after focus leaves. Completion updates the account without bringing the widget forward.
+
+## Move and place
+
+Drag from anywhere on Compact or from the [clear space between Account and Collapse](02-layout.md#expanded-geometry) on Expanded. Wait for the Windows drag threshold before moving. Once crossed, suppress the click even if the pointer returns to its starting point. Releasing outside the original target without starting a drag cancels the click.
+
+Keep the current form stable during a drag. Snap near work-area edges and save the monitor, nearest corner and offset only on release. Expand inward from the saved anchor. Adapt to display scaling and keep controls reachable after a monitor disconnects. **Lock position** prevents dragging while preserving clicks. **Reset position** moves the widget to the default anchor and leaves the lock preference unchanged.
+
+## Tray and context menu
+
+Primary tray activation opens the summary. Right-clicking the tray icon or either widget form opens the same native menu. Suspend automatic switching while it is open. Show checks for active preferences and offer only applicable account actions. Choosing a visibility preference ends the current visit.
+
+| Group | Commands and behavior |
+| --- | --- |
+| Access | **Open WinPrompt** and **Refresh**. Refresh joins pending work and respects service retry limits. |
+| Account | **Connect to Codex** or **Disconnect from Codex**. Offer **Sign in with ChatGPT** when required and **Cancel sign-in** while pending. Disconnect leaves Codex signed in. |
+| Usage | **Enable local history** or **Disable and clear local history…**. Confirm cleanup before removing WinPrompt's local index and key. Preserve Codex files. |
+| Recovery | Offer **Reload settings…** for conflicting or inaccessible settings, **Reset unreadable settings…** for damaged or newer data, **Retry saving settings** for an unchanged destination or **Retry cleanup** for unfinished removal. |
+| Visibility | **Hybrid** and **Tray only** are mutually exclusive. **Quiet mode** is independent. |
+| Placement | **Lock position** and **Reset position**. |
+| Application | **Start with Windows** and **Exit WinPrompt**. Startup is off initially. Exit removes the tray icon. |
+
+Account connection and local history require separate user choices. Keep recovery commands usable through the tray if drawing fails. Report failed preference changes and incomplete cleanup. See [consent and retention](../architecture/06-storage.md).
+
+## Review changed settings
+
+When WinPrompt detects a settings conflict, stop both data sources. Compact shows **Sources off**. Expanded explains the conflict and offers one **Reload settings…** action, also available in details and the tray. Keep the current placement and visibility. Never open a confirmation in response to a file notification alone.
+
+On request, show a modeless Windows confirmation with Cancel as the default. Disclose saved account access and whether history stays off, stays paused, resumes or has pending cleanup. Warn that unsaved changes will be lost. Label pending removal **Reload and clear** and explain that it removes the WinPrompt index and key while preserving Codex files. For an absent file offer **Use defaults**. A damaged or newer file requires separate confirmation before replacement.
+
+Hide the underlying widget during confirmation and application. Dismiss an unconfirmed review on a new conflict, foreground change, navigation away or desktop suppression. Cancel leaves sources off. Returning to the widget restores an available focus target. The same confirmation works without the rendering device.
+
+## Keyboard and interruptions
+
+Keyboard activation of the tray icon opens Expanded and focuses the Account button. Tab follows Account, Collapse, any account action, the selected period, Tokens · This PC and API equivalent. Skip absent controls. Shift+Tab reverses direction. Arrow keys move and select within the period group. Enter or Space activates a button. Shift+F10 opens the native menu.
+
+In Account details, focus Back first, then the selector if present and available actions in reading order. Escape closes one level at a time, starting with a menu or confirmation, then details, then the visit. Return focus to the opener when available. Follow [keyboard and accessibility guidance](06-motion-and-accessibility.md).
+
+Session lock, disconnection, presentation mode or fullscreen on the widget monitor immediately hides the surface. Cancel the visit, dismiss menus and discard unfinished movement. Ignore open requests during suppression. On return, evaluate the current context without reopening a previous visit or stealing focus.
+
+---
+
+[Design overview](README.md) · [Next · Motion and accessibility](06-motion-and-accessibility.md)

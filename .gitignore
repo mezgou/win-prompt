@@ -1,6 +1,5 @@
-# Directories
-docs/
+# Rust build outputs
 /target/
 
-# Local agent instructions
-/AGENTS.md
+# Private run logs, local notes and diagnostic artifacts
+/docs/_local/
