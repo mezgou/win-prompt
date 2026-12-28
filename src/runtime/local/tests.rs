@@ -273,18 +273,206 @@ fn plain_sibling_wins_and_archives_replay_across_moves() {
 }
 
 #[test]
+fn a_transient_archive_read_failure_recovers_without_a_file_change() {
+    let files = Files::new();
+    // Separate frames keep the archive larger than the reader's input buffer.
+    let archive = files.file.with_extension("jsonl.zst");
+    let mut encoded = Vec::new();
+    for n in 0..768 {
+        encoded.extend(zstd::stream::encode_all(record(n).as_bytes(), 1).unwrap());
+    }
+    fs::write(&archive, &encoded).unwrap();
+    let lease = fs::File::open(&archive).unwrap();
+    let stamp = lease.metadata().unwrap().modified().unwrap();
+    let mut history = files.open();
+    while history.snapshot()[0].totals.is_none() {
+        assert!(history.busy());
+        history.step(now(), || false).unwrap();
+    }
+
+    // A Windows byte-range lock denies reads from the other handle, even
+    // though open and metadata operations still succeed.
+    lease.try_lock().unwrap();
+    let partial = settle(&mut history);
+    assert_eq!(partial.gaps, [Gap::Unreadable]);
+    assert!((1..768 * 14_600).contains(&partial.totals.unwrap().tokens));
+    assert_eq!(history.delay(now()), None);
+
+    let db = rusqlite::Connection::open(&files.database).unwrap();
+    let rows = || {
+        db.query_row(
+            "SELECT (SELECT count(*) FROM gap), (SELECT count(*) FROM source_day)",
+            [],
+            |row| Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(rows(), (1, 1));
+    history.reconcile();
+    assert_eq!(settle(&mut history), partial);
+    assert_eq!(rows(), (1, 1));
+
+    // Interrupt three replays after the reader has had a slice of the
+    // prefix. The confirmed facts and diagnostics must stay bounded.
+    let mut previous = partial.totals.unwrap().tokens;
+    for _ in 0..3 {
+        lease.unlock().unwrap();
+        history.begin(archive.clone(), false).unwrap();
+        history.step(now(), || false).unwrap();
+        lease.try_lock().unwrap();
+        let retry = settle(&mut history);
+
+        assert_eq!(retry.gaps, [Gap::Unreadable]);
+        let observed = retry.totals.unwrap().tokens;
+        assert!((previous..768 * 14_600).contains(&observed));
+        previous = observed;
+        assert_eq!(history.delay(now()), None);
+        assert_eq!(rows(), (1, 1));
+    }
+    lease.unlock().unwrap();
+
+    history.reconcile();
+    let recovered = settle(&mut history);
+
+    assert!(recovered.gaps.is_empty());
+    let totals = recovered.totals.unwrap();
+    assert_eq!(totals.tokens, 768 * 14_600);
+    assert_eq!(totals.trillionths, Some(768 * 46_300_000_000));
+    assert_eq!(rows(), (0, 1));
+    assert_eq!(history.delay(now()), None);
+    drop(history);
+    assert_eq!(settle(&mut files.open()), recovered);
+    assert_eq!(lease.metadata().unwrap().modified().unwrap(), stamp);
+    assert_eq!(fs::read(&archive).unwrap(), encoded);
+    files.verify_private();
+}
+
+#[test]
+fn an_unreadable_archive_is_retried_on_restart() {
+    let files = Files::new();
+    let archive = files.archive(&record(1));
+    let lease = fs::File::open(&archive).unwrap();
+    lease.try_lock().unwrap();
+    let mut history = files.open();
+
+    let blocked = settle(&mut history);
+    assert_eq!(blocked.gaps, [Gap::Unreadable]);
+    assert!(blocked.totals.is_none());
+    assert_eq!(history.delay(now()), None);
+    drop(history);
+    lease.unlock().unwrap();
+
+    let recovered = settle(&mut files.open());
+
+    assert!(recovered.gaps.is_empty());
+    assert_eq!(recovered.totals.unwrap().tokens, 14_600);
+}
+
+#[test]
+fn full_archive_replay_keeps_a_pending_line_without_a_stale_read_error() {
+    for restart in [false, true] {
+        let files = Files::new();
+        let archive = files.archive(&(record(1).repeat(300) + record(2).trim_end()));
+        let lease = fs::File::open(&archive).unwrap();
+        lease.try_lock().unwrap();
+        let mut history = files.open();
+        assert_eq!(settle(&mut history).gaps, [Gap::Unreadable]);
+
+        lease.unlock().unwrap();
+        history.reconcile();
+        if restart {
+            // Interrupt an in-progress replay after its first committed slice.
+            while history.snapshot()[0].totals.is_none() {
+                assert!(history.busy());
+                history.step(now(), || false).unwrap();
+            }
+            assert!(history.busy());
+            drop(history);
+            history = files.open();
+        }
+        let pending = settle(&mut history);
+
+        assert_eq!(pending.totals.unwrap().tokens, 14_600);
+        assert_eq!(pending.gaps, [Gap::PendingLine], "restart={restart}");
+        assert_eq!(history.delay(now()), None);
+        drop(history);
+        assert_eq!(settle(&mut files.open()), pending);
+    }
+}
+
+#[test]
+fn archive_replay_rechecks_even_a_matching_prefix_offset() {
+    use crate::domain::usage::{Batch, Checkpoint, Issue};
+
+    let files = Files::new();
+    let prefix = record(1) + &"\n".repeat(255);
+    let archive = files.archive(&(prefix.clone() + &record(2)));
+    let mut history = files.open();
+    let (file, id) = history.home.source(&archive).unwrap();
+    let metadata = file.metadata().unwrap();
+
+    // Model an older checkpoint before an in-place rewrite with the same
+    // stamp. The next 256 lines end at the very same decoded offset.
+    let batch = Batch {
+        issues: vec![
+            Issue::new(Gap::Unreadable, None),
+            Issue::new(Gap::InvalidRecord, None),
+        ],
+        ..Batch::default()
+    };
+    let failed = Update {
+        source: history.keys.source(&id),
+        previous: None,
+        next: Checkpoint {
+            generation: 1,
+            stamp: Stamp {
+                length: metadata.len(),
+                modified: metadata.last_write_time(),
+                compressed: true,
+            },
+            offset: prefix.len() as u64,
+            boundary: history.keys.boundary(&[]),
+            state: ScanState::Damaged,
+        },
+        batch: &batch,
+        now_ms: now().as_millisecond(),
+    };
+    history.index.commit(failed, &|| false).unwrap().unwrap();
+    drop(history);
+
+    let recovered = settle(&mut files.open());
+
+    assert_eq!(recovered.totals.unwrap().tokens, 29_200);
+    assert_eq!(recovered.gaps, [Gap::InvalidRecord]);
+}
+
+#[test]
 fn broken_zstd_reports_partial_coverage_until_the_file_changes() {
     let files = Files::new();
     let archive = files.archive(&record(1));
     let bytes = fs::read(&archive).unwrap();
     fs::write(&archive, &bytes[..bytes.len() - 3]).unwrap();
+    let lease = fs::File::open(&archive).unwrap();
+    lease.try_lock().unwrap();
     let mut history = files.open();
+    assert_eq!(settle(&mut history).gaps, [Gap::Unreadable]);
 
+    lease.unlock().unwrap();
+    history.reconcile();
     let broken = settle(&mut history);
     assert!(broken.gaps.contains(&Gap::Archive));
 
+    let db = rusqlite::Connection::open(&files.database).unwrap();
+    let attempts = || {
+        db.query_row("SELECT sum(occurrences) FROM gap", [], |row| {
+            row.get::<_, u64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(attempts(), 2);
     history.reconcile();
     assert_eq!(settle(&mut history), broken);
+    assert_eq!(attempts(), 2);
 
     files.archive(&(record(1) + &record(2)));
     history.changed(&archive);

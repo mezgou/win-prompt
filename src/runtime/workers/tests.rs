@@ -341,6 +341,45 @@ fn refresh_rechecks_the_selected_folder_even_if_the_old_one_still_exists() {
 }
 
 #[test]
+fn manual_refresh_recovers_an_unlocked_archive_without_new_consent() {
+    use crate::domain::usage::Gap;
+
+    with_history(|directory, home, file| {
+        let archive = file.with_extension("jsonl.zst");
+        let bytes = zstd::stream::encode_all(record(1).as_bytes(), 1).unwrap();
+        fs::write(&archive, &bytes).unwrap();
+        let lease = fs::File::open(&archive).unwrap();
+        lease.try_lock().unwrap();
+        let mut state = AppState::default();
+        let mut workers = local_worker(directory.clone(), &home);
+        allow(&mut state, &mut workers);
+        until(&mut state, &mut workers, |s| {
+            s.history
+                .latest
+                .as_ref()
+                .is_some_and(|o| !o.summaries[0].indexing)
+        });
+        let blocked = &state.history.latest.as_ref().unwrap().summaries[0];
+        assert_eq!(blocked.gaps, [Gap::Unreadable]);
+        assert!(blocked.totals.is_none());
+        let consent = state.prefs.history;
+
+        lease.unlock().unwrap();
+        state.update(Event::Command(Command::Refresh), &[]);
+        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        stop(workers);
+
+        for summary in state.history.latest.as_ref().unwrap().summaries.iter() {
+            assert!(summary.gaps.is_empty());
+            assert_eq!(summary.totals.unwrap().tokens, 14_600);
+        }
+        assert!(consent.is_some());
+        assert_eq!(load(&directory).unwrap().history, consent);
+        assert!(fs::read(archive).unwrap() == bytes);
+    });
+}
+
+#[test]
 fn a_changed_destination_never_discards_the_previous_index() {
     use std::sync::Mutex;
 

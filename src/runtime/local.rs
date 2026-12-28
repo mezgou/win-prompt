@@ -443,9 +443,10 @@ impl History {
             }
         };
 
+        // An archive retry can reach exactly the old offset in its first slice.
         let committed = task
             .previous
-            .filter(|p| p.generation == next.generation)
+            .filter(|p| p.generation == next.generation && p.state != ScanState::Unreadable)
             .map_or(0, |p| p.offset);
         if next.state == ScanState::Reading && committed == next.offset {
             // A slice may end in the middle of an oversized line.

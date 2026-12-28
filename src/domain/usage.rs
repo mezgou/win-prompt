@@ -93,6 +93,8 @@ pub(crate) enum ScanState {
     Reading,
     Complete,
     PendingLine,
+    /// An archive read failed before the decoder could finish.
+    Unreadable,
     Damaged,
 }
 

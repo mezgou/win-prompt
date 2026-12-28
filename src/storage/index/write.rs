@@ -59,7 +59,7 @@ fn save_source(tx: &Transaction<'_>, update: &Update<'_>) -> Result<(), HistoryE
         ScanState::Reading => "reading",
         ScanState::Complete => "complete",
         ScanState::PendingLine => "pending",
-        ScanState::Damaged => "damaged",
+        ScanState::Unreadable | ScanState::Damaged => "damaged",
     };
 
     tx.execute(
@@ -299,6 +299,23 @@ fn save_issues(
             issue.at_ms.unwrap_or(-1),
             related
         ])? != 0;
+    }
+
+    // A clean end of the compressed stream resolves a temporary read
+    // failure even if its last JSONL record is still incomplete.
+    if update.next.stamp.compressed
+        && matches!(
+            update.next.state,
+            ScanState::Complete | ScanState::PendingLine
+        )
+    {
+        changed |= tx
+            .prepare_cached(
+                "DELETE FROM gap WHERE source_key=?1 AND generation=?2
+                 AND reason='unreadable' AND at_ms=-1 AND related=x''",
+            )?
+            .execute(params![source, generation])?
+            != 0;
     }
 
     // Replace old evidence only after a clean end. The query checks this

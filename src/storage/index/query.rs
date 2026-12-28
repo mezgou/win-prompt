@@ -202,9 +202,13 @@ impl Index {
     }
 
     fn gaps(db: &Connection, row: i64) -> Result<Page, HistoryError> {
+        // An interrupted archive replay can finish in a later generation.
+        // Retire older read errors in pages, preserving an incomplete last line.
         let mut statement = db.prepare_cached(
             "SELECT g.rowid,g.reason,g.at_ms,
               (s.state='complete' AND g.generation<s.generation)
+              OR (s.archive=1 AND s.state='pending' AND g.generation<s.generation
+                  AND g.reason='unreadable' AND g.at_ms=-1 AND g.related=x'')
               OR (length(g.related)>0 AND EXISTS(SELECT 1 FROM fact WHERE response=g.related))
               OR (g.reason='legacy' AND g.at_ms>=0 AND EXISTS(
                   SELECT 1 FROM source_day WHERE source_key=g.source_key

@@ -35,6 +35,17 @@ fn resume(
 ) -> io::Result<Option<Checkpoint>> {
     let mut generation = 1;
     if let Some(old) = previous {
+        // Replay the complete stream through deduplication. Reuse its
+        // generation so repeated I/O failures cannot multiply diagnostics.
+        if stamp.compressed && stamp == old.stamp && old.state == ScanState::Unreadable {
+            file.rewind()?;
+            return Ok(Some(Checkpoint {
+                offset: 0,
+                state: ScanState::Reading,
+                ..old
+            }));
+        }
+
         if stamp == old.stamp
             && old.state != ScanState::Reading
             && (stamp.compressed || old.state != ScanState::Damaged)
@@ -289,7 +300,12 @@ impl Reader {
                         break;
                     }
                     Err(reason) => {
-                        self.checkpoint.state = ScanState::Damaged;
+                        self.checkpoint.state =
+                            if reason == Gap::Unreadable && self.checkpoint.stamp.compressed {
+                                ScanState::Unreadable
+                            } else {
+                                ScanState::Damaged
+                            };
                         batch.issues.push(Issue::new(reason, None));
                         break;
                     }

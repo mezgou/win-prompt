@@ -234,7 +234,7 @@ fn lookup(db: &Connection, key: Digest) -> Result<Option<(Checkpoint, i64)>, His
         "SELECT generation,archive,byte_length,modified,committed,boundary,state,seen
          FROM source WHERE key=?1",
     )?;
-    let result = statement
+    let mut result = statement
         .query_row([key], |r| {
             let state = match r.get_ref(6)?.as_str()? {
                 "reading" => ScanState::Reading,
@@ -259,6 +259,26 @@ fn lookup(db: &Connection, key: Digest) -> Result<Option<(Checkpoint, i64)>, His
             Ok((checkpoint, r.get(7)?))
         })
         .optional()?;
+
+    // Older indexes also store both kinds of archive failure as "damaged".
+    // Only the current generation can request a retry. A decoder error
+    // takes precedence if it followed a temporary failure during replay.
+    if let Some((checkpoint, _)) = &mut result
+        && checkpoint.stamp.compressed
+        && checkpoint.state == ScanState::Damaged
+    {
+        let unreadable: bool = db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM gap WHERE source_key=?1 AND generation=?2
+                 AND reason='unreadable' AND at_ms=-1 AND related=x'')
+                 AND NOT EXISTS(SELECT 1 FROM gap WHERE source_key=?1 AND generation=?2
+                 AND reason='archive')",
+            )?
+            .query_row(params![key, checkpoint.generation], |row| row.get(0))?;
+        if unreadable {
+            checkpoint.state = ScanState::Unreadable;
+        }
+    }
 
     Ok(result)
 }

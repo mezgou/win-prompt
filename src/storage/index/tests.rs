@@ -172,6 +172,108 @@ fn cancellation_and_obsolete_source_generation_cannot_advance_state() {
 }
 
 #[test]
+fn only_the_current_archive_read_error_can_request_replay() {
+    fn failed(batch: &Batch) -> Update<'_> {
+        let mut attempt = update(batch);
+        attempt.next.stamp.compressed = true;
+        attempt.next.state = ScanState::Damaged;
+        attempt.next.offset = 0;
+        attempt
+    }
+
+    let files = Fixture::new();
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    let unreadable = Batch {
+        issues: vec![Issue::new(Gap::Unreadable, None)],
+        ..Batch::default()
+    };
+    let corrupt = Batch {
+        issues: vec![Issue::new(Gap::Archive, None)],
+        ..Batch::default()
+    };
+    let source = failed(&unreadable).source;
+    index
+        .commit(failed(&unreadable), &|| false)
+        .unwrap()
+        .unwrap();
+    let interrupted = index.checkpoint(source, NOW).unwrap().unwrap();
+    assert_eq!(interrupted.state, ScanState::Unreadable);
+
+    let mut other = failed(&corrupt);
+    other.source = [6; 32];
+    index.commit(other, &|| false).unwrap().unwrap();
+    let unrelated = index.checkpoint([6; 32], NOW).unwrap().unwrap();
+    assert_eq!(unrelated.state, ScanState::Damaged);
+
+    let mut plain = failed(&unreadable);
+    plain.source = [7; 32];
+    plain.next.stamp.compressed = false;
+    index.commit(plain, &|| false).unwrap().unwrap();
+    let original = index.checkpoint([7; 32], NOW).unwrap().unwrap();
+    assert_eq!(original.state, ScanState::Damaged);
+
+    let clean = Batch::default();
+    let mut repaired = failed(&clean);
+    repaired.previous = Some(interrupted);
+    repaired.next.state = ScanState::Complete;
+    assert!(index.commit(repaired, &|| true).unwrap().is_none());
+    assert!(index.checkpoint(source, NOW).unwrap() == Some(interrupted));
+    assert_eq!(counts(&index), (3, 0, 3));
+
+    // Keep the older issue until clean completion, but do not use it to
+    // restart a later generation that actually hit a zstd error or budget.
+    let retry = || {
+        let mut attempt = failed(&corrupt);
+        attempt.previous = Some(interrupted);
+        attempt.next.generation += 1;
+        attempt.next.stamp.modified += 1;
+        attempt
+    };
+    index.commit(retry(), &|| false).unwrap().unwrap();
+    let latest = index.checkpoint(source, NOW).unwrap().unwrap();
+
+    assert_eq!(latest.generation, 2);
+    assert_eq!(latest.state, ScanState::Damaged);
+    assert!(index.commit(retry(), &|| false).unwrap().is_none());
+    assert_eq!(counts(&index), (3, 0, 4));
+}
+
+#[test]
+fn an_archive_retry_cannot_commit_over_a_partially_pruned_source() {
+    let files = Fixture::new();
+    let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
+    let mut data = Batch::default();
+    data.issues.push(Issue::new(Gap::Unreadable, None));
+    for id in 0_u32..300 {
+        let mut related = [0; 32];
+        related[..4].copy_from_slice(&id.to_le_bytes());
+        data.issues.push(Issue {
+            reason: Gap::Unmatched,
+            at_ms: None,
+            reference: Some(related),
+        });
+    }
+    let mut failed = update(&data);
+    failed.next.stamp.compressed = true;
+    failed.next.state = ScanState::Damaged;
+    failed.next.offset = 0;
+    let source = failed.source;
+    index.commit(failed, &|| false).unwrap().unwrap();
+    let previous = index.checkpoint(source, NOW).unwrap();
+
+    assert!(index.prune(NOW + 1, true).unwrap().more);
+    let remaining = counts(&index);
+    assert!(matches!(remaining, (1, 0, 1..301)));
+    let records = batch(1);
+    let mut retry = update(&records);
+    retry.previous = previous;
+    retry.next.stamp.compressed = true;
+
+    assert!(index.commit(retry, &|| false).unwrap().is_none());
+    assert_eq!(counts(&index), remaining);
+}
+
+#[test]
 fn incompatible_database_or_key_is_never_silently_adopted() {
     let files = Fixture::new();
     let path = files.0.join("usage.sqlite3");
