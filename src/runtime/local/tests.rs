@@ -193,9 +193,21 @@ fn malformed_lines_oversize_and_missing_prices_keep_only_valid_evidence() {
     let invalid = record(0).replace(":4000,", ":-1,");
     let unknown = record(1).replace("gpt-6-sol", "PRIVATE_SENTINEL");
     fs::write(&files.file, "x".repeat(8 * 1024 * 1024 + 1) + "\n").unwrap();
-    files.append(&(invalid + &unknown + &record(2)));
+    files.append(&invalid);
 
-    let result = settle(&mut files.open());
+    let mut history = files.open();
+    assert!(settle(&mut history).totals.is_none());
+    files.append(&unknown);
+    history.changed(&files.file);
+    let unpriced = total(&mut history);
+    assert_eq!(unpriced.tokens, 14_600);
+    assert_eq!(unpriced.priced_tokens, 0);
+    assert_eq!(unpriced.trillionths, None);
+
+    files.append(&record(2));
+    history.changed(&files.file);
+    let result = settle(&mut history);
+    drop(history);
 
     assert!(result.gaps.contains(&Gap::Oversize));
     assert!(result.gaps.contains(&Gap::InvalidRecord));
@@ -528,6 +540,74 @@ fn interrupted_streams_deduplicate_before_and_after_resume() {
         let final_result = settle(&mut files.open());
         assert_eq!(final_result.totals.unwrap().tokens, 14_600 * 700);
         assert!(final_result.gaps.is_empty());
+    }
+}
+
+#[test]
+fn positional_copies_cannot_claim_a_response_across_restart_and_replay() {
+    use crate::usage::reader::MAX_RECORDS;
+
+    let valid = record(1);
+    let mut copy: serde_json::Value = serde_json::from_str(&valid).unwrap();
+    copy["payload"]["usage"] = serde_json::json!([12000, 4000, 7000, 2600, 600, 14600]);
+    let earlier = copy.to_string().replace("2026-12-27", "2026-12-26");
+    let conflicting = copy.to_string().replace("gpt-6-sol", "gpt-6-luna");
+    let prefix = format!("{earlier}\n{conflicting}\n{}", "\n".repeat(MAX_RECORDS));
+    let input = format!("{prefix}{valid}");
+    let expected = Totals {
+        ordinary_input: 1_000,
+        cache_reads: 4_000,
+        cache_writes: 7_000,
+        output: 2_600,
+        reasoning: 600,
+        tokens: 14_600,
+        priced_tokens: 14_600,
+        trillionths: Some(46_300_000_000),
+    };
+
+    for compressed in [false, true] {
+        let files = Files::new();
+        let path = if compressed {
+            files.archive(&input)
+        } else {
+            fs::write(&files.file, &input).unwrap();
+            files.file.clone()
+        };
+
+        // Stop after a real commit, before the first valid copy of the same response.
+        let mut history = files.open();
+        let (_, id) = history.home.source(&path).unwrap();
+        let key = history.keys.source(&id);
+        let checkpoint = (0..100)
+            .find_map(|_| {
+                history.step(now(), || false).unwrap();
+                history
+                    .index
+                    .checkpoint(key, now().as_millisecond())
+                    .unwrap()
+            })
+            .expect("no committed prefix");
+        assert_eq!(checkpoint.state, ScanState::Reading);
+        assert!((1..=prefix.len() as u64).contains(&checkpoint.offset));
+        assert!(history.snapshot()[0].totals.is_none());
+        drop(history);
+
+        let mut history = files.open();
+        let first = settle_at(&mut history, now());
+        for summary in &first {
+            assert_eq!(summary.totals, Some(expected));
+            assert_eq!(summary.gaps, [Gap::InvalidRecord]);
+        }
+
+        if compressed {
+            files.archive(&input.repeat(2));
+        } else {
+            files.append(&input);
+        }
+        history.reconcile();
+        assert_eq!(settle_at(&mut history, now()), first);
+        drop(history);
+        assert_eq!(settle_at(&mut files.open(), now()), first);
     }
 }
 

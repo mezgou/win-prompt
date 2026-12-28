@@ -564,6 +564,52 @@ fn corruption_is_isolated_until_explicit_rebuild_then_newer_data_is_preserved() 
 }
 
 #[test]
+fn obsolete_decoder_keeps_consent_but_requires_an_explicit_rebuild() {
+    use crate::domain::usage::HistoryError;
+
+    with_history(|directory, home, file| {
+        let path = directory.database().unwrap();
+        let isolated = path.with_extension("sqlite3.invalid");
+        let key = path.with_file_name("index.key");
+        let available = record(1);
+        fs::write(&file, format!("{available}{}", record(2))).unwrap();
+        let mut state = AppState::default();
+        let mut worker = local_worker(directory.clone(), &home);
+        allow(&mut state, &mut worker);
+        until(&mut state, &mut worker, |s| total(s) == Some(29_200));
+        stop(worker);
+
+        // Model a decoder-2 index with one observation no longer in the trusted source.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE meta SET decoder=2", [])
+            .unwrap();
+        let original = fs::read(&path).unwrap();
+        let old_key = fs::read(&key).unwrap();
+        let saved = load(&directory).unwrap();
+        fs::write(&file, &available).unwrap();
+
+        let mut state = AppState::default();
+        let mut worker = local_worker(directory.clone(), &home);
+        until(&mut state, &mut worker, |s| s.history.problem.is_some());
+        assert_eq!(state.history.problem, Some(HistoryError::RebuildRequired));
+        assert!(state.history.latest.is_none());
+        assert!(!path.exists());
+        assert!(fs::read(&isolated).unwrap() == original);
+        assert!(fs::read(&key).unwrap() == old_key);
+        assert_eq!(load(&directory).unwrap(), saved);
+
+        allow(&mut state, &mut worker);
+        until(&mut state, &mut worker, |s| total(s) == Some(14_600));
+        stop(worker);
+        assert!(!isolated.exists());
+        assert!(fs::read(key).unwrap() != old_key);
+        assert_eq!(load(&directory).unwrap(), saved);
+        assert_eq!(fs::read_to_string(file).unwrap(), available);
+    });
+}
+
+#[test]
 fn failed_unlink_keeps_the_disabled_marker_and_recovers_on_a_new_worker() {
     use std::os::windows::fs::OpenOptionsExt;
 
