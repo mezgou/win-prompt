@@ -64,7 +64,7 @@ impl Index {
             PRAGMA temp_store = MEMORY; PRAGMA secure_delete = ON;",
         )?;
 
-        let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let version = version::user_version(&db)?;
         match version {
             SCHEMA => {
                 // Refuse unknown metadata before changing any persistent journal setting.
@@ -199,20 +199,30 @@ fn validate_meta(db: &Connection, scope: &Digest) -> Result<Option<i64>, History
 }
 
 fn read_meta(db: &Connection, scope: &Digest) -> Result<Option<i64>, HistoryError> {
-    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let version = version::user_version(db)?;
     if version > SCHEMA {
         return Err(HistoryError::NewerIndex);
     }
 
-    let (stored, format, decoder, reconciled): (Digest, i64, i64, Option<i64>) = db
-        .prepare_cached("SELECT scope,format,decoder,reconciled FROM meta WHERE id=1")?
-        .query_row([], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })?;
+    // Test the singleton invariant in the same bounded read as the versions.
+    // Filtering by id would hide a second row with a different key.
+    let mut statement =
+        db.prepare_cached("SELECT id,scope,format,decoder,reconciled FROM main.meta LIMIT 2")?;
+    let mut rows = statement.query([])?;
+    let row = rows.next()?.ok_or(HistoryError::RebuildRequired)?;
+    let id: i64 = row.get(0)?;
+    let stored: Digest = row.get(1)?;
+    let format: i64 = row.get(2)?;
+    let decoder: i64 = row.get(3)?;
+    let reconciled = row.get(4)?;
+
     if format > SCHEMA || decoder > DECODER {
         return Err(HistoryError::NewerIndex);
     }
     if version != SCHEMA || format != SCHEMA || decoder != DECODER || scope != &stored {
+        return Err(HistoryError::RebuildRequired);
+    }
+    if id != 1 || rows.next()?.is_some() {
         return Err(HistoryError::RebuildRequired);
     }
 

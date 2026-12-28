@@ -1,4 +1,4 @@
-//! Inspect the version of a closed index without recovering it or reading usage rows.
+//! Check live and closed index revisions without inspecting usage rows.
 
 use std::fs::File;
 use std::io::{Read, Seek};
@@ -6,10 +6,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params};
 use url::Url;
 
-use super::{DECODER, SCHEMA, connect};
+use super::{DECODER, PAGE, SCHEMA, connect};
 use crate::domain::usage::HistoryError;
 
 /// The caller pins a checked, private file for the duration of this read.
@@ -82,6 +82,14 @@ fn metadata(path: &Path) -> Result<(), HistoryError> {
     check_metadata(&db)
 }
 
+pub(super) fn user_version(db: &Connection) -> rusqlite::Result<i64> {
+    // PRAGMA exposes a signed 32-bit value. Use the same unsigned interpretation
+    // as the closed-file header check so a high revision cannot become "old".
+    db.query_row("PRAGMA user_version", [], |row| {
+        Ok(i64::from(row.get::<_, i32>(0)?.cast_unsigned()))
+    })
+}
+
 pub(super) fn check_metadata(db: &Connection) -> Result<(), HistoryError> {
     let table: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema
@@ -93,21 +101,46 @@ pub(super) fn check_metadata(db: &Connection) -> Result<(), HistoryError> {
         return Ok(());
     }
 
-    // Read each revision independently. A missing column must not hide a
-    // newer sibling, even if the scope column or singleton key is gone.
+    // A damaged table can lose either column or its singleton constraint.
+    // Limit the input to each aggregate. Numeric conversion can reveal a newer
+    // revision in a text column, but cannot prove an unknown encoding is old.
+    let mut incomplete = false;
     for (sql, maximum) in [
-        ("SELECT format>?1 FROM main.meta LIMIT 1", SCHEMA),
-        ("SELECT decoder>?1 FROM main.meta LIMIT 1", DECODER),
+        (
+            "SELECT max(CAST(format AS NUMERIC))>?1,
+                    count(*) FILTER (WHERE typeof(format) NOT IN ('integer','null')),count(*)
+             FROM (SELECT format FROM main.meta LIMIT ?2)",
+            SCHEMA,
+        ),
+        (
+            "SELECT max(CAST(decoder AS NUMERIC))>?1,
+                    count(*) FILTER (WHERE typeof(decoder) NOT IN ('integer','null')),count(*)
+             FROM (SELECT decoder FROM main.meta LIMIT ?2)",
+            DECODER,
+        ),
     ] {
         let result = db
-            .query_row(sql, [maximum], |row| row.get::<_, bool>(0))
+            .query_row(sql, params![maximum, PAGE + 1], |row| {
+                let newer: Option<bool> = row.get(0)?;
+                let unknown: usize = row.get(1)?;
+                let rows: usize = row.get(2)?;
+
+                Ok((newer, unknown != 0 || rows > PAGE))
+            })
             .map_err(HistoryError::from);
         match result {
-            Ok(true) => return Err(HistoryError::NewerIndex),
-            Ok(false) | Err(HistoryError::RebuildRequired) => {}
+            Ok((Some(true), _)) => return Err(HistoryError::NewerIndex),
+            Ok((_, uncertain)) => incomplete |= uncertain,
+            Err(HistoryError::RebuildRequired) => {}
             Err(error) => return Err(error),
         }
     }
 
+    if incomplete {
+        return Err(HistoryError::Unavailable);
+    }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

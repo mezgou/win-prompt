@@ -388,3 +388,131 @@ fn inspection_respects_long_unicode_profile_paths() {
     assert!(!database.exists());
     assert!(!inspect_index(&directory).unwrap());
 }
+
+#[test]
+fn ambiguous_metadata_cannot_hide_a_newer_revision_during_cleanup() {
+    for name in [DATABASE, ARCHIVE] {
+        for column in ["format", "decoder"] {
+            let fixture = Fixture::new();
+            let (directory, root) = private(&fixture);
+            let key = directory.index_key().unwrap();
+            let path = root.join(name);
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch(&format!(
+                    "PRAGMA user_version=1;
+                     CREATE TABLE meta({column} INTEGER);
+                     INSERT INTO meta VALUES(NULL),(1),(9)"
+                ))
+                .unwrap();
+            stamp(&path);
+            let original = fs::read(&path).unwrap();
+
+            let inspection = inspect_index(&directory);
+            let removal = clear_index(&directory);
+
+            assert!(path.exists());
+            assert_eq!(inspection, Err(HistoryError::NewerIndex));
+            assert_eq!(removal, Err(HistoryError::NewerIndex));
+            if name == ARCHIVE {
+                let mut quarantine = Quarantine::default();
+                assert_eq!(
+                    quarantine.check(&directory, wall(LIMIT)),
+                    Err(HistoryError::NewerIndex)
+                );
+                assert_eq!(quarantine.delay(wall(LIMIT)), None);
+            }
+
+            assert_eq!(fs::read(path).unwrap(), original);
+            assert!(directory.index_key().unwrap() == key);
+        }
+    }
+}
+
+#[test]
+fn ambiguous_metadata_does_not_authorize_an_unbounded_version_search_or_deletion() {
+    let fixture = Fixture::new();
+    let (directory, root) = private(&fixture);
+    let path = root.join(DATABASE);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA user_version=1;
+             CREATE TABLE meta(format INTEGER, decoder INTEGER);
+             WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<4096)
+             INSERT INTO meta SELECT 1,1 FROM seq;
+             INSERT INTO meta VALUES(1,9)",
+        )
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+
+    assert_eq!(inspect_index(&directory), Err(HistoryError::Unavailable));
+    assert_eq!(clear_index(&directory), Err(HistoryError::Unavailable));
+    assert!(matches!(
+        Index::open(&path, [1; 32]),
+        Err(HistoryError::Unavailable)
+    ));
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn damaged_old_metadata_still_allows_explicit_cleanup() {
+    for rows in [
+        "",
+        "INSERT INTO meta VALUES(NULL)",
+        "INSERT INTO meta VALUES(1),(1)",
+    ] {
+        let fixture = Fixture::new();
+        let (directory, root) = private(&fixture);
+        let path = root.join(DATABASE);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "PRAGMA user_version=1; CREATE TABLE meta(decoder INTEGER); {rows}"
+            ))
+            .unwrap();
+
+        assert!(matches!(
+            Index::open(&path, [1; 32]),
+            Err(HistoryError::RebuildRequired)
+        ));
+        assert!(inspect_index(&directory).unwrap());
+        clear_index(&directory).unwrap();
+
+        assert!(!path.exists());
+        assert!(!inspect_index(&directory).unwrap());
+    }
+}
+
+#[test]
+fn unknown_revision_encodings_never_authorize_cleanup() {
+    for (columns, values, expected) in [
+        ("decoder TEXT", "'10'", HistoryError::NewerIndex),
+        ("format TEXT", "'future'", HistoryError::Unavailable),
+        ("decoder INTEGER", "x'FF'", HistoryError::Unavailable),
+        ("format,decoder", "'future',9", HistoryError::NewerIndex),
+    ] {
+        let fixture = Fixture::new();
+        let (directory, root) = private(&fixture);
+        let path = root.join(DATABASE);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "PRAGMA user_version=1;
+                 CREATE TABLE meta({columns});
+                 INSERT INTO meta VALUES({values})"
+            ))
+            .unwrap();
+        let original = fs::read(&path).unwrap();
+
+        let opened = Index::open(&path, [1; 32]);
+        let inspected = inspect_index(&directory);
+        let cleared = clear_index(&directory);
+
+        assert!(path.exists(), "{values}");
+        assert_eq!(opened.err(), Some(expected), "{values}");
+        assert_eq!(inspected, Err(expected), "{values}");
+        assert_eq!(cleared, Err(expected), "{values}");
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
+}
