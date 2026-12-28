@@ -316,7 +316,7 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::preferences::{Operation, Outcome};
+    use crate::app::preferences::{Operation, Outcome, Registration};
     use crate::app::{Binding, Event, Preferences};
     use crate::domain::account::{AccountKind, AccountSnapshot, Identity, Limits};
 
@@ -376,7 +376,10 @@ mod tests {
                 ..Default::default()
             };
             state.update(Event::Accepted(Operation::Read), &[]);
-            state.update(Event::Completed(Outcome::Read(Ok(prefs), Some(false))), &[]);
+            state.update(
+                Event::Completed(Outcome::Read(Ok(prefs), Registration::Absent)),
+                &[],
+            );
             let request = state.connection.account.due(state.clock.now).unwrap();
             state.update(Event::Started(request), &[]);
             assert_eq!(View::new(&state).service, Service::WinPrompt);

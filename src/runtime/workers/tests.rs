@@ -3,20 +3,20 @@ use std::mem::DropGuard;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::app::preferences::Problem;
+use crate::app::preferences::{Problem, Registration};
 use crate::app::{AppState, Command};
 use crate::platform::local::Instance;
 
+pub(super) fn no_startup(action: StartupAction) -> StartupResult {
+    assert_eq!(action, StartupAction::Check);
+    StartupResult::Observed(Registration::Absent)
+}
+
 impl Workers {
     pub(in crate::runtime) fn isolated(directory: &Directory) -> Workers {
-        Workers::with_location(
-            directory.clone(),
-            |change| {
-                assert!(change.is_none());
-                Some(false)
-            },
-            || panic!("settings and private index work cannot resolve a Codex home"),
-        )
+        Workers::with_location(directory.clone(), no_startup, || {
+            panic!("settings and private index work cannot resolve a Codex home")
+        })
         .unwrap()
     }
 }
@@ -76,7 +76,7 @@ fn late_source_failures_cannot_queue_writes_after_the_worker_closes() {
             ..Default::default()
         };
         assert!(save(&directory, &prefs));
-        let mut workers = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut workers = Workers::with_startup(directory.clone(), no_startup).unwrap();
         let mut state = AppState::default();
         round_trip(&mut state, &mut workers);
         let request = state.connection.account.due(state.clock.now).unwrap();
@@ -126,30 +126,29 @@ fn late_source_failures_cannot_queue_writes_after_the_worker_closes() {
 fn preference_worker_saves_actual_startup_and_placement_then_reopens_without_enabling() {
     fixture("save", |directory| {
         let mut state = AppState::default();
-        let mut worker =
-            Workers::with_startup(directory.clone(), |change| Some(change.unwrap_or(false)))
-                .unwrap();
+        let mut worker = Workers::with_startup(directory.clone(), |action| match action {
+            StartupAction::Check => StartupResult::Observed(Registration::Absent),
+            StartupAction::Enable => StartupResult::Applied(Registration::Enabled),
+            StartupAction::Disable => panic!("unexpected removal"),
+        })
+        .unwrap();
         round_trip(&mut state, &mut worker);
         assert!(directory.read_settings().unwrap().is_none());
 
         state.update(Event::Command(Command::TrayOnly), &[]);
         state.update(Event::Command(Command::Lock), &[]);
-        state.update(Event::Command(Command::Startup), &[]);
+        state.update(Event::Command(Command::Startup(StartupAction::Enable)), &[]);
         round_trip(&mut state, &mut worker);
         stop(worker);
 
         let expected = state.prefs;
         assert!(expected.startup && expected.locked && expected.tray_only);
         let mut next = AppState::default();
-        let mut worker = Workers::with_startup(directory, |change| {
-            assert_eq!(change, None);
-            Some(false)
-        })
-        .unwrap();
+        let mut worker = Workers::with_startup(directory, no_startup).unwrap();
         round_trip(&mut next, &mut worker);
 
         assert_eq!(next.prefs, expected);
-        assert_eq!(next.persistence.registered, Some(false));
+        assert_eq!(next.persistence.registration, Registration::Absent);
         stop(worker);
     });
 }
@@ -159,7 +158,7 @@ fn explicit_recovery_replaces_only_the_damaged_settings() {
     fixture("recover", |directory| {
         let original = br#"{"version":50,"new-data":"fixture-sentinel"}"#;
         directory.write_settings(original).unwrap();
-        let mut worker = Workers::with_startup(directory.clone(), |_| Some(false)).unwrap();
+        let mut worker = Workers::with_startup(directory.clone(), no_startup).unwrap();
         let mut state = AppState::default();
         round_trip(&mut state, &mut worker);
 
@@ -280,7 +279,7 @@ fn with_history(case: impl FnOnce(Directory, PathBuf, PathBuf)) {
 
 fn local_worker(directory: Directory, home: &std::path::Path) -> Workers {
     let home = home.to_path_buf();
-    Workers::with_location(directory, |_| Some(false), move || Ok(home.clone())).unwrap()
+    Workers::with_location(directory, no_startup, move || Ok(home.clone())).unwrap()
 }
 
 #[test]
@@ -311,17 +310,13 @@ fn refresh_rechecks_the_selected_folder_even_if_the_old_one_still_exists() {
         let switch = Arc::clone(&changed);
         let other = home.with_file_name("other");
         fs::create_dir(&other).unwrap();
-        let mut workers = Workers::with_location(
-            directory.clone(),
-            |_| Some(false),
-            move || {
-                Ok(if switch.load(Ordering::Acquire) {
-                    other.clone()
-                } else {
-                    home.clone()
-                })
-            },
-        )
+        let mut workers = Workers::with_location(directory.clone(), no_startup, move || {
+            Ok(if switch.load(Ordering::Acquire) {
+                other.clone()
+            } else {
+                home.clone()
+            })
+        })
         .unwrap();
         let mut state = AppState::default();
         allow(&mut state, &mut workers);
@@ -399,11 +394,9 @@ fn a_changed_destination_never_discards_the_previous_index() {
         fs::create_dir(&next).unwrap();
         let current = Arc::new(Mutex::new(next));
         let location = Arc::clone(&current);
-        let mut workers = Workers::with_location(
-            directory.clone(),
-            |_| Some(false),
-            move || Ok(location.lock().unwrap().clone()),
-        )
+        let mut workers = Workers::with_location(directory.clone(), no_startup, move || {
+            Ok(location.lock().unwrap().clone())
+        })
         .unwrap();
         let mut state = AppState::default();
         until(&mut state, &mut workers, |s| {

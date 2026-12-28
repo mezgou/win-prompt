@@ -10,7 +10,7 @@ use windows::core::Result;
 
 use super::workers::Workers;
 use crate::app::connection::Clock;
-use crate::app::preferences::{Outcome, Problem, ReadError};
+use crate::app::preferences::{Outcome, Problem, ReadError, Registration, StartupAction};
 use crate::app::presentation::Form;
 use crate::app::schedule::Now;
 use crate::app::view::{Sample, View};
@@ -235,7 +235,7 @@ impl Ui {
         let open = matches!(event, Event::Command(Command::Open));
         let before = self.state.page;
         let had_usage = self.state.history.latest.is_some();
-        let previous = self.state.persistence.problem;
+        let previous = self.state.persistence.warning();
         let forget = matches!(
             event,
             Event::Observed(..)
@@ -263,7 +263,7 @@ impl Ui {
                 text.clear();
             }
         }
-        if self.state.persistence.problem != previous {
+        if self.state.persistence.warning() != previous {
             self.status_tip();
         }
         if effect == Effect::Activate && (open || !self.state.drawing_failed) {
@@ -275,8 +275,8 @@ impl Ui {
     }
 
     fn status_tip(&mut self) {
-        if let Some(problem) = self.state.persistence.problem {
-            self.tray.update(problem.label());
+        if let Some(warning) = self.state.persistence.warning() {
+            self.tray.update(warning);
         } else if self.state.history.cleanup_failed {
             self.tray
                 .update("WinPrompt · Cleanup incomplete. Choose Retry cleanup.");
@@ -530,8 +530,15 @@ impl Ui {
                 Problem::Write => {
                     items.push(Some((RetryPreferences, "Retry saving settings", false)))
                 }
-                Problem::Startup | Problem::Worker => {}
+                Problem::Worker => {}
             }
+        }
+        if state.persistence.can_recheck_startup() {
+            items.push(Some((
+                Startup(StartupAction::Check),
+                "Recheck startup",
+                false,
+            )));
         }
         items.extend([
             None,
@@ -543,10 +550,21 @@ impl Ui {
             Some((Reset, "Reset position", false)),
             None,
         ]);
-        if state.persistence.writable()
-            && let Some(enabled) = state.persistence.registered
-        {
-            items.push(Some((Startup, "Start with Windows", enabled)));
+        if let Some(command) = state.persistence.startup_command() {
+            let registration = state.persistence.registration;
+            let title = match registration {
+                Registration::Disabled => "Recheck startup (disabled by Windows)",
+                Registration::Blocked => "Recheck startup (blocked by Windows)",
+                Registration::Foreign => "Recheck startup (entry in use)",
+                Registration::Unreadable => "Recheck startup (unavailable)",
+                _ if matches!(command, RetryStartup(_)) => "Start with Windows (retry)",
+                _ => "Start with Windows",
+            };
+            items.push(Some((
+                command,
+                title,
+                registration == Registration::Enabled,
+            )));
         }
         items.push(Some((Exit, "Exit WinPrompt", false)));
         items
@@ -734,8 +752,8 @@ impl Ui {
 
         let changed = projection.is_some();
         if let Some(mut view) = projection {
-            if let Some(problem) = self.state.persistence.problem {
-                self.tray.update(problem.label());
+            if let Some(warning) = self.state.persistence.warning() {
+                self.tray.update(warning);
             } else {
                 self.tray.update(&view.description());
             }

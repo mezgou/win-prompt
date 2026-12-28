@@ -145,7 +145,7 @@ mod tests {
     use super::*;
     use crate::app::connection::Location;
     use crate::app::history::Folder;
-    use crate::app::preferences::{Operation, Outcome};
+    use crate::app::preferences::{Operation, Outcome, Registration};
     use crate::app::{AppState, Binding, Page, Preferences};
     use crate::platform::accessibility::desktop;
     use crate::render::Text;
@@ -154,7 +154,10 @@ mod tests {
     fn loaded(prefs: Preferences) -> AppState {
         let mut state = AppState::default();
         state.update(Event::Accepted(Operation::Read), &[]);
-        state.update(Event::Completed(Outcome::Read(Ok(prefs), Some(false))), &[]);
+        state.update(
+            Event::Completed(Outcome::Read(Ok(prefs), Registration::Absent)),
+            &[],
+        );
         state
     }
 

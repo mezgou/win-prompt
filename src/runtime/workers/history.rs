@@ -12,11 +12,14 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 
 use super::preferences::{AccountAccess, Changed, Settings, decode};
-use super::{Job, Operation, Outcome, Preferences, Receiver, Reply, Sender, sources};
+use super::{
+    Job, Operation, Outcome, Preferences, Receiver, Reply, Sender, StartupAction, StartupResult,
+    sources,
+};
 use crate::app::Event;
 use crate::app::history::{Observation, Plan, Ticket};
 use crate::domain::usage::{Digest, HistoryError};
-use crate::platform::local::Directory;
+use crate::platform::local::{Directory, SettingsStamp};
 use crate::platform::watch::{Changes, Watch};
 use crate::runtime::local::{History, Quarantine, clear_index, database_for_open, inspect_index};
 
@@ -413,7 +416,7 @@ struct Local<L, R> {
 impl<L, R> Local<L, R>
 where
     L: Fn() -> io::Result<PathBuf>,
-    R: FnMut(Option<bool>) -> Option<bool>,
+    R: FnMut(StartupAction) -> StartupResult,
 {
     fn follow(&mut self, follow: Follow, out: &Sender<Reply>) -> Result<(), Changed> {
         if follow.generation != self.generation || follow.cancel.load(Ordering::Acquire) {
@@ -452,7 +455,11 @@ where
         let directory = &self.directory;
         let outcome = match operation {
             Operation::Read | Operation::Apply => {
-                let registered = (self.registration)(None);
+                let StartupResult::Observed(registration) =
+                    (self.registration)(StartupAction::Check)
+                else {
+                    return Ok(Outcome::Failed);
+                };
                 let result = if operation == Operation::Read {
                     self.settings.read(directory)
                 } else {
@@ -465,7 +472,7 @@ where
                         .and_then(|p| p.account)
                         .map(|id| (self.generation, id)),
                 );
-                Outcome::Read(result, registered)
+                Outcome::Read(result, registration)
             }
             Operation::Review => Outcome::Reviewed(self.settings.review(directory)),
             Operation::Save(prefs) => {
@@ -488,9 +495,14 @@ where
                         .and_then(|path| sources::history_folder(&path)),
                 )
             }
-            Operation::Startup(enabled) => {
-                let _file = self.settings.active(directory)?;
-                Outcome::Startup((self.registration)(Some(enabled)))
+            Operation::Startup(action) => {
+                let file = self.settings.active(directory)?;
+                let result = (self.registration)(action);
+                // An absent settings file cannot be pinned against creation.
+                if file.stamp == SettingsStamp::Missing {
+                    self.settings.active(directory)?;
+                }
+                Outcome::Startup(result)
             }
             Operation::Rebuild { previous, next } => {
                 self.scan = None;
@@ -597,7 +609,7 @@ pub(super) fn serve(
     inbox: Receiver<Job>,
     out: &Sender<Reply>,
     shared: &Shared,
-    registration: impl FnMut(Option<bool>) -> Option<bool>,
+    registration: impl FnMut(StartupAction) -> StartupResult,
     location: impl Fn() -> io::Result<PathBuf>,
 ) -> io::Result<()> {
     let mut local = Local {

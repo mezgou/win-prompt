@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::preferences::{Operation, Outcome};
+use crate::app::preferences::{Operation, Outcome, Registration};
 use crate::app::presentation::Desktop;
 use crate::app::view::{Block, View};
 use crate::app::{Event, Preferences};
@@ -18,7 +18,10 @@ fn loaded(binding: Option<Binding>) -> AppState {
         ..Default::default()
     };
     state.update(Event::Accepted(Operation::Read), &[]);
-    state.update(Event::Completed(Outcome::Read(Ok(prefs), Some(false))), &[]);
+    state.update(
+        Event::Completed(Outcome::Read(Ok(prefs), Registration::Absent)),
+        &[],
+    );
     state
 }
 
