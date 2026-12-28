@@ -48,7 +48,7 @@ fn draw_reference_states() {
 
 fn render_view(device: &ID2D1Device, text: &mut Text, folder: &Path, name: &str, view: View) {
     let mut layout = Layout::measure(&view, text).unwrap();
-    layout.fit(480.0, 0.0);
+    layout.fit(480.0, 0.0, view.focus);
     let scale = 2.0;
     let size = (
         (scale * layout.width) as i32,

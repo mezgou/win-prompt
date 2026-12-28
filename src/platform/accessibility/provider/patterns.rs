@@ -9,11 +9,11 @@ use super::{Action, Child_Impl, Role, Root_Impl, abi, invalid};
 
 impl IInvokeProvider_Impl for Child_Impl {
     fn Invoke(&self) -> Result<()> {
-        self.element.call(|bridge, _, entry| {
+        self.element.call(|bridge, view, entry| {
             let target = entry
                 .filter(|node| node.item.role == Role::Button)
                 .ok_or_else(invalid)?;
-            bridge.post(target, Action::Invoke(target.item.id))
+            bridge.post(view, Some(target), Action::Invoke(target.item.id))
         })
     }
 }
@@ -21,8 +21,13 @@ impl IInvokeProvider_Impl for Child_Impl {
 impl ISelectionProvider_Impl for Root_Impl {
     fn GetSelection(&self) -> Result<*mut SAFEARRAY> {
         self.element.call(|_, view, _| {
-            let provider = view.selected().ok_or_else(invalid)?.provider()?;
-            abi::selection(&provider)
+            if !view.has_group() {
+                return Err(invalid());
+            }
+            // A paged bucket list can show alternatives while the selected
+            // bucket is on another page. The current group is then empty.
+            let provider = view.selected().map(|item| item.provider()).transpose()?;
+            abi::selection(provider.as_ref())
         })
     }
 
@@ -31,26 +36,32 @@ impl ISelectionProvider_Impl for Root_Impl {
     }
 
     fn IsSelectionRequired(&self) -> Result<BOOL> {
-        Ok(true.into())
+        self.element
+            .call(|_, view, _| Ok(view.selected().is_some().into()))
     }
 }
 
 impl ISelectionItemProvider_Impl for Child_Impl {
     fn Select(&self) -> Result<()> {
-        self.element.call(|bridge, _, entry| {
+        self.element.call(|bridge, view, entry| {
             let target = entry
                 .filter(|node| matches!(node.item.role, Role::Radio(_)))
                 .ok_or_else(invalid)?;
-            bridge.post(target, Action::Invoke(target.item.id))
+            bridge.post(view, Some(target), Action::Invoke(target.item.id))
         })
     }
 
     fn AddToSelection(&self) -> Result<()> {
-        if self.IsSelected()?.as_bool() {
-            Ok(())
-        } else {
-            Err(invalid())
-        }
+        self.element.call(|bridge, view, entry| {
+            let target = entry.ok_or_else(invalid)?;
+            match target.item.role {
+                Role::Radio(true) => Ok(()),
+                Role::Radio(false) if view.selected().is_none() => {
+                    bridge.post(view, Some(target), Action::Invoke(target.item.id))
+                }
+                _ => Err(invalid()),
+            }
+        })
     }
 
     fn RemoveFromSelection(&self) -> Result<()> {

@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
-use super::accessibility::{Accessibility, Action};
+use super::accessibility::{Accessibility, Ticket};
 use super::signal::{Signal, millis};
 use crate::app::Command;
 
@@ -62,7 +62,7 @@ pub(crate) enum Event {
     Leave,
     Cancel,
     Key(Key),
-    Automation(Action),
+    Automation(Ticket),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -434,8 +434,8 @@ extern "system" fn widget_callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         if let Some(result) = access.get_object(wp, lp) {
                             return result;
                         }
-                    } else if let Some(action) = access.action(wp, lp) {
-                        return post(Event::Automation(action));
+                    } else if let Some(ticket) = access.ticket(wp, lp) {
+                        return post(Event::Automation(ticket));
                     }
                 }
             }

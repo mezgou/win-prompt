@@ -638,7 +638,6 @@ impl Ui {
                     && last.compact == view.compact
                     && last.page_index == view.page_index
             });
-            let reveal = !same || previous.is_some_and(|last| last.focus != view.focus);
             let offset = if same { self.layout.offset() } else { 0.0 };
             self.layout = Layout::measure(view, &mut self.text)?;
             self.available_height = height;
@@ -647,10 +646,7 @@ impl Ui {
             } else {
                 height.min(480.0)
             };
-            self.layout.fit(limit, offset);
-            if reveal && let Some(focus) = view.focus {
-                self.layout.show(focus);
-            }
+            self.layout.fit(limit, offset, view.focus);
             self.host.scrolling(self.layout.scrollable());
             self.paint = true;
         }

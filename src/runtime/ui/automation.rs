@@ -3,7 +3,8 @@ use windows::Win32::Foundation::RECT;
 use super::Ui;
 use crate::app::view::View;
 use crate::app::{Command, Event};
-use crate::platform::accessibility::{Action, Item, Role, Tree};
+use crate::platform::accessibility::{Action, Item, Role, Ticket, Tree, Viewport};
+use crate::render::Layout;
 
 fn identifier(command: Option<Command>, order: usize) -> u32 {
     match command {
@@ -36,75 +37,102 @@ fn identifier(command: Option<Command>, order: usize) -> u32 {
     }
 }
 
-impl Ui {
-    pub(super) fn publish(&self, view: &View, radius: i32) {
-        let scale = self.scale();
-        let x = |v: f32| self.bounds.left + (v * scale).round() as i32;
-        let y = |v: f32| self.bounds.top + (v * scale).round() as i32;
-        let mut tree = Tree {
-            bounds: self.bounds,
-            radius,
-            status: view.announcement(),
-            ..Default::default()
-        };
+fn projection(layout: &Layout, view: &View, bounds: RECT, radius: i32, scale: f32) -> Tree {
+    let x = |v: f32| bounds.left + (v * scale).round() as i32;
+    let y = |v: f32| bounds.top + (v * scale).round() as i32;
+    let mut tree = Tree {
+        bounds,
+        radius,
+        page: (!view.compact).then_some((view.page, view.page_index)),
+        status: view.announcement(),
+        viewport: layout.viewport().map(|(range, height)| Viewport {
+            offset: layout.offset(),
+            range,
+            height,
+        }),
+        ..Default::default()
+    };
 
-        for (index, target) in self.layout.targets.iter().enumerate() {
-            let Some(b) = self.layout.visible(target.bounds) else {
-                continue;
-            };
-            let bounds = RECT {
+    for (index, target) in layout.targets.iter().enumerate() {
+        let bounds = layout
+            .visible(target.bounds)
+            .map_or_else(RECT::default, |b| RECT {
                 left: x(b.x),
                 top: y(b.y),
                 right: x(b.x + b.w),
                 bottom: y(b.y + b.h),
-            };
-            let id = identifier(target.command, index);
-            if view.focus.is_some() && target.command == view.focus {
-                tree.focus = Some(id);
-            }
-
-            let role = match target.command {
-                Some(Command::Select(period)) => Role::Radio(period == view.period),
-                Some(Command::Bucket(i)) => {
-                    Role::Radio(view.bucket.as_ref().is_some_and(|(active, _)| i == *active))
-                }
-                Some(_) => Role::Button,
-                None => target.remaining.map_or(Role::Text, Role::Range),
-            };
-            let (name, description) = if target.command == Some(Command::Open) {
-                ("Open WinPrompt".into(), view.description())
-            } else {
-                (target.name.clone(), String::new())
-            };
-            tree.items.push(Item {
-                id,
-                bounds,
-                name,
-                description,
-                role,
             });
+        let id = identifier(target.command, index);
+        if view.focus.is_some() && target.command == view.focus {
+            tree.focus = Some(id);
         }
-        self.host.access.update(tree);
+
+        let role = match target.command {
+            Some(Command::Select(period)) => Role::Radio(period == view.period),
+            Some(Command::Bucket(i)) => {
+                Role::Radio(view.bucket.as_ref().is_some_and(|(active, _)| i == *active))
+            }
+            Some(Command::TokenSection | Command::PriceSection) => Role::Section,
+            Some(_) => Role::Button,
+            None => target.remaining.map_or(Role::Text, Role::Range),
+        };
+        let (name, description) = if target.command == Some(Command::Open) {
+            ("Open WinPrompt".into(), view.description())
+        } else {
+            (target.name.clone(), String::new())
+        };
+        tree.items.push(Item {
+            id,
+            bounds,
+            reveal: layout.reveal_offset(target.bounds),
+            name,
+            description,
+            role,
+        });
     }
 
-    pub(super) fn automation(&mut self, action: Action) {
-        if self.view.is_none() {
-            return;
-        }
-        let (Action::Focus(id) | Action::Invoke(id)) = action;
-        let command = self
-            .layout
+    tree
+}
+
+fn input(layout: &Layout, action: Action) -> Option<Event> {
+    let command = |id| {
+        layout
             .targets
             .iter()
             .enumerate()
             .find(|(i, target)| identifier(target.command, *i) == id)
-            .and_then(|(_, target)| target.command);
-        if let Some(command) = command {
-            let event = match action {
-                Action::Focus(_) => Event::Focus(command),
-                Action::Invoke(_) => Event::Command(command),
-            };
+            .and_then(|(_, target)| target.command)
+    };
+
+    match action {
+        Action::Focus(id) => command(id).map(Event::Focus),
+        Action::Invoke(id) => command(id).map(Event::Command),
+        Action::ScrollBy(_) | Action::ScrollTo(_) => None,
+    }
+}
+
+impl Ui {
+    pub(super) fn publish(&self, view: &View, radius: i32) {
+        let tree = projection(&self.layout, view, self.bounds, radius, self.scale());
+        self.host.access.update(tree);
+    }
+
+    pub(super) fn automation(&mut self, ticket: Ticket) {
+        let Some(action) = self.host.access.action(ticket) else {
+            return;
+        };
+        if self.view.is_none() {
+            return;
+        }
+
+        if let Some(amount) = action.scroll_delta(self.layout.offset()) {
+            self.scroll(amount);
+        } else if let Some(event) = input(&self.layout, action) {
             self.dispatch(event);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/support/automation.rs"]
+mod external;

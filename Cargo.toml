@@ -75,7 +75,12 @@ png = "0.18"
 
 [dev-dependencies.windows]
 version = "0.62.2"
-features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_Ioctl", "Win32_System_ProcessStatus"]
+features = [
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Ioctl",
+    "Win32_System_ProcessStatus",
+    "Win32_System_StationsAndDesktops",
+]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

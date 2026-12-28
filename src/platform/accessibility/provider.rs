@@ -2,6 +2,7 @@
 //! reverse edge is weak and every callback validates identity against the published view.
 
 mod patterns;
+mod scroll;
 
 use std::mem::discriminant;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -13,28 +14,32 @@ use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     IInvokeProvider, IRangeValueProvider, IRawElementProviderFragment,
-    IRawElementProviderFragmentRoot, IRawElementProviderSimple, ISelectionItemProvider,
-    ISelectionProvider, NavigateDirection, NavigateDirection_FirstChild,
-    NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
-    NavigateDirection_PreviousSibling, ProviderOptions, ProviderOptions_ProviderOwnsSetFocus,
-    ProviderOptions_ServerSideProvider, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId,
-    UIA_ControlTypePropertyId, UIA_FrameworkIdPropertyId, UIA_FullDescriptionPropertyId,
-    UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
-    UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId, UIA_NamePropertyId,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId, UIA_SelectionItemPatternId,
-    UIA_SelectionPatternId, UIA_TextControlTypeId, UiaHostProviderFromHwnd, UiaRect,
+    IRawElementProviderFragmentRoot, IRawElementProviderSimple, IScrollItemProvider,
+    IScrollProvider, ISelectionItemProvider, ISelectionProvider, NavigateDirection,
+    NavigateDirection_FirstChild, NavigateDirection_LastChild, NavigateDirection_NextSibling,
+    NavigateDirection_Parent, NavigateDirection_PreviousSibling, ProviderOptions,
+    ProviderOptions_ProviderOwnsSetFocus, ProviderOptions_ServerSideProvider,
+    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    UIA_FrameworkIdPropertyId, UIA_FullDescriptionPropertyId, UIA_HasKeyboardFocusPropertyId,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsContentElementPropertyId,
+    UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
+    UIA_IsOffscreenPropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_RangeValuePatternId, UIA_ScrollItemPatternId, UIA_ScrollPatternId,
+    UIA_SelectionItemPatternId, UIA_SelectionPatternId, UIA_TextControlTypeId,
+    UiaHostProviderFromHwnd, UiaRect,
 };
 use windows_core::{ComObject, Error, IUnknown, IUnknownImpl, Interface, Result, implement};
 
 use super::abi::{
     self, Fragment, Fragment_Impl, FragmentRoot, FragmentRoot_Impl, Out, Simple, Simple_Impl,
 };
-use super::{Action, Bridge, Item, Role, Tree, invalid, unavailable};
+use super::{Action, Bridge, Item, PageKey, Role, Tree, Viewport, invalid, unavailable};
 
 pub(super) struct View {
-    bounds: RECT,
+    pub(super) page: PageKey,
+    pub(super) viewport: Option<Viewport>,
+    pub(super) bounds: RECT,
     radius: i32,
     pub(super) focus: Option<u32>,
     pub(super) entries: Vec<Entry>,
@@ -60,6 +65,8 @@ impl Entry {
 impl View {
     pub(super) fn empty(bridge: Weak<Bridge>) -> Self {
         Self {
+            page: None,
+            viewport: None,
             bounds: RECT::default(),
             radius: 0,
             focus: None,
@@ -78,7 +85,10 @@ impl View {
             .map(|item| {
                 let child = self
                     .find(item.id)
-                    .filter(|entry| discriminant(&entry.item.role) == discriminant(&item.role))
+                    .filter(|entry| {
+                        self.page == tree.page
+                            && discriminant(&entry.item.role) == discriminant(&item.role)
+                    })
                     .map(|entry| entry.child.clone())
                     .unwrap_or_else(|| {
                         ComObject::new(Child {
@@ -94,6 +104,8 @@ impl View {
             .collect();
 
         Self {
+            page: tree.page,
+            viewport: tree.viewport,
             bounds: tree.bounds,
             radius: tree.radius,
             focus: tree.focus,
@@ -120,18 +132,22 @@ impl View {
         self.entries.iter().find(|entry| entry.item.id == id)
     }
 
-    pub(super) fn contains(&self, element: &Element) -> bool {
-        element
-            .id
-            .and_then(|id| self.find(id))
-            .is_some_and(|entry| ptr::eq(&entry.child.element, element))
+    pub(super) fn entry(&self, element: &Element) -> Option<&Entry> {
+        self.find(element.id?)
+            .filter(|entry| ptr::eq(&entry.child.element, element))
     }
 
     pub(super) fn provider(&self) -> Result<IRawElementProviderSimple> {
         self.root.to_interface::<Simple>().cast()
     }
 
-    fn selected(&self) -> Option<&Entry> {
+    pub(super) fn has_group(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry.item.role, Role::Radio(_)))
+    }
+
+    pub(super) fn selected(&self) -> Option<&Entry> {
         self.entries
             .iter()
             .find(|entry| entry.item.role == Role::Radio(true))
@@ -174,7 +190,7 @@ impl View {
     }
 }
 
-#[implement(Simple, Fragment, FragmentRoot, ISelectionProvider)]
+#[implement(Simple, Fragment, FragmentRoot, ISelectionProvider, IScrollProvider)]
 struct Root {
     element: Element,
 }
@@ -184,6 +200,7 @@ struct Root {
     Fragment,
     IInvokeProvider,
     ISelectionItemProvider,
+    IScrollItemProvider,
     IRangeValueProvider
 )]
 pub(super) struct Child {
@@ -201,12 +218,8 @@ impl Element {
 
         let result = catch_unwind(AssertUnwindSafe(|| {
             let view = bridge.view()?;
-            let entry = if let Some(id) = self.id {
-                let current = view
-                    .find(id)
-                    .filter(|node| ptr::eq(&node.child.element, self))
-                    .ok_or_else(unavailable)?;
-                Some(current)
+            let entry = if self.id.is_some() {
+                Some(view.entry(self).ok_or_else(unavailable)?)
             } else {
                 None
             };
@@ -261,7 +274,13 @@ impl<P: Provider> Simple_Impl for P {
                     {
                         Some(node.child.to_interface::<IRangeValueProvider>().into())
                     }
-                    None if id == UIA_SelectionPatternId && view.selected().is_some() => {
+                    Some(node) if id == UIA_ScrollItemPatternId && view.viewport.is_some() => {
+                        Some(node.child.to_interface::<IScrollItemProvider>().into())
+                    }
+                    None if id == UIA_ScrollPatternId && view.viewport.is_some() => {
+                        Some(view.root.to_interface::<IScrollProvider>().into())
+                    }
+                    None if id == UIA_SelectionPatternId && view.has_group() => {
                         Some(view.root.to_interface::<ISelectionProvider>().into())
                     }
                     _ => None,
@@ -301,7 +320,7 @@ fn property(view: &View, item: Option<&Item>, id: UIA_PROPERTY_ID) -> VARIANT {
             Some(Role::Button) => UIA_ButtonControlTypeId,
             Some(Role::Radio(_)) => UIA_RadioButtonControlTypeId,
             Some(Role::Range(_)) => UIA_ProgressBarControlTypeId,
-            Some(Role::Text) => UIA_TextControlTypeId,
+            Some(Role::Text | Role::Section) => UIA_TextControlTypeId,
             None => UIA_PaneControlTypeId,
         };
 
@@ -322,10 +341,9 @@ fn property(view: &View, item: Option<&Item>, id: UIA_PROPERTY_ID) -> VARIANT {
     } else if id == UIA_HasKeyboardFocusPropertyId {
         item.is_some_and(|item| view.focus == Some(item.id)).into()
     } else if id == UIA_IsKeyboardFocusablePropertyId {
-        role.is_some_and(Role::interactive).into()
+        role.is_some_and(Role::focusable).into()
     } else if id == UIA_IsOffscreenPropertyId {
-        let bounds = item.map_or(view.bounds, |item| item.bounds);
-        (bounds.right <= bounds.left || bounds.bottom <= bounds.top).into()
+        super::offscreen(item.map_or(view.bounds, |item| item.bounds)).into()
     } else if id == UIA_IsEnabledPropertyId
         || id == UIA_IsControlElementPropertyId
         || id == UIA_IsContentElementPropertyId
@@ -378,13 +396,10 @@ impl<P: Provider> Fragment_Impl for P {
         self.element().call(|bridge, view, entry| {
             let target = entry
                 .or_else(|| view.focused())
-                .or_else(|| {
-                    view.entries
-                        .iter()
-                        .find(|node| node.item.role.interactive())
-                })
+                .or_else(|| view.entries.iter().find(|node| node.item.role.focusable()))
+                .filter(|node| node.item.role.focusable())
                 .ok_or_else(invalid)?;
-            bridge.post(target, Action::Focus(target.item.id))
+            bridge.post(view, Some(target), Action::Focus(target.item.id))
         })
     }
 

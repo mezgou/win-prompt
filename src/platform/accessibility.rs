@@ -17,11 +17,18 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 use windows_core::{ComObject, Error, HRESULT, Result};
 
 use self::provider::{Entry, View};
+use crate::app::Page;
+
+// Compact and hidden have no detail page. Paged lists reuse row IDs across pages.
+type PageKey = Option<(Page, usize)>;
 
 /// Physical screen pixels for the current widget, with controls in semantic reading order.
 /// Publish the empty default on hide. Status changes are announced, so omit countdown ticks.
 #[derive(Default)]
 pub(crate) struct Tree {
+    /// Distinguish logical pages even if their actions or row numbers overlap.
+    pub(crate) page: PageKey,
+    pub(crate) viewport: Option<Viewport>,
     pub(crate) bounds: RECT,
     /// Window corner radius in the same physical pixels as the supplied bounds.
     pub(crate) radius: i32,
@@ -30,7 +37,17 @@ pub(crate) struct Tree {
     pub(crate) status: Option<String>,
 }
 
+/// Vertical scroll geometry in the same DIPs as wheel and keyboard input.
+#[derive(Clone, Copy)]
+pub(crate) struct Viewport {
+    pub(crate) offset: f32,
+    pub(crate) range: f32,
+    pub(crate) height: f32,
+}
+
 pub(crate) struct Item {
+    /// Destination used by keyboard reveal and ScrollItem.ScrollIntoView.
+    pub(crate) reveal: f32,
     /// Stable and unique within this widget. Never derive from an account or a transcript.
     pub(crate) id: u32,
     pub(crate) bounds: RECT,
@@ -44,19 +61,36 @@ pub(crate) enum Role {
     Button,
     Radio(bool),
     Range(u8),
+    Section,
     Text,
 }
 
 impl Role {
-    fn interactive(self) -> bool {
-        matches!(self, Self::Button | Self::Radio(_))
+    fn focusable(self) -> bool {
+        matches!(self, Self::Button | Self::Radio(_) | Self::Section)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Action {
     Focus(u32),
     Invoke(u32),
+    ScrollBy(f32),
+    ScrollTo(f32),
+}
+
+/// One posted message accepted by the window procedure. Only the UI loop
+/// can resolve it against the view that is current after a modal menu returns.
+pub(crate) struct Ticket(usize);
+
+impl Action {
+    pub(crate) fn scroll_delta(self, offset: f32) -> Option<f32> {
+        match self {
+            Self::ScrollBy(amount) => Some(amount),
+            Self::ScrollTo(destination) => Some(destination - offset),
+            Self::Focus(_) | Self::Invoke(_) => None,
+        }
+    }
 }
 
 /// Clones remain on the UI thread, including the one used by the window procedure.
@@ -77,6 +111,7 @@ impl Accessibility {
                 view: Some(Arc::new(View::empty(weak.clone()))),
                 pending: VecDeque::new(),
                 sequence: 0,
+                closing: false,
                 failed: false,
             }),
         });
@@ -92,16 +127,21 @@ impl Accessibility {
         };
 
         let current = Arc::new(previous.replace(tree));
+        // Windows asks retiring fragments for their parent and runtime ID.
+        // Keep the old snapshot readable until UIA has released those references.
+        events::retire(&previous, &current);
         {
             let Ok(mut state) = bridge.state.lock() else {
                 return;
             };
-            if state.failed || state.view.is_none() {
+            if state.failed || state.closing || state.view.is_none() {
                 return;
             }
 
             state.view = Some(current.clone());
-            state.pending.retain(|request| request.valid(&current));
+            state
+                .pending
+                .retain(|request| request.resolve(&current).is_some());
         }
 
         events::publish(&previous, &current);
@@ -110,7 +150,13 @@ impl Accessibility {
     /// Forward the original WM_GETOBJECT arguments unchanged and without holding a UI borrow.
     pub(crate) fn get_object(&self, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         let bridge = &self.0.bridge;
-        let view = bridge.view().ok()?;
+        let view = {
+            let state = bridge.state.lock().ok()?;
+            if state.failed || state.closing {
+                return None;
+            }
+            state.view.clone()?
+        };
         let root = view.provider().ok()?;
 
         // SAFETY: The owner thread supplies the live HWND and WM_GETOBJECT parameters.
@@ -118,13 +164,24 @@ impl Accessibility {
         Some(unsafe { UiaReturnRawElementProvider(bridge.hwnd(), wparam, lparam, &root) })
     }
 
-    /// Accept only a live, single-use request posted by this bridge. Dispatch it like input.
-    pub(crate) fn action(&self, wparam: WPARAM, lparam: LPARAM) -> Option<Action> {
+    /// Accept only one copy of a live request posted by this bridge.
+    pub(crate) fn ticket(&self, wparam: WPARAM, lparam: LPARAM) -> Option<Ticket> {
         if lparam.0 != 0 {
             return None;
         }
 
-        self.0.bridge.take(wparam.0)
+        let mut state = self.0.bridge.state.lock().ok()?;
+        let request = state.pending.iter_mut().find(|r| r.token == wparam.0)?;
+        if request.accepted {
+            return None;
+        }
+
+        request.accepted = true;
+        Some(Ticket(request.token))
+    }
+
+    pub(crate) fn action(&self, ticket: Ticket) -> Option<Action> {
+        self.0.bridge.take(ticket.0)
     }
 
     /// On the owner thread, before DestroyWindow and outside any SendMessage callback.
@@ -141,13 +198,23 @@ impl Owner {
                 .state
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            if state.closing {
+                return;
+            }
+            state.closing = true;
             state.pending.clear();
-            state.view.take()
+            state.view.clone()
         };
 
         if let Some(view) = old {
-            // Reentrant WM_GETOBJECT calls must stop exposing the root before we release it.
+            // Block reentrant WM_GETOBJECT and actions first. Windows still
+            // needs the root and runtime IDs during UiaDisconnectProvider.
             events::disconnect(self.bridge.hwnd(), &view);
+            self.bridge
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .view = None;
         }
     }
 }
@@ -169,18 +236,35 @@ struct State {
     view: Option<Arc<View>>,
     pending: VecDeque<Request>,
     sequence: usize,
+    closing: bool,
     failed: bool,
 }
 
 struct Request {
     token: usize,
-    target: ComObject<provider::Child>,
+    accepted: bool,
+    page: PageKey,
+    target: Option<ComObject<provider::Child>>,
     action: Action,
 }
 
 impl Request {
-    fn valid(&self, view: &View) -> bool {
-        view.contains(&self.target.element)
+    fn resolve(&self, view: &View) -> Option<Action> {
+        if self.page != view.page {
+            return None;
+        }
+        if matches!(self.action, Action::ScrollBy(_) | Action::ScrollTo(_)) {
+            view.viewport?;
+        }
+
+        if let Some(target) = &self.target {
+            let entry = view.entry(&target.element)?;
+            // A resize or another scroll can change how far this row needs to move.
+            if matches!(self.action, Action::ScrollTo(_)) {
+                return Some(Action::ScrollTo(entry.item.reveal));
+            }
+        }
+        Some(self.action)
     }
 }
 
@@ -198,41 +282,33 @@ impl Bridge {
             .ok_or_else(unavailable)
     }
 
-    fn post(&self, entry: &Entry, action: Action) -> Result<()> {
+    fn post(&self, view: &View, entry: Option<&Entry>, action: Action) -> Result<()> {
         const MAX_REQUESTS: usize = 32;
 
-        let token = {
-            let mut state = self.state.lock().map_err(|_| unavailable())?;
-            if state.failed
-                || !state
-                    .view
-                    .as_ref()
-                    .is_some_and(|view| view.contains(&entry.child.element))
-            {
-                return Err(unavailable());
-            }
-            if !entry.item.role.interactive() || state.pending.len() >= MAX_REQUESTS {
-                return Err(invalid());
-            }
-
-            let token = state.sequence.checked_add(1).ok_or_else(invalid)?;
-            state.sequence = token;
-            state.pending.push_back(Request {
-                token,
-                target: entry.child.clone(),
-                action,
-            });
-            token
+        let mut state = self.state.lock().map_err(|_| unavailable())?;
+        let token = state.sequence.checked_add(1).ok_or_else(invalid)?;
+        let request = Request {
+            token,
+            accepted: false,
+            page: view.page,
+            target: entry.map(|entry| entry.child.clone()),
+            action,
         };
-
-        // SAFETY: PostMessage accepts a cross-thread HWND. Pass only an opaque integer.
-        // A late or forged message cannot fabricate a target or dereference stale UI memory.
-        let result =
-            unsafe { PostMessageW(Some(self.hwnd()), self.message, WPARAM(token), LPARAM(0)) };
-        if result.is_err() {
-            self.take(token);
+        let current = state.view.as_ref().ok_or_else(unavailable)?;
+        if state.failed || state.closing || request.resolve(current).is_none() {
+            return Err(unavailable());
         }
-        result
+        if state.pending.len() >= MAX_REQUESTS {
+            return Err(invalid());
+        }
+
+        // SAFETY: PostMessage only queues an opaque token. Hold the mailbox lock
+        // through this asynchronous call so disconnect cannot release or recycle
+        // the HWND between validation and posting. No UI or COM callback runs here.
+        unsafe { PostMessageW(Some(self.hwnd()), self.message, WPARAM(token), LPARAM(0))? };
+        state.sequence = token;
+        state.pending.push_back(request);
+        Ok(())
     }
 
     fn take(&self, token: usize) -> Option<Action> {
@@ -243,24 +319,25 @@ impl Bridge {
             .position(|queued| queued.token == token)?;
         let request = state.pending.remove(position)?;
 
-        request
-            .valid(state.view.as_ref()?)
-            .then_some(request.action)
+        request.resolve(state.view.as_ref()?)
     }
 
     fn fail(&self) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.pending.clear();
-        let live = !state.failed && state.view.is_some();
+        let live = !state.failed && !state.closing && state.view.is_some();
         state.failed = true;
-        drop(state);
 
         if live {
             // SAFETY: The window handles its ordinary close request on the UI thread.
-            // There are no pointer arguments or borrowed state in the posted message.
+            // Keep teardown excluded until PostMessage has consumed the destination.
             let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
     }
+}
+
+fn offscreen(bounds: RECT) -> bool {
+    bounds.right <= bounds.left || bounds.bottom <= bounds.top
 }
 
 fn unavailable() -> Error {
@@ -272,4 +349,11 @@ fn invalid() -> Error {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/automation/desktop.rs"]
+pub(crate) mod desktop;
+
+#[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::with_test_window;

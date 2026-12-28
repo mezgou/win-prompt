@@ -13,11 +13,16 @@ pub(super) struct Viewport {
 }
 
 impl Layout {
-    pub(crate) fn fit(&mut self, max_height: f32, offset: f32) {
+    pub(crate) fn fit(&mut self, max_height: f32, offset: f32, focus: Option<Command>) {
         let total = self.height;
         self.height = total.min(max_height.max(TOP + BOTTOM + 1.0));
         self.viewport.range = (total - self.height).max(0.0);
         self.viewport.offset = offset.clamp(0.0, self.viewport.range);
+
+        // A shorter work area or a new notice can move unchanged focus out of view.
+        if let Some(command) = focus {
+            self.show(command);
+        }
     }
 
     pub(crate) fn scroll(&mut self, amount: f32) -> bool {
@@ -37,7 +42,7 @@ impl Layout {
         self.viewport.offset
     }
 
-    pub(crate) fn show(&mut self, command: Command) {
+    fn show(&mut self, command: Command) {
         let Some(target) = self
             .targets
             .iter()
@@ -45,18 +50,28 @@ impl Layout {
         else {
             return;
         };
-        let row = target.bounds;
-        if row.y < TOP {
-            return;
+        self.viewport.offset = self.reveal_offset(target.bounds);
+    }
+
+    /// Maximum offset and body height. The fixed header and bottom inset
+    /// are excluded from the visible fraction reported by UI Automation.
+    pub(crate) fn viewport(&self) -> Option<(f32, f32)> {
+        self.clip().map(|body| (self.viewport.range, body.h))
+    }
+
+    pub(crate) fn reveal_offset(&self, row: Box2) -> f32 {
+        if row.y < TOP || !self.scrollable() {
+            return self.offset();
         }
 
         let start = row.y - self.offset() - TOP - 4.0;
         let end = row.y + row.h - self.offset() - self.height + BOTTOM + 4.0;
-        if start < 0.0 {
-            self.scroll(start);
-        } else if end > 0.0 {
-            self.scroll(start.min(end));
-        }
+        let amount = if start < 0.0 {
+            start
+        } else {
+            start.min(end.max(0.0))
+        };
+        (self.offset() + amount).clamp(0.0, self.viewport.range)
     }
 
     pub(crate) fn visible(&self, mut bounds: Box2) -> Option<Box2> {
@@ -110,7 +125,7 @@ mod tests {
         state.update(Event::Command(Command::Open), &[]);
         let mut text = Text::new().unwrap();
         let mut layout = Layout::measure(&View::new(&state), &mut text).unwrap();
-        layout.fit(234.0, 0.0);
+        layout.fit(234.0, 0.0, None);
         assert!(layout.scrollable());
         let footer = layout
             .targets
@@ -148,7 +163,7 @@ mod tests {
         }
         let mut text = Text::new().unwrap();
         let mut layout = Layout::measure(&view, &mut text).unwrap();
-        layout.fit(400.0, 0.0);
+        layout.fit(400.0, 0.0, None);
 
         assert_eq!(layout.thumb().unwrap().y, 60.0);
         while layout.scroll(31.5) {

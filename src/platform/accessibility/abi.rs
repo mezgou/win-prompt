@@ -79,17 +79,22 @@ pub(super) fn runtime_id(id: u32) -> Result<*mut SAFEARRAY> {
     unsafe { array(VT_I4, values.each_ref().map(|n| ptr::from_ref(n).cast())) }
 }
 
-pub(super) fn selection(selected: &IRawElementProviderSimple) -> Result<*mut SAFEARRAY> {
+pub(super) fn selection(selected: Option<&IRawElementProviderSimple>) -> Result<*mut SAFEARRAY> {
     // SAFETY: For VT_UNKNOWN the API takes the interface pointer itself and retains it.
     // The provider stays alive for the call, and releasing the array releases its reference.
-    unsafe { array(VT_UNKNOWN, [selected.as_raw().cast_const()]) }
+    unsafe {
+        match selected {
+            Some(provider) => array(VT_UNKNOWN, [provider.as_raw().cast_const()]),
+            None => array(VT_UNKNOWN, []),
+        }
+    }
 }
 
 unsafe fn array<const N: usize>(
     kind: VARENUM,
     values: [*const c_void; N],
 ) -> Result<*mut SAFEARRAY> {
-    // SAFETY: Only fixed one- or two-element vectors are created here. The caller
+    // SAFETY: Only vectors of up to two elements are created here. The caller
     // supplies the matching Automation type. The UIA caller takes the completed array.
     let result = unsafe { SafeArrayCreateVector(kind, 0, N as u32) };
     if result.is_null() {

@@ -235,7 +235,14 @@ impl Layout {
             if !notice.body.is_empty() {
                 y += self.note(text, &notice.body, y, Style::Body, Ink::Secondary)? + 12.0;
             }
-            if let Some((command, label)) = notice.action {
+            // Retry can service both sources. A repeated command would share
+            // one automation ID and trap Tab on the first of two identical stops.
+            if let Some((command, label)) = notice.action
+                && !self
+                    .targets
+                    .iter()
+                    .any(|target| target.command == Some(command))
+            {
                 y += self.action(text, command, label, y, true)?;
             }
             self.height = self.height.max(y + 24.0);
