@@ -517,7 +517,21 @@ impl<'a> Canvas<'a> {
                     ],
                 )
             }
-            Symbol::Lockup | Symbol::Blossom | Symbol::Icon => {
+            Symbol::Icon => {
+                self.images.draw(self.dc, symbol, b)?;
+                if !self.theme.contrast {
+                    // Reinforce the existing silver edge on the black widget.
+                    // Keep the entire stroke inside the original icon bounds.
+                    let rim = b.inset(0.65).rounded(b.w * 0.19);
+                    // SAFETY: Direct2D copies the geometry and uses this target's brush.
+                    unsafe {
+                        self.dc
+                            .DrawRoundedRectangle(&rim, self.solid(0xdce3ee, 0.28), 0.9, None)
+                    };
+                }
+                return Ok(());
+            }
+            Symbol::Lockup | Symbol::Blossom => {
                 return self.images.draw(self.dc, symbol, b);
             }
         };

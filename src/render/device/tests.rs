@@ -78,6 +78,79 @@ fn render_view(device: &ID2D1Device, text: &mut Text, folder: &Path, name: &str,
 }
 
 #[test]
+#[ignore = "measures the application icon in synthetic Direct2D frames"]
+fn app_icon_retains_its_edge_on_black() {
+    use crate::render::layout::{Paint, Symbol};
+
+    let _dispatcher = Dispatcher::new().unwrap();
+    let (_gpu, device) = graphics().unwrap();
+    let mut text = Text::new().unwrap();
+    let mut state = AppState::default();
+    let mut faintest = u8::MAX;
+
+    for expanded in [false, true] {
+        if expanded {
+            state.update(Event::Command(Command::Open), &[]);
+        }
+        let view = View::new(&state);
+        let mut layout = Layout::measure(&view, &mut text).unwrap();
+        layout.fit(480.0, 0.0, None);
+        let icon = layout
+            .elements
+            .iter()
+            .find(|e| matches!(e.paint, Paint::Symbol(Symbol::Icon)))
+            .expect("disconnected identity")
+            .bounds;
+
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let size = (
+                (scale * layout.width).ceil() as i32,
+                (scale * layout.height).ceil() as i32,
+            );
+            let pixels = draw(
+                &device,
+                &Frame {
+                    layout: &layout,
+                    size,
+                    scale,
+                    hover: None,
+                    pressed: None,
+                    focus: None,
+                },
+            )
+            .unwrap();
+            let level = |x: f32, y: f32| {
+                let column = ((icon.x + x) * scale).floor() as i32;
+                let row = ((icon.y + y) * scale).floor() as i32;
+                pixels[(3 * (row * size.0 + column) + 1) as usize]
+            };
+
+            // Sample each side across two DIP, allowing for subpixel placement.
+            let mut rim = [0; 4];
+            for step in 0..8 {
+                let d = step as f32 * 0.25 + 0.125;
+                let mid = icon.w / 2.0;
+                let samples = [
+                    level(mid, d),
+                    level(mid, icon.h - d),
+                    level(d, mid),
+                    level(icon.w - d, mid),
+                ];
+                for (peak, sample) in rim.iter_mut().zip(samples) {
+                    *peak = (*peak).max(sample);
+                }
+            }
+            println!("expanded={expanded} scale={scale} rim={rim:?}");
+            faintest = faintest.min(*rim.iter().min().unwrap());
+            assert!(level(icon.w * 0.28, icon.h * 0.35) > 200);
+            assert!(level(-1.0, icon.h / 2.0) < 20);
+        }
+    }
+
+    assert!(faintest >= 42, "a side disappeared on black ({faintest})");
+}
+
+#[test]
 #[ignore = "writes synthetic consent and account images to target/review"]
 fn draw_account_states() {
     use crate::app::connection::Location;
