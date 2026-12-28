@@ -199,15 +199,14 @@ impl Workers {
                 return events;
             };
             match reply {
-                Reply::Account(request, result) => {
-                    if self
-                        .active
-                        .as_ref()
-                        .is_some_and(|(active, _)| *active == request)
-                    {
-                        self.active = None;
+                Reply::Account(request, mut read) => {
+                    let finished = self.active.take_if(|(active, _)| *active == request);
+                    // A grant can be revoked while a reply waits ahead of the
+                    // settings notification. Keep only the server retry delay.
+                    if finished.is_some_and(|(_, cancel)| cancel.load(Ordering::Acquire)) {
+                        read.result = Err(Failure::Cancelled);
                     }
-                    events.push(Event::Observed(request, result));
+                    events.push(Event::Observed(request, read));
                 }
                 Reply::SyncStopped => {
                     self.queries = None;

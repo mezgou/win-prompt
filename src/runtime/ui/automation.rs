@@ -143,13 +143,16 @@ mod tests {
     use windows::core::Result;
 
     use super::*;
+    use crate::account_fixture::{BINDING, USER, begin, snapshot};
     use crate::app::connection::Location;
     use crate::app::history::Folder;
     use crate::app::preferences::{Operation, Outcome, Registration};
     use crate::app::{AppState, Binding, Page, Preferences};
+    use crate::domain::account::{AccountRead, Failure};
     use crate::platform::accessibility::desktop;
     use crate::render::Text;
     use crate::runtime::ui::{fit_view, visible_command};
+    use crate::storage::settings;
 
     fn loaded(prefs: Preferences) -> AppState {
         let mut state = AppState::default();
@@ -159,6 +162,77 @@ mod tests {
             &[],
         );
         state
+    }
+
+    #[test]
+    fn a_workspace_switch_retires_the_previous_quota_from_tray_and_automation() -> Result<()> {
+        const FIRST: &str = "private-workspace-one";
+        const SECOND: &str = "private-workspace-two";
+        const BUCKET: &str = "First workspace allowance";
+
+        desktop::create(|_| {
+            let mut state = loaded(Preferences {
+                account: Some(BINDING),
+                ..Default::default()
+            });
+            let saved = settings::encode(&state.prefs).unwrap();
+            let mut text = Text::new()?;
+            let mut observe = |state: &mut AppState, read: AccountRead| -> Result<_> {
+                let request = begin(state);
+                let diagnostic = format!("{read:?}");
+                state.update(Event::Observed(request, read), &[]);
+                assert_eq!(settings::encode(&state.prefs).unwrap(), saved);
+                assert!(state.pending().is_none());
+
+                let view = View::new(state);
+                let tray = view.description();
+                let layout = Layout::measure(&view, &mut text)?;
+                let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
+                let open = identifier(Some(Command::Open), 0);
+                let button = tree.items.iter().find(|item| item.id == open).unwrap();
+                assert_eq!(button.description, tray);
+                for private in [USER, FIRST, SECOND] {
+                    assert!(!tray.contains(private));
+                    assert!(!tree_contains(&tree, private));
+                    assert!(!diagnostic.contains(private));
+                }
+                for measurement in [BUCKET, "Unfamiliar plan", "74"] {
+                    assert!(!diagnostic.contains(measurement));
+                }
+                Ok((tray, tree))
+            };
+
+            let mut first = snapshot(FIRST);
+            let bucket = &mut first.limits.as_mut().unwrap().buckets[0];
+            bucket.name = Some(BUCKET.into());
+            bucket.spend_control_reached = Some(true);
+            let (tray, tree) = observe(&mut state, Ok(first).into())?;
+            assert!(tray.contains(BUCKET));
+            assert!(tree_contains(&tree, BUCKET));
+            assert!(tray.contains("74 percent remaining"));
+            assert!(tree.status.unwrap().contains("Spending limit reached"));
+
+            // Same user and plan, but a failed read in another workspace cannot
+            // borrow even a stale value from the first one.
+            state.update(Event::Command(Command::Refresh), &[]);
+            let mut next = snapshot(SECOND);
+            next.limits = Err(Failure::Service);
+            let (tray, tree) = observe(&mut state, Ok(next.clone()).into())?;
+            assert_eq!(state.connection.account.snapshot(), Some(&next));
+            for old in [BUCKET, "74 percent remaining", "Spending limit reached"] {
+                assert!(!tray.contains(old));
+                assert!(!tree_contains(&tree, old));
+            }
+            Ok(())
+        })
+    }
+
+    fn tree_contains(tree: &Tree, value: &str) -> bool {
+        tree.status.as_ref().is_some_and(|s| s.contains(value))
+            || tree
+                .items
+                .iter()
+                .any(|item| item.name.contains(value) || item.description.contains(value))
     }
 
     #[test]

@@ -420,9 +420,21 @@ fn unverified_read_or_sign_out_clears_all_account_data() {
     assert_eq!(account.failure(), Some(Failure::TimedOut));
     assert!(account.next(at(10)).is_some_and(|delay| !delay.is_zero()));
 
+    // Sign-out can be the first indication of an expired session, while a
+    // quota is visible and the user is waiting for account activity.
     account.manual(Action::Refresh, at(7));
-    let logout = start(&mut account, at(7));
-    account.finish(logout, Ok(status(AccountKind::SignedOut)), at(8));
+    let recovery = start(&mut account, at(7));
+    let mut recovered = timed(10);
+    recovered.activity = Some(Ok(Activity::default()));
+    assert!(account.finish(recovery, Ok(recovered), at(8)));
+
+    let logout = start(&mut account, at(10));
+    account.manual(Action::Activity, at(10));
+    let signed_out = status(AccountKind::SignedOut);
+    account.finish(logout, Ok(signed_out.clone()), at(11));
+    assert_eq!(account.snapshot(), Some(&signed_out));
+    assert_eq!(account.activity_success(), None);
+    assert!(!account.stale());
     assert_eq!(account.suppression(), Some(Suppression::SignInRequired));
     assert_eq!(account.next(at(10_000)), None);
 }

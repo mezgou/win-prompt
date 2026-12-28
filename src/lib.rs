@@ -10,6 +10,10 @@ mod storage;
 mod usage;
 
 #[cfg(test)]
+#[path = "../tests/support/account_fixture.rs"]
+mod account_fixture;
+
+#[cfg(test)]
 #[path = "../tests/support/history.rs"]
 mod history_fixture;
 

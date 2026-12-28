@@ -228,29 +228,8 @@ fn a_missing_account_never_authorizes_a_login_request() {
     assert_eq!(result.result, Err(Failure::Protocol));
 }
 
-#[test]
-fn a_missing_account_invalidates_the_entire_recheck() {
-    let mut peer = Peer::authenticated();
-    peer.reply(4, json!({"rateLimits":{"primary":{"usedPercent":26}}}));
-    peer.reply(5, json!({"requiresOpenaiAuth":true}));
-
-    assert_eq!(peer.refresh(), Err(Failure::Protocol));
-
-    let mut peer = signing_in();
-    peer.push(
-        json!({"method":"account/login/completed","params":{"loginId":"pending","success":true}}),
-    );
-    peer.reply(5, json!({"requiresOpenaiAuth":true}));
-
-    let result = read(&mut peer, Path::new(HOME), Action::SignIn, |_| Ok(()));
-
-    assert_eq!(result.result, Err(Failure::Protocol));
-    assert_eq!(peer.sent.len(), 6);
-}
-
-#[test]
-fn a_conflicting_owner_never_authorizes_a_login_request() {
-    for invalid in [
+fn contradictory_accounts() -> [Value; 4] {
+    [
         json!({"account":null,"requiresOpenaiAuth":true,"workspaceRouting":["alpha"]}),
         json!({"account":null,"requiresOpenaiAuth":true,"userId":" "}),
         json!({"account":null,"requiresOpenaiAuth":true,"userId":"one"}),
@@ -258,7 +237,35 @@ fn a_conflicting_owner_never_authorizes_a_login_request() {
             "account":null, "requiresOpenaiAuth":true,
             "workspaceRouting":{"chatgptAccountId":"alpha"},
         }),
-    ] {
+    ]
+}
+
+#[test]
+fn missing_or_contradictory_accounts_invalidate_quota_and_login_rechecks() {
+    let missing = json!({"requiresOpenaiAuth":true});
+    for incomplete in std::iter::once(missing).chain(contradictory_accounts()) {
+        let mut peer = Peer::authenticated();
+        peer.reply(4, json!({"rateLimits":{"primary":{"usedPercent":26}}}));
+        peer.reply(5, incomplete.clone());
+
+        assert_eq!(peer.refresh(), Err(Failure::Protocol));
+
+        let mut peer = signing_in();
+        peer.push(json!({
+            "method":"account/login/completed","params":{"loginId":"pending","success":true}
+        }));
+        peer.reply(5, incomplete);
+
+        let result = read(&mut peer, Path::new(HOME), Action::SignIn, |_| Ok(()));
+
+        assert_eq!(result.result, Err(Failure::Protocol));
+        assert_eq!(peer.sent.len(), 6);
+    }
+}
+
+#[test]
+fn a_conflicting_owner_never_authorizes_a_login_request() {
+    for invalid in contradictory_accounts() {
         let mut peer = Peer::connected();
         peer.reply(3, invalid);
 
@@ -469,6 +476,54 @@ fn missing_activity_method_keeps_verified_limits() {
     ));
     let limits = snapshot.limits.unwrap();
     assert_eq!(limits.buckets[0].windows[0].remaining, Some(74));
+}
+
+#[test]
+fn missing_limits_method_keeps_activity_without_reusing_an_old_quota() {
+    use crate::account_fixture::{USER, snapshot};
+    use crate::app::schedule::{Account, Now};
+
+    let now = Now {
+        unix: 1,
+        elapsed: Duration::from_secs(1),
+    };
+    let mut state = Account::default();
+    state.connect(now);
+    state.visible(true, now);
+    let initial = state.due(now).unwrap();
+    state.started(initial, now);
+    let previous = snapshot("alpha");
+    assert!(state.finish(initial, Ok(previous.clone()), now));
+
+    let mut owner = scoped_account("alpha");
+    owner["userId"] = json!(USER);
+    let mut peer = Peer::connected();
+    peer.reply(3, owner.clone());
+    peer.failure(4, -32601, Value::Null);
+    peer.reply(5, json!({"summary":{"lifetimeTokens":81234}}));
+    peer.reply(6, owner);
+    state.manual(Action::Activity, now);
+    let request = state.due(now).unwrap();
+    state.started(request, now);
+    let reply = read(
+        &mut peer,
+        Path::new(HOME),
+        request.action,
+        |_| unreachable!(),
+    );
+    assert!(state.finish(request, reply, now));
+
+    let current = state.snapshot().unwrap();
+    assert!(current.identity.same_scope(&previous.identity));
+    assert_eq!(
+        current.limits.as_ref().err(),
+        Some(&Failure::UnsupportedVersion)
+    );
+    assert!(!state.stale());
+    assert_eq!(state.last_success(), None);
+    let activity = current.activity.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(activity.lifetime_tokens, Some(81234));
+    assert_eq!(state.activity_success(), Some(now.unix));
 }
 
 #[test]

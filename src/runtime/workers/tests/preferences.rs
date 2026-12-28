@@ -3,6 +3,7 @@
 use std::os::windows::fs::OpenOptionsExt;
 
 use super::*;
+use crate::account_fixture::snapshot;
 use crate::app::preferences::Registration::{Absent, Disabled, Enabled, Foreign, Unreadable};
 use crate::app::preferences::StartupAction::{Check, Disable, Enable};
 use crate::app::preferences::StartupResult::{Applied, Denied, Observed};
@@ -321,26 +322,51 @@ fn conflicts_cancel_account_work_even_when_the_ui_is_not_draining() {
         // Hold the real query queue without starting Codex or consulting the user's profile.
         let (queries, held) = mailbox::channel(mailbox::COMMANDS).unwrap();
         workers.queries = Some(queries);
-        let request = state.connection.account.due(state.clock.now).unwrap();
         let binding = state.connection.bound.unwrap();
-        assert!(workers.begin(request, binding));
-        let query = held.try_recv().unwrap();
-        state.update(Event::Started(request), &[]);
+        let start = |state: &mut AppState, workers: &mut Workers| {
+            let request = state.connection.account.due(state.clock.now).unwrap();
+            assert!(workers.begin(request, binding));
+            state.update(Event::Started(request), &[]);
+            held.try_recv().unwrap()
+        };
+
+        let first = start(&mut state, &mut workers);
         state.update(Event::Command(Command::Lock), &[]);
         round_trip(&mut state, &mut workers);
-        assert!(!query.cancel.load(Ordering::Acquire));
+        assert!(!first.cancel.load(Ordering::Acquire));
+        let current = snapshot("current-workspace");
+        let reply = Reply::Account(first.request, Ok(current.clone()).into());
+        assert!(workers.out.complete(reply));
+        round_trip(&mut state, &mut workers);
+        assert_eq!(state.connection.account.snapshot(), Some(&current));
 
+        state.update(Event::Command(Command::Refresh), &[]);
+        let query = start(&mut state, &mut workers);
         replace_bytes(&directory, NEWER);
         let changed = next_reply(&workers);
         assert!(matches!(changed, Reply::SettingsChanged(_)));
-        let cancelled = query.cancel.load(Ordering::Acquire);
-        workers.active = None;
-        let restarted = workers.begin(request, binding);
+        assert!(query.cancel.load(Ordering::Acquire));
+
+        // The Codex worker can finish just before revocation. Deliver that reply
+        // first, while the reducer still knows only the original settings.
+        let delay = Duration::from_secs(600);
+        let read = AccountRead {
+            result: Ok(snapshot("revoked-workspace")),
+            retry_after: Some(delay),
+        };
+        assert!(workers.out.complete(Reply::Account(query.request, read)));
+        round_trip(&mut state, &mut workers);
+        assert!(workers.idle());
+        assert_eq!(state.connection.bound, Some(binding));
+        assert!(state.connection.account.snapshot().is_none());
+        assert_eq!(state.connection.account.failure(), Some(Failure::Cancelled));
+        assert_eq!(state.connection.account.retry_deadline(), Some(delay));
+
+        let restarted = workers.begin(query.request, binding);
         assert!(workers.out.complete(changed));
         round_trip(&mut state, &mut workers);
         stop(workers);
 
-        assert!(cancelled);
         assert!(!restarted);
         assert_eq!(state.persistence.problem, Some(Problem::Changed));
         assert!(state.connection.account.active().is_none());
