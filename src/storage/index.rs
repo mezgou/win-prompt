@@ -6,10 +6,10 @@ mod version;
 mod write;
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, Error, ErrorCode, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, Error, ErrorCode, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::domain::usage::{Checkpoint, Digest, HistoryError, ScanState, Stamp};
 
@@ -175,6 +175,13 @@ impl Index {
 
         Ok(())
     }
+}
+
+/// Keep the synchronous flush visible to the worker's batch estimate.
+fn timed_commit(tx: Transaction<'_>) -> Result<Duration, HistoryError> {
+    let start = Instant::now();
+    tx.commit()?;
+    Ok(start.elapsed())
 }
 
 fn connect(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {

@@ -436,7 +436,7 @@ impl History {
     ) -> Result<(), HistoryError> {
         let start = Instant::now();
         self.validate_home()?;
-        let limit = self.import_budget.rows(self.queue.live_waiting());
+        let limit = self.import_budget.rows(live || self.queue.live_waiting());
         let (next, batch) = match task.reader.slice(&self.keys, limit, cancelled) {
             Ok(Some(slice)) => slice,
             Ok(None) => {
@@ -479,7 +479,8 @@ impl History {
 
         // Short live appends and sparse slices cannot predict the cost of a full batch.
         if batch.facts.len() == limit {
-            self.import_budget.completed(limit, start.elapsed());
+            self.import_budget
+                .completed(limit, start.elapsed(), delta.commit_time);
         }
 
         self.refresh_gaps |= delta.gaps_changed;
@@ -515,7 +516,8 @@ impl History {
                 .index
                 .prune(self.calendar.cutoff_ms - RETENTION_MS, complete, limit)?;
             if page.full_fact_page {
-                self.prune_budget.completed(limit, start.elapsed());
+                self.prune_budget
+                    .completed(limit, start.elapsed(), page.commit_time);
             }
             self.prune = page.more;
             self.corrected |= page.promoted;
