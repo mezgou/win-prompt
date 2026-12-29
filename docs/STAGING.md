@@ -1,6 +1,6 @@
 # Stage the Windows x64 beta for review
 
-Use the [installation and recovery guide](DISTRIBUTION.md) for the target machines. This procedure prepares a private review folder. Public distribution still needs owner decisions and [clean VM evidence](https://github.com/mezgou/win-prompt/issues/11).
+Use the [installation and recovery guide](DISTRIBUTION.md) for the target machines. This procedure prepares a private review folder for the [local package rehearsal](verification/portable.md). Clean installation and owner approval remain separate [release checks](ROADMAP.md#stable-release-checklist).
 
 ## Build and inspect one image
 
