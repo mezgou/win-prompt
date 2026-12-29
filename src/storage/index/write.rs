@@ -1,10 +1,12 @@
 //! Acknowledged facts, gaps and next safe checkpoint always share one transaction.
 
+use std::time::Duration;
+
 use rusqlite::{Transaction, params};
 
 use super::prune::{promote, retained};
 use super::query::StoredFact;
-use super::{DAY_MS, Index, lookup, validate_meta};
+use super::{DAY_MS, Index, lookup, timed_commit, validate_meta};
 use crate::domain::usage::{
     Batch, Checkpoint, Digest, Fact, Gap, HistoryError, RETENTION_MS, ScanState,
 };
@@ -22,6 +24,7 @@ pub(crate) struct Delta {
     pub(crate) added: Vec<Fact>,
     pub(crate) corrected: bool,
     pub(crate) gaps_changed: bool,
+    pub(crate) commit_time: Duration,
 }
 
 impl Index {
@@ -48,7 +51,7 @@ impl Index {
             return Ok(None);
         }
 
-        tx.commit()?;
+        delta.commit_time = timed_commit(tx)?;
         Ok(Some(delta))
     }
 }

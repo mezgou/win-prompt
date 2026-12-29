@@ -557,29 +557,59 @@ fn revoked_scope_and_other_files_cannot_enter_the_index() {
     );
 }
 
+// Reach both batch floors without relying on the speed of the test disk.
+fn stalled_budget() -> WriteBudget {
+    let mut budget = WriteBudget::new();
+    budget.completed(MAX_RECORDS, Duration::MAX, Duration::ZERO);
+    budget.completed(MAX_RECORDS / 2, Duration::MAX, Duration::ZERO);
+    budget
+}
+
 #[test]
 fn write_budget_smooths_stalls_and_reserves_shorter_batches_for_waiting_files() {
     let mut budget = WriteBudget::new();
     assert_eq!(budget.rows(false), MAX_RECORDS);
 
-    budget.completed(MAX_RECORDS, SLICE * 2);
+    budget.completed(MAX_RECORDS, SLICE * 2, Duration::ZERO);
     assert_eq!(budget.rows(false), MAX_RECORDS * 3 / 4);
-    budget.completed(budget.rows(false), Duration::MAX);
+    budget.completed(budget.rows(false), Duration::MAX, Duration::ZERO);
     assert_eq!(budget.rows(false), MAX_RECORDS / 2);
-    budget.completed(budget.rows(true), Duration::MAX);
+    budget.completed(budget.rows(true), Duration::MAX, Duration::ZERO);
     assert_eq!(budget.rows(true), MAX_RECORDS / 4);
 
     for _ in 0..10 {
-        budget.completed(budget.rows(true), Duration::ZERO);
+        budget.completed(budget.rows(true), Duration::ZERO, Duration::ZERO);
     }
     assert_eq!(budget.rows(true), MAX_RECORDS);
+}
+
+#[test]
+fn quiet_writes_keep_a_separate_limit_for_the_next_live_append() {
+    let mut budget = WriteBudget::new();
+
+    // Five milliseconds of preparation and a ten-millisecond commit leave
+    // room to amortize the flush only when no live write is waiting.
+    budget.completed(MAX_RECORDS, SLICE + SLICE / 2, SLICE);
+    assert_eq!(budget.rows(true), MAX_RECORDS * 3 / 4);
+    assert_eq!(budget.rows(false), MAX_RECORDS);
+
+    budget.completed(MAX_RECORDS, SLICE * 2, SLICE);
+    assert!(budget.rows(false) > budget.rows(true));
+    assert!(budget.rows(false) < MAX_RECORDS);
+
+    // Slow commits still reduce quiet work even if preparing it was cheap.
+    let mut budget = WriteBudget::new();
+    budget.completed(MAX_RECORDS, SLICE * 2, SLICE * 2);
+    assert_eq!(budget.rows(false), MAX_RECORDS * 3 / 4);
 }
 
 #[test]
 fn a_shortened_import_commits_only_the_prefix_and_recovers_gaps_on_restart() {
     let files = Files::new();
     let mut history = files.open();
-    history.import_budget.completed(MAX_RECORDS, SLICE * 4);
+    history
+        .import_budget
+        .completed(MAX_RECORDS, SLICE * 4, Duration::ZERO);
     let limit = history.import_budget.rows(false);
     let prefix: String = (0..limit).map(record).collect();
     let invalid = record(limit).replace(":4000,", ":-1,");
@@ -1397,10 +1427,20 @@ fn two_long_reads_leave_room_for_a_third_file() {
         .with_file_name(NAME.replace("01-00-00", "01-00-02"));
     let content: String = (5000..9096).map(record).collect();
     fs::write(&second, content).unwrap();
+
+    // Once selected, the live reader is no longer in the queue. It must
+    // still use the shorter limit even before the third file arrives.
+    history.import_budget = stalled_budget();
+    let limit = history.import_budget.rows(true);
+    let before = history.snapshot()[0].totals.unwrap().tokens;
+
     history.changed(&second);
     for _ in 0..2 {
         history.step(now(), || false).unwrap();
     }
+    let added = history.snapshot()[0].totals.unwrap().tokens - before;
+    assert!((1..=limit as u64 * 14_600).contains(&added));
+
     admit_small_file(&mut history, &files);
 
     assert_eq!(total(&mut history).tokens, 8193 * 14_600 + 1);
@@ -1640,11 +1680,7 @@ fn continuous_notifications_do_not_block_retention_after_inventory() {
     let later = "2027-03-01T00:00:00Z".parse().unwrap();
     history.set_calendar(later, TimeZone::UTC).unwrap();
     let later = advance_hold(&mut history, later);
-    // Simulate slow earlier transactions without depending on the test disk.
-    history.prune_budget.completed(MAX_RECORDS, Duration::MAX);
-    history
-        .prune_budget
-        .completed(MAX_RECORDS / 2, Duration::MAX);
+    history.prune_budget = stalled_budget();
     let index = rusqlite::Connection::open(&files.database).unwrap();
     let count = |sql| {
         index

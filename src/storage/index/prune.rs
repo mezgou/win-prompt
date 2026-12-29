@@ -1,14 +1,17 @@
 //! Bound a retention pass by all changed rows, including children of foreign keys.
 
+use std::time::Duration;
+
 use rusqlite::{Transaction, params};
 
-use super::{DAY_MS, Index, PAGE, validate_meta};
+use super::{DAY_MS, Index, PAGE, timed_commit, validate_meta};
 use crate::domain::usage::{Digest, HistoryError, RETENTION_MS};
 
 pub(crate) struct Pruning {
     pub(crate) more: bool,
     pub(crate) promoted: bool,
     pub(crate) full_fact_page: bool,
+    pub(crate) commit_time: Duration,
 }
 
 impl Index {
@@ -27,6 +30,7 @@ impl Index {
                 more: true,
                 promoted: false,
                 full_fact_page: false,
+                commit_time: Duration::ZERO,
             });
         }
 
@@ -54,12 +58,13 @@ impl Index {
         if complete && left > 0 {
             expire_sources(&tx, before, &mut left)?;
         }
-        tx.commit()?;
+        let commit_time = timed_commit(tx)?;
 
         Ok(Pruning {
             more: left == 0,
             promoted,
             full_fact_page,
+            commit_time,
         })
     }
 }

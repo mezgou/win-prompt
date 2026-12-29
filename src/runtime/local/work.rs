@@ -13,31 +13,45 @@ use crate::usage::reader::{MAX_RECORDS, Reader, SLICE};
 
 const MAX_HINTS: usize = 128;
 
-/// Estimate how many rows the worker can finish in one slice, including the
-/// synchronous commit. A slow flush can only influence subsequent batches.
-pub(super) struct WriteBudget(usize);
+/// Keep a short batch ready even after a long stretch of quiet backfill.
+pub(super) struct WriteBudget {
+    live: usize,
+    quiet: usize,
+}
 
 impl WriteBudget {
     pub(super) fn new() -> Self {
-        Self(MAX_RECORDS)
+        Self {
+            live: MAX_RECORDS,
+            quiet: MAX_RECORDS,
+        }
     }
 
     pub(super) fn rows(&self, live_waiting: bool) -> usize {
-        // Each split repeats the rollback journal and durable flushes. Limit
-        // that cost to two batches per 256 rows unless a live file is waiting.
-        let minimum = if live_waiting {
-            MAX_RECORDS / 4
+        // Limit quiet work to two transactions per 256 rows unless the
+        // reader hits another bound. Allow shorter batches for live files.
+        if live_waiting {
+            self.live.max(MAX_RECORDS / 4)
         } else {
-            MAX_RECORDS / 2
-        };
-        self.0.max(minimum)
+            self.quiet.max(MAX_RECORDS / 2)
+        }
     }
 
-    pub(super) fn completed(&mut self, rows: usize, elapsed: Duration) {
-        // Average with the last batch so a single stall cannot collapse the limit.
-        let estimate = rows as u128 * SLICE.as_micros() / elapsed.as_micros().max(1);
-        let target = estimate.min(MAX_RECORDS as u128) as usize;
-        self.0 = (rows + target).div_ceil(2);
+    pub(super) fn completed(&mut self, rows: usize, elapsed: Duration, commit: Duration) {
+        let next = |previous: usize, cost: Duration| {
+            let estimate = rows as u128 * SLICE.as_micros() / cost.as_micros().max(1);
+            let target = estimate.min(MAX_RECORDS as u128) as usize;
+            (previous + target).div_ceil(2)
+        };
+
+        // Approximate the fixed journal and flush cost as half a commit.
+        // Reserve it for the next live write. Splitting quiet work repeats
+        // that cost, but a slow commit alone must still shrink the batch.
+        let flush = commit / 2;
+        let live_cost = elapsed.saturating_add(flush);
+        let quiet_cost = elapsed.saturating_sub(flush).max(commit);
+        self.live = next(self.rows(true), live_cost);
+        self.quiet = next(self.rows(false), quiet_cost);
     }
 }
 
