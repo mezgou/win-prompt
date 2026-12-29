@@ -26,7 +26,12 @@ fn moving_clip_keeps_the_larger_surface_until_the_transition_finishes() -> Resul
     let mut motion = Motion::default();
     motion.change_form(Duration::ZERO, expanded, &compact, false, (true, false));
     for elapsed in [0, 30, 60, 90, 120, 160, 180] {
-        motion.sample(Duration::from_millis(elapsed), true, None, None);
+        motion.sample(
+            Duration::from_millis(elapsed),
+            Some(Duration::from_millis(16)),
+            None,
+            None,
+        );
         let shape = motion.shape(&compact);
         let size = (shape.width.round() as i32, shape.height.round() as i32);
         let frame = Frame {

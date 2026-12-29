@@ -222,7 +222,12 @@ fn form_fades_inside_the_visible_clip() {
         (180, 225..=255),
         (220, 225..=255),
     ] {
-        motion.sample(Duration::from_millis(time), true, None, None);
+        motion.sample(
+            Duration::from_millis(time),
+            Some(Duration::from_millis(16)),
+            None,
+            None,
+        );
         let shape = motion.shape(&expanded);
         let size = (
             (shape.width * 1.5).round() as i32,

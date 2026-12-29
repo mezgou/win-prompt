@@ -10,7 +10,6 @@ use crate::app::Command;
 
 const WASH: Duration = Duration::from_millis(80);
 const PERIOD: Duration = Duration::from_millis(140);
-const STEP: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Copy)]
 struct Timing {
@@ -27,9 +26,29 @@ impl Timing {
         elapsed.as_secs_f32() / self.length.as_secs_f32()
     }
 
-    fn wake(self, now: Duration) -> Option<Duration> {
-        let remaining = (self.start + self.length).saturating_sub(now);
-        (!remaining.is_zero()).then(|| now + remaining.min(STEP))
+    fn end(self) -> Duration {
+        self.start.saturating_add(self.length)
+    }
+
+    fn wake(self, now: Duration, interval: Duration) -> Option<Duration> {
+        let end = self.end();
+        if now >= end {
+            return None;
+        }
+
+        // Stay on the transition's original cadence. Count a late sample
+        // against the nearest slot instead of replaying missed frames.
+        let half = interval / 2;
+        let elapsed = now.saturating_sub(self.start);
+        let slot = (elapsed + half).as_nanos() / interval.as_nanos();
+        // Even at 1 ns per slot, the longest curve has only 220 million slots.
+        let next = self.start.saturating_add(interval * (slot as u32 + 1));
+        // A final fraction of a frame needs only the exact endpoint.
+        Some(if next.saturating_add(half) >= end {
+            end
+        } else {
+            next
+        })
     }
 }
 
@@ -122,8 +141,8 @@ impl Motion {
             return;
         }
 
-        let from = self.period.as_ref().map_or(old, |p| p.position(now));
-        self.period = Some(Selector {
+        let from = self.period.as_ref().map_or(old, |p| p.position(self.now));
+        self.period = (from != to).then_some(Selector {
             timing: Timing {
                 start: now,
                 length: PERIOD,
@@ -133,20 +152,23 @@ impl Motion {
         });
     }
 
+    /// A missing display interval requests immediate, reduced-motion feedback.
     pub(crate) fn sample(
         &mut self,
         now: Duration,
-        enabled: bool,
+        interval: Option<Duration>,
         hover: Option<Command>,
         pressed: Option<Command>,
     ) {
-        self.now = now;
-        if !enabled {
+        let interval = interval.filter(|step| !step.is_zero());
+        let length = if interval.is_some() {
+            WASH
+        } else {
             self.form = None;
             self.period = None;
             self.fills.clear();
-        }
-        let length = if enabled { WASH } else { Duration::ZERO };
+            Duration::ZERO
+        };
         let target = |command| {
             if hover != Some(command) {
                 0.0
@@ -170,34 +192,37 @@ impl Motion {
         for fill in &mut self.fills {
             let to = target(fill.command);
             if to != fill.to {
-                fill.from = fill.alpha(now);
+                fill.from = fill.alpha(self.now);
                 fill.to = to;
+                let length = if fill.from == to {
+                    Duration::ZERO
+                } else {
+                    length
+                };
                 fill.timing = Timing { start: now, length };
             }
         }
-        self.fills
-            .retain(|f| f.to > 0.0 || f.timing.wake(now).is_some());
-        if self
-            .period
-            .as_ref()
-            .is_some_and(|p| p.timing.wake(now).is_none())
-        {
+        self.now = now;
+        self.fills.retain(|f| f.to > 0.0 || now < f.timing.end());
+        if self.period.as_ref().is_some_and(|p| now >= p.timing.end()) {
             self.period = None;
         }
         if self
             .form
             .as_ref()
-            .is_some_and(|form| form.timing.wake(now).is_none())
+            .is_some_and(|form| now >= form.timing.end())
         {
             self.form = None;
         }
-        self.wake = self
-            .fills
-            .iter()
-            .filter_map(|f| f.timing.wake(now))
-            .chain(self.period.as_ref().and_then(|p| p.timing.wake(now)))
-            .chain(self.form.as_ref().and_then(|f| f.timing.wake(now)))
-            .min();
+        self.wake = interval.and_then(|step| {
+            self.fills
+                .iter()
+                .map(|fill| fill.timing)
+                .chain(self.period.as_ref().map(|p| p.timing))
+                .chain(self.form.as_ref().map(|f| f.timing))
+                .filter_map(|timing| timing.wake(now, step))
+                .min()
+        });
     }
 
     pub(super) fn highlight(&self, command: Command) -> f32 {

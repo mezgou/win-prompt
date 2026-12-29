@@ -1,13 +1,15 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
+    DEVMODEW, DM_DISPLAYFREQUENCY, ENUM_CURRENT_SETTINGS, EnumDisplayMonitors,
+    EnumDisplaySettingsW, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
     MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{SM_CXDRAG, SM_CYDRAG};
-use windows::core::BOOL;
+use windows::core::{BOOL, HSTRING};
 
 use crate::app::presentation::Anchor;
 
@@ -84,6 +86,27 @@ impl Monitor {
 
     pub(crate) fn scale(&self) -> f32 {
         self.dpi as f32 / 96.0
+    }
+
+    pub(crate) fn frame_interval(&self) -> Duration {
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        let name = HSTRING::from(self.name.as_str());
+        // SAFETY: The monitor name and sized output live through the synchronous
+        // query. No driver-specific storage is requested.
+        let read = unsafe { EnumDisplaySettingsW(&name, ENUM_CURRENT_SETTINGS, &mut mode) };
+        let hz = if read.as_bool()
+            && mode.dmFields.contains(DM_DISPLAYFREQUENCY)
+            && mode.dmDisplayFrequency > 1
+        {
+            mode.dmDisplayFrequency
+        } else {
+            // Some drivers report only the default mode, without a frequency.
+            60
+        };
+        Duration::from_secs_f64(1.0 / f64::from(hz))
     }
 
     pub(crate) fn place(&self, anchor: &Anchor, width: f32, height: f32) -> RECT {

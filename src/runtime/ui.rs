@@ -36,6 +36,7 @@ pub(super) struct Ui {
     start: Instant,
     zone: TimeZone,
     monitor: Monitor,
+    frame_interval: Duration,
     display: Display,
     bounds: RECT,
     layout: Layout,
@@ -75,6 +76,7 @@ impl Ui {
             state,
             start: Instant::now(),
             zone: system_zone(),
+            frame_interval: monitor.frame_interval(),
             monitor,
             display: Display::read(),
             bounds: RECT::default(),
@@ -119,7 +121,7 @@ impl Ui {
                     if self.state.settled() && workers.shutdown() {
                         return Ok(());
                     }
-                    self.host.next(Some(workers.signal()), None)?;
+                    self.host.next(Some(workers.signal()), None, None)?;
                     continue;
                 }
             }
@@ -140,15 +142,11 @@ impl Ui {
             }
             self.review_consent();
 
-            let timeout = workers
-                .as_ref()
-                .and_then(|workers| self.deadline(workers))
-                .into_iter()
-                .chain(self.motion.delay(self.start.elapsed()))
-                .min();
-            let event = self
-                .host
-                .next(workers.as_ref().map(Workers::signal), timeout)?;
+            let event = self.host.next(
+                workers.as_ref().map(Workers::signal),
+                workers.as_ref().and_then(|workers| self.deadline(workers)),
+                self.motion.delay(self.start.elapsed()),
+            )?;
             if self.handle(event) == Effect::Exit {
                 self.dismiss_review();
                 self.host.hide();
@@ -483,6 +481,7 @@ impl Ui {
 
     fn resolve_monitor(&mut self) {
         if let Some(monitor) = Monitor::resolve(&self.state.prefs.anchor) {
+            self.frame_interval = monitor.frame_interval();
             self.monitor = monitor;
         }
     }
@@ -508,6 +507,7 @@ impl Ui {
         } else {
             self.cancel();
         }
+        self.frame_interval = self.monitor.frame_interval();
         self.retry();
         self.resample();
     }
@@ -729,6 +729,9 @@ impl Ui {
             return false;
         };
         self.paint |= self.pressed.take().is_some();
+        if !self.monitor.same_device(&monitor) {
+            self.frame_interval = monitor.frame_interval();
+        }
         self.monitor = monitor;
         true
     }
@@ -970,8 +973,8 @@ impl Ui {
         let moving = self.motion.moving();
         let due = self.motion.delay(now) == Some(Duration::ZERO);
         if self.paint || due {
-            self.motion
-                .sample(now, self.display.animations, self.hover, self.pressed);
+            let interval = self.display.animations.then_some(self.frame_interval);
+            self.motion.sample(now, interval, self.hover, self.pressed);
         }
 
         let shape = self.motion.shape(layout);

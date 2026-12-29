@@ -1,6 +1,7 @@
 mod gestures;
 mod input;
 mod review;
+mod timer;
 mod tooltip;
 
 use std::cell::{Cell, RefCell};
@@ -8,7 +9,7 @@ use std::collections::VecDeque;
 use std::panic::catch_unwind;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
@@ -173,6 +174,7 @@ pub(crate) struct Host {
     pub(crate) access: Accessibility,
     placement: Option<(RECT, i32, bool)>,
     scrolling: Option<bool>,
+    timer: timer::FrameTimer,
 }
 
 impl Host {
@@ -195,6 +197,7 @@ impl Host {
             access,
             placement: None,
             scrolling: None,
+            timer: timer::FrameTimer::default(),
         })
     }
 
@@ -302,10 +305,28 @@ impl Host {
         &self,
         signal: Option<&Signal>,
         timeout: Option<Duration>,
+        frame: Option<Duration>,
     ) -> std::result::Result<Event, &'static str> {
         let mut message = MSG::default();
-        let handles = signal.map(|event| [event.raw()]);
         let start = Instant::now();
+        let timer = frame.and_then(|delay| self.timer.arm(delay));
+        // Keep ordinary deadlines on the message wait. It also covers a
+        // frame already due or a system that cannot arm a precise timer.
+        let timeout = if timer.is_some() {
+            timeout
+        } else {
+            timeout.into_iter().chain(frame).min()
+        };
+        let mut handles = [HANDLE::default(); 2];
+        let mut count = 0;
+        if let Some(worker) = signal {
+            handles[count] = worker.raw();
+            count += 1;
+        }
+        if let Some(timer) = &timer {
+            handles[count] = timer.raw();
+            count += 1;
+        }
         let mut dispatched = 0;
         loop {
             if let Some(event) = EVENTS.with_borrow_mut(VecDeque::pop_front) {
@@ -334,10 +355,10 @@ impl Host {
                 } else if EVENTS.with_borrow(VecDeque::is_empty) {
                     use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 
-                    // The event owner lives through this wait. Recalculate the
+                    // Both handle owners live through this wait. Recalculate the
                     // relative deadline after dispatching unrelated messages.
                     let result = MsgWaitForMultipleObjectsEx(
-                        handles.as_ref().map(|h| h.as_slice()),
+                        Some(&handles[..count]),
                         millis(timeout.map(|limit| limit.saturating_sub(start.elapsed()))),
                         QS_ALLINPUT,
                         MWMO_INPUTAVAILABLE,
@@ -345,7 +366,7 @@ impl Host {
                     if result == WAIT_FAILED {
                         return Err("Windows could not deliver messages.");
                     }
-                    if result == WAIT_TIMEOUT || (handles.is_some() && result == WAIT_OBJECT_0) {
+                    if result == WAIT_TIMEOUT || result.0 < WAIT_OBJECT_0.0 + count as u32 {
                         return Ok(Event::Wake);
                     }
                 }
