@@ -152,6 +152,175 @@ fn frame(ui: &Ui) -> Frame<'_> {
     }
 }
 
+// Compare the real Direct2D fill with an immediate render of the same facts.
+// Only the first meter and its glow may differ, including on the first frame.
+#[test]
+#[ignore = "uses a private Windows desktop and native Direct2D bitmaps"]
+fn quota_fill_frames() -> Result<()> {
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let raster = Frame::rasterizer()?;
+        for (expanded, count) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+            let mut ui = widget(expanded, 96, true)?;
+            ui.display.animations = true;
+            let response = |percent| {
+                let mut reply = quota(percent);
+                reply.limits.as_mut().unwrap().buckets[0]
+                    .windows
+                    .truncate(count);
+                reply
+            };
+            let request = start(&mut ui, 0);
+            observe(&mut ui, 1, request, response(0));
+            history(&mut ui, 2, 1000, 100);
+            assert!(submit(&mut ui, 2)?);
+            assert_eq!(ui.motion.delay(ms(2)), None);
+            let bounds = ui.bounds;
+            let access = ui.host.access.clone();
+            for (at, percent) in [(5000, 100), (10000, 0)] {
+                let request = start(&mut ui, at);
+                observe(&mut ui, at, request, response(percent));
+                assert!(submit(&mut ui, at)?);
+                assert_eq!(ui.motion.delay(ms(at)), Some(ms(16)));
+                let unchanged = access.assert_quota(expanded, percent)?;
+                let view = ui.view.as_ref().unwrap();
+                assert!(view.tray_summary().contains(&format!("5h {percent}% left")));
+                assert_eq!(totals(&ui), ("1K", "≈ $1.00"));
+                let expected = Layout::measure(&View::new(&ui.state), ui.text.as_mut().unwrap())?;
+                let settled = raster(&Frame {
+                    motion: &Motion::default(),
+                    layout: &expected,
+                    ..frame(&ui)
+                })?;
+                let (expected, tail) = settled.as_chunks::<3>();
+                assert!(tail.is_empty());
+                let meter = ui.layout.first_meter_ink();
+                let difference = |ui: &Ui| -> Result<usize> {
+                    assert_eq!(ui.bounds, bounds);
+                    assert!(!ui.motion.moving());
+                    let current = frame(ui);
+                    let pixels = raster(&current)?;
+                    let (actual, tail) = pixels.as_chunks::<3>();
+                    assert!(tail.is_empty());
+                    assert_eq!(actual.len(), expected.len());
+                    let width = current.size.0 as usize;
+                    let mut changed = 0;
+                    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+                        if a != b {
+                            let x = (i % width) as f32;
+                            let y = (i / width) as f32;
+                            assert!(meter.contains((x, y)), "unrelated pixel at {x},{y}");
+                            changed += 1;
+                        }
+                    }
+                    Ok(changed)
+                };
+                let initial = difference(&ui)?;
+                assert!(submit(&mut ui, at + 80)?);
+                let halfway = difference(&ui)?;
+                assert!(halfway > 0 && halfway < initial);
+                assert!(submit(&mut ui, at + 160)?);
+                assert_eq!(difference(&ui)?, 0);
+                assert_eq!(ui.motion.delay(ms(at + 160)), None);
+                assert!(!submit(&mut ui, at + 161)?);
+                unchanged()?;
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "uses a private Windows desktop and simulated UI policy changes"]
+fn quota_fill_cancellation() -> Result<()> {
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let mut ui = widget(true, 96, true)?;
+        let request = start(&mut ui, 0);
+        observe(&mut ui, 1, request, quota(74));
+        assert!(submit(&mut ui, 1)?);
+        let change = |ui: &mut Ui, t, percent| -> Result<()> {
+            let request = start(ui, t);
+            observe(ui, t, request, quota(percent));
+            assert!(submit(ui, t)?);
+            assert!(submit(ui, t + 32)?);
+            assert!(ui.motion.delay(ms(t + 32)).is_some());
+            Ok(())
+        };
+        let stopped = |ui: &mut Ui, t| -> Result<()> {
+            assert!(submit(ui, t)?);
+            assert_eq!(ui.motion.delay(ms(t)), None);
+            assert!(!submit(ui, t + 1)?);
+            Ok(())
+        };
+
+        // Explicit On overrides the disabled system setting, never high contrast.
+        let animations = |mode| Event::Command(Command::Animations(mode));
+        send(&mut ui, 2, animations(AnimationMode::On));
+        change(&mut ui, 5000, 60)?;
+        send(&mut ui, 5040, animations(AnimationMode::Off));
+        stopped(&mut ui, 5040)?;
+        send(&mut ui, 5050, animations(AnimationMode::On));
+        change(&mut ui, 10000, 50)?;
+        ui.update_display(
+            Display {
+                contrast: true,
+                ..ui.display
+            },
+            false,
+        );
+        stopped(&mut ui, 10040)?;
+        ui.update_display(
+            Display {
+                contrast: false,
+                ..ui.display
+            },
+            false,
+        );
+        stopped(&mut ui, 10050)?;
+
+        // The Account button stays actionable while only the bar is changing.
+        change(&mut ui, 15000, 40)?;
+        let point = POINT {
+            x: ui.bounds.left + 40,
+            y: ui.bounds.top + 38,
+        };
+        ui.handle(window::Event::Pointer(
+            Pointer::Move { left_down: false },
+            point,
+        ));
+        assert_eq!(ui.hover, Some(Command::Account));
+        send(&mut ui, 15040, Event::Command(Command::Account));
+        stopped(&mut ui, 15040)?;
+        assert_eq!(ui.state.page, crate::app::Page::Account);
+        send(&mut ui, 15050, Event::Command(Command::Back));
+        stopped(&mut ui, 15050)?;
+
+        change(&mut ui, 20000, 30)?;
+        send(
+            &mut ui,
+            20040,
+            Event::Desktop {
+                observation: Desktop {
+                    locked: true,
+                    ..Default::default()
+                },
+                external_change: true,
+            },
+        );
+        assert!(!ui.present_at(|| ms(20040))?);
+        assert!(ui.view.is_none());
+        assert_eq!(ui.motion.delay(ms(20040)), None);
+        send(&mut ui, 20050, desktop_event(true));
+        stopped(&mut ui, 20050)?;
+        change(&mut ui, 25000, 20)?;
+        send(&mut ui, 25040, Event::Command(Command::Disconnect));
+        stopped(&mut ui, 25040)?;
+        assert!(ui.view.as_ref().unwrap().limits.is_empty());
+        Ok(())
+    })
+}
+
 #[test]
 #[ignore = "uses a private Windows desktop and native Direct2D bitmaps"]
 fn animation_preferences_interrupt_only_effective_motion() -> Result<()> {

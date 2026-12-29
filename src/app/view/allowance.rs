@@ -1,5 +1,6 @@
 //! Derive countdown labels from reset instants. A tick cannot refill a meter.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -7,6 +8,28 @@ use jiff::Timestamp;
 use super::{AppState, Block, Form, Limit, Page, View};
 use crate::app::connection::Clock;
 use crate::domain::account::{Bucket, Cap, Slot, SpendingLimit, Window};
+
+/// The generation changes on a new binding, user or workspace. The scene
+/// never needs a copy of the account or workspace identifiers.
+#[derive(Eq, PartialEq)]
+pub(crate) struct QuotaWindow {
+    generation: u64,
+    bucket: String,
+    slot: MeterSlot,
+    resets_at: i64,
+}
+
+#[derive(Eq, PartialEq)]
+enum MeterSlot {
+    Quota {
+        slot: Slot,
+        duration_mins: Option<u64>,
+    },
+    Spending {
+        cap: String,
+        unit: String,
+    },
+}
 
 pub(super) fn when(clock: &Clock, unix: i64, exact: bool) -> Option<String> {
     let at = Timestamp::from_second(unix).ok()?;
@@ -170,7 +193,13 @@ impl View {
         // Only a visible summary schedules countdown ticks. Use a fixed
         // instant in the tray while details are open or the widget is hidden.
         let exact = self.form == Form::Hidden || self.page != Page::Summary;
-        let mut push = |label: String, short: String, remaining, at: Option<i64>| {
+        let verified = !stale
+            && !exact
+            && !bucket.id.is_empty()
+            && account
+                .snapshot()
+                .is_some_and(|s| s.identity.user.is_some() && s.identity.workspace.is_some());
+        let mut push = |label, short, remaining: Option<u8>, at: Option<i64>, slot| {
             let passed = at.is_some_and(|at| at <= clock.now.unix);
             let mut description = reset(clock, at, checking, exact);
             if stale && !passed {
@@ -181,27 +210,47 @@ impl View {
             }
 
             self.stale |= passed;
+            let window = at
+                .filter(|_| verified && !passed && remaining.is_some())
+                .zip(slot)
+                .map(|(resets_at, slot)| {
+                    Rc::new(QuotaWindow {
+                        generation: account.generation(),
+                        bucket: bucket.id.clone(),
+                        slot,
+                        resets_at,
+                    })
+                });
             self.limits.push(Limit {
                 label,
                 short,
                 remaining,
                 reset: description,
+                window,
             });
         };
 
         for window in &bucket.windows {
             let (label, short) = labels(window, &bucket.windows);
-            push(label, short, window.remaining, window.resets_at);
+            let slot = MeterSlot::Quota {
+                slot: window.slot,
+                duration_mins: window.duration_mins,
+            };
+            push(label, short, window.remaining, window.resets_at, Some(slot));
         }
         if bucket.windows.is_empty()
             && let Some(spend) = &bucket.spend
-            && matches!(spend.cap, Some(Cap::Finite(_)))
+            && let Some(Cap::Finite(cap)) = &spend.cap
         {
             push(
                 "Spending limit".into(),
                 "Spend".into(),
                 spend.remaining,
                 spend.resets_at,
+                spend.unit.as_ref().map(|unit| MeterSlot::Spending {
+                    cap: cap.clone(),
+                    unit: unit.clone(),
+                }),
             );
         }
         // A failed refresh can replace the notice with a retry action while

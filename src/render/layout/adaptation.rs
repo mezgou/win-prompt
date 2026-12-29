@@ -119,7 +119,7 @@ fn scaled_capsules_preserve_both_rings_and_the_open_action() {
                         let rings = layout
                             .elements
                             .iter()
-                            .filter(|e| matches!(e.paint, Paint::Ring(100)))
+                            .filter(|e| matches!(&e.paint, Paint::Ring(m) if m.percent == 100))
                             .count();
                         assert_eq!(rings, 2, "{width} {scale} {fallback} {period:?}");
                         check_bounds(&layout);
@@ -154,7 +154,7 @@ fn narrow_capsules_trim_only_the_source_and_keep_the_complete_selection() {
                 let rings = layout
                     .elements
                     .iter()
-                    .filter(|e| matches!(e.paint, Paint::Ring(100)))
+                    .filter(|e| matches!(&e.paint, Paint::Ring(m) if m.percent == 100))
                     .count();
                 assert_eq!(rings, 2, "{width} {scale} {fallback}");
                 assert!(layout.elements.iter().any(

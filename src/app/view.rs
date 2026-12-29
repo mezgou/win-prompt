@@ -6,8 +6,12 @@ mod history;
 mod summary;
 mod usage;
 
+use std::rc::Rc;
+
 use super::{AppState, Command, Form, Page};
 use crate::domain::period::Period;
+
+pub(crate) use allowance::QuotaWindow;
 
 const RELOAD: (Command, &str) = (Command::ReloadPreferences, "Reload settings…");
 const RETRY_SAVE: (Command, &str) = (Command::RetryPreferences, "Retry saving settings");
@@ -69,6 +73,7 @@ pub(crate) struct Limit {
     pub(crate) short: String,
     pub(crate) remaining: Option<u8>,
     pub(crate) reset: String,
+    pub(crate) window: Option<Rc<QuotaWindow>>,
 }
 
 impl Limit {
@@ -214,6 +219,7 @@ impl View {
                 label: label.into(),
                 short: short.into(),
                 remaining: Some(values[index]),
+                window: None,
                 reset: if self.stale {
                     "Last updated 10:42 AM".into()
                 } else {

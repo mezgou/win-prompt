@@ -1,3 +1,4 @@
+use super::super::Meter;
 use super::{Box2, E_BOUNDS, Ink, Layout, Paint, Result, Style, Symbol, Target, Text, View};
 
 impl Layout {
@@ -82,11 +83,8 @@ impl Layout {
             );
 
             let bar = (top + height + gap).max(reset_y + reset_h + 8.0);
-            if let Some(remaining) = limit.remaining {
-                self.item(
-                    self.row(bar, thickness),
-                    Paint::Track(remaining, view.stale),
-                );
+            if let Some(meter) = Meter::new(limit) {
+                self.item(self.row(bar, thickness), Paint::Track(meter, view.stale));
             }
             let bottom = bar + thickness;
             self.targets.push(Target {
