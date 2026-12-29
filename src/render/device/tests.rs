@@ -408,6 +408,22 @@ fn draw_account_states() {
 }
 
 fn draw(device: &ID2D1Device, frame: &Frame<'_>, contrast: bool) -> Result<Vec<u8>> {
+    let mut rgb = Vec::new();
+    read_pixels(device, frame, &Theme::resolve(contrast), |_, row| {
+        for &[blue, green, red, _] in row {
+            rgb.extend([red, green, blue]);
+        }
+    })?;
+    Ok(rgb)
+}
+
+/// Read only initialized BGRA pixels. The row borrow cannot escape the bitmap mapping.
+pub(super) fn read_pixels(
+    device: &ID2D1Device,
+    frame: &Frame<'_>,
+    theme: &Theme,
+    mut read_row: impl FnMut(usize, &[[u8; 4]]),
+) -> Result<()> {
     let size = D2D_SIZE_U {
         width: frame.size.0 as u32,
         height: frame.size.1 as u32,
@@ -423,8 +439,9 @@ fn draw(device: &ID2D1Device, frame: &Frame<'_>, contrast: bool) -> Result<Vec<u
         ..Default::default()
     };
 
-    // SAFETY: Both bitmaps share this test's device and dimensions. All drawing
-    // occurs in one session, ending before the copy. No HWND or screen is read.
+    // SAFETY: Both bitmaps share this thread's test device and dimensions. Finish
+    // drawing before the copy. Each row has size.width initialized BGRA pixels
+    // aligned for [u8; 4]. Skip pitch padding and unmap even if the reader panics.
     unsafe {
         let context = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
         let target = context.CreateBitmap(size, None, 0, &properties)?;
@@ -436,7 +453,7 @@ fn draw(device: &ID2D1Device, frame: &Frame<'_>, contrast: bool) -> Result<Vec<u
             &context,
             POINT::default(),
             frame.scale,
-            &Theme::resolve(contrast),
+            theme,
             &mut Images::default(),
         )
         .and_then(|mut canvas| canvas.paint(frame));
@@ -445,17 +462,15 @@ fn draw(device: &ID2D1Device, frame: &Frame<'_>, contrast: bool) -> Result<Vec<u
 
         staging.CopyFromBitmap(None, &target, None)?;
         let mapped = staging.Map(D2D1_MAP_OPTIONS_READ)?;
-        let mut rgb = Vec::new();
-        // One pitch per row, retaining only the initialized BGRA pixels.
-        for y in 0..size.height {
-            let start = mapped.bits.add(y as usize * mapped.pitch as usize);
-            let row = slice::from_raw_parts(start, size.width as usize * 4);
-            for pixel in row.as_chunks::<4>().0 {
-                rgb.extend([pixel[2], pixel[1], pixel[0]]);
-            }
+        let unmap = DropGuard::new(&staging, |bitmap| {
+            let _ = bitmap.Unmap();
+        });
+        for y in 0..size.height as usize {
+            let start = mapped.bits.add(y * mapped.pitch as usize);
+            let row = slice::from_raw_parts(start.cast(), size.width as usize);
+            read_row(y, row);
         }
-        staging.Unmap()?;
-        Ok(rgb)
+        DropGuard::dismiss(unmap).Unmap()
     }
 }
 

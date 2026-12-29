@@ -1,8 +1,14 @@
-//! Opt in on a dedicated, unlocked Windows 11 desktop with Explorer.
-//! `cargo test --release --locked --test performance -- --ignored --nocapture --test-threads=1`
-//! Allow about 100 minutes for idle and 22 minutes for stress. Record the candidate, OS,
-//! monitor scale and refresh, power mode, GPU driver and background with each run. Repeat
-//! with moving content. Keep display settings, foreground and pointer position fixed.
+//! Select one workload on a dedicated, unlocked Windows 11 desktop with Explorer.
+//!
+//! ```powershell
+//! cargo test --release --locked --test performance sample_smoke -- `
+//!     --ignored --exact --nocapture --test-threads=1
+//! ```
+//!
+//! Allow about 22 minutes for sample_transitions. Defer sample_idle (100 minutes) until
+//! the owner schedules it. Record the candidate, OS, monitor scale and refresh, power mode,
+//! GPU driver and background with each run. Repeat with moving content. Keep display
+//! settings, foreground and pointer position fixed.
 //!
 //! The sample never opens an account or a history index. These observations cover the
 //! WinPrompt process only. Tray readiness requires Explorer and a message reply. Idle
@@ -16,9 +22,11 @@ mod metrics;
 mod sample;
 
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use metrics::Snapshot;
+use windows::Win32::Foundation::FILETIME;
+
+use metrics::{Snapshot, ticks};
 use sample::Sample;
 
 const RUNS: usize = 5;
@@ -93,6 +101,49 @@ fn median_and_nearest_rank_p95_use_the_full_sample() {
     );
     assert_eq!(distribution(&[0.0, 3.0, 2.0, 4.0, 1.0]).median, 2.0);
     assert_eq!(distribution(&[2.0]).p95, 2.0);
+}
+
+// The account harness also imports metrics.rs. Register its checks in this target only.
+#[test]
+fn one_core_and_double_core_time_have_distinct_percentages() {
+    let base = Snapshot {
+        at: Instant::now(),
+        cpu_ticks: 10,
+        private_resident: 0,
+        private_commit: 0,
+        handles: 0,
+        threads: 1,
+    };
+    let one = Snapshot {
+        at: base.at + Duration::from_secs(2),
+        cpu_ticks: base.cpu_ticks + 20_000_000,
+        ..base
+    };
+    let two = Snapshot {
+        cpu_ticks: base.cpu_ticks + 40_000_000,
+        ..one
+    };
+
+    assert_eq!(one.cpu_percent(base), 100.0);
+    assert_eq!(two.cpu_percent(base), 200.0);
+    assert_eq!(
+        ticks(FILETIME {
+            dwHighDateTime: 1,
+            dwLowDateTime: 1
+        }),
+        4_294_967_297
+    );
+}
+
+#[test]
+fn observes_real_counters_on_this_test_process() {
+    let before = Snapshot::current();
+    let after = Snapshot::current();
+
+    assert!(after.private_resident > 0);
+    assert!(after.private_commit > 0);
+    assert!(after.handles > 0 && after.threads > 0);
+    assert!(after.cpu_percent(before).is_finite());
 }
 
 #[test]

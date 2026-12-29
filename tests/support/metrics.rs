@@ -13,8 +13,8 @@ use windows::Win32::System::Threading::{
 
 #[derive(Clone, Copy)]
 pub(super) struct Snapshot {
-    at: Instant,
-    cpu_ticks: u128,
+    pub(super) at: Instant,
+    pub(super) cpu_ticks: u128,
     pub(super) private_resident: usize,
     pub(super) private_commit: usize,
     pub(super) handles: u32,
@@ -22,6 +22,12 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn current() -> Self {
+        // SAFETY: The current process pseudo-handle stays valid and needs no close.
+        let handle = unsafe { GetCurrentProcess() };
+        Self::read(handle, std::process::id())
+    }
+
     pub(super) fn read(handle: HANDLE, pid: u32) -> Self {
         let mut creation = FILETIME::default();
         let mut exit = FILETIME::default();
@@ -105,48 +111,4 @@ fn thread_count(pid: u32) -> u32 {
 
     assert!(count > 0, "missing measured process");
     count
-}
-
-#[test]
-fn one_core_and_double_core_time_have_distinct_percentages() {
-    let base = Snapshot {
-        at: Instant::now(),
-        cpu_ticks: 10,
-        private_resident: 0,
-        private_commit: 0,
-        handles: 0,
-        threads: 1,
-    };
-    let one = Snapshot {
-        at: base.at + Duration::from_secs(2),
-        cpu_ticks: base.cpu_ticks + 20_000_000,
-        ..base
-    };
-    let two = Snapshot {
-        cpu_ticks: base.cpu_ticks + 40_000_000,
-        ..one
-    };
-
-    assert_eq!(one.cpu_percent(base), 100.0);
-    assert_eq!(two.cpu_percent(base), 200.0);
-    assert_eq!(
-        ticks(FILETIME {
-            dwHighDateTime: 1,
-            dwLowDateTime: 1
-        }),
-        4_294_967_297
-    );
-}
-
-#[test]
-fn observes_real_counters_on_this_test_process() {
-    // SAFETY: The current process pseudo-handle is valid without ownership transfer.
-    let handle = unsafe { GetCurrentProcess() };
-    let before = Snapshot::read(handle, std::process::id());
-    let after = Snapshot::read(handle, std::process::id());
-
-    assert!(after.private_resident > 0);
-    assert!(after.private_commit > 0);
-    assert!(after.handles > 0 && after.threads > 0);
-    assert!(after.cpu_percent(before).is_finite());
 }

@@ -21,23 +21,24 @@ pub(crate) fn database_for_open(files: IndexFiles) -> Result<PathBuf, HistoryErr
 
 /// Probe only WinPrompt's fixed set of private files. Never read a Codex home or decrypt a key.
 pub(crate) fn inspect_index(directory: &Directory) -> Result<bool, HistoryError> {
-    let files = directory
-        .index_files()
-        .map_err(|_| HistoryError::Unavailable)?;
-    check_versions(&files, None)?;
-
-    Ok(!files.is_empty())
+    Ok(!checked_index_files(directory)?.is_empty())
 }
 
 /// Call only after explicit approval and durable revocation, with the scan closed.
 /// Repeat the version check even if a previous inspection found a removable index.
 pub(crate) fn clear_index(directory: &Directory) -> Result<(), HistoryError> {
+    checked_index_files(directory)?
+        .remove()
+        .map_err(|_| HistoryError::Unavailable)
+}
+
+fn checked_index_files(directory: &Directory) -> Result<IndexFiles, HistoryError> {
     let files = directory
         .index_files()
         .map_err(|_| HistoryError::Unavailable)?;
     check_versions(&files, None)?;
 
-    files.remove().map_err(|_| HistoryError::Unavailable)
+    Ok(files)
 }
 
 fn check_versions(files: &IndexFiles, active: Option<&Path>) -> Result<(), HistoryError> {
