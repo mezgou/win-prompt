@@ -2,7 +2,7 @@
 
 use std::collections::{BinaryHeap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use jiff::civil::Date;
 
@@ -12,6 +12,34 @@ use crate::usage::discover::{Inventory, Visit, owner};
 use crate::usage::reader::{MAX_RECORDS, Reader, SLICE};
 
 const MAX_HINTS: usize = 128;
+
+/// Estimate how many rows the worker can finish in one slice, including the
+/// synchronous commit. A slow flush can only influence subsequent batches.
+pub(super) struct WriteBudget(usize);
+
+impl WriteBudget {
+    pub(super) fn new() -> Self {
+        Self(MAX_RECORDS)
+    }
+
+    pub(super) fn rows(&self, live_waiting: bool) -> usize {
+        // Each split repeats the rollback journal and durable flushes. Limit
+        // that cost to two batches per 256 rows unless a live file is waiting.
+        let minimum = if live_waiting {
+            MAX_RECORDS / 4
+        } else {
+            MAX_RECORDS / 2
+        };
+        self.0.max(minimum)
+    }
+
+    pub(super) fn completed(&mut self, rows: usize, elapsed: Duration) {
+        // Average with the last batch so a single stall cannot collapse the limit.
+        let estimate = rows as u128 * SLICE.as_micros() / elapsed.as_micros().max(1);
+        let target = estimate.min(MAX_RECORDS as u128) as usize;
+        self.0 = (rows + target).div_ceil(2);
+    }
+}
 
 pub(super) struct Task {
     pub(super) path: PathBuf,
@@ -92,6 +120,11 @@ impl Queue {
     pub(super) fn live_hint_ready(&self) -> bool {
         self.live.is_none()
             && (!self.hints.is_empty() || (self.older.is_none() && self.after_older.is_some()))
+    }
+
+    pub(super) fn live_waiting(&self) -> bool {
+        // A follow-up for this same fixed-end scan cannot run until it finishes.
+        self.live.is_some() || !self.hints.is_empty()
     }
 
     pub(super) fn can_expire_sources(&self) -> bool {

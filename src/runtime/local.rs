@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use self::work::{Queue, Task, Work};
+use self::work::{Queue, Task, Work, WriteBudget};
 use crate::domain::period::Calendar;
 use crate::domain::pricing::Catalog;
 use crate::domain::usage::{Digest, Gap, RETENTION_MS, ScanState, Stamp, Summaries, UsageSnapshot};
@@ -75,6 +75,8 @@ pub(crate) struct History {
     future_ms: Option<i64>,
     future_gaps: Vec<(Gap, i64)>,
     queue: Queue,
+    import_budget: WriteBudget,
+    prune_budget: WriteBudget,
     refresh_gaps: bool,
     corrected: bool,
     prune: bool,
@@ -120,6 +122,8 @@ impl History {
             future_ms: None,
             future_gaps: Vec::new(),
             queue,
+            import_budget: WriteBudget::new(),
+            prune_budget: WriteBudget::new(),
             refresh_gaps: false,
             corrected: false,
             prune: false,
@@ -430,8 +434,10 @@ impl History {
         live: bool,
         cancelled: &impl Fn() -> bool,
     ) -> Result<(), HistoryError> {
+        let start = Instant::now();
         self.validate_home()?;
-        let (next, batch) = match task.reader.slice(&self.keys, cancelled) {
+        let limit = self.import_budget.rows(self.queue.live_waiting());
+        let (next, batch) = match task.reader.slice(&self.keys, limit, cancelled) {
             Ok(Some(slice)) => slice,
             Ok(None) => {
                 self.reconcile();
@@ -471,6 +477,11 @@ impl History {
             return Ok(());
         };
 
+        // Short live appends and sparse slices cannot predict the cost of a full batch.
+        if batch.facts.len() == limit {
+            self.import_budget.completed(limit, start.elapsed());
+        }
+
         self.refresh_gaps |= delta.gaps_changed;
         if delta.corrected {
             // Retire invalidated observations immediately, then requery once after replay.
@@ -498,9 +509,14 @@ impl History {
     fn settle(&mut self) -> Result<(), HistoryError> {
         if self.prune {
             let complete = self.queue.can_expire_sources();
+            let limit = self.prune_budget.rows(self.queue.live_waiting());
+            let start = Instant::now();
             let page = self
                 .index
-                .prune(self.calendar.cutoff_ms - RETENTION_MS, complete)?;
+                .prune(self.calendar.cutoff_ms - RETENTION_MS, complete, limit)?;
+            if page.full_fact_page {
+                self.prune_budget.completed(limit, start.elapsed());
+            }
             self.prune = page.more;
             self.corrected |= page.promoted;
             self.refresh_gaps = true;

@@ -257,7 +257,7 @@ fn an_archive_retry_cannot_commit_over_a_partially_pruned_source() {
     index.commit(failed, &|| false).unwrap().unwrap();
     let previous = index.checkpoint(source, NOW).unwrap();
 
-    assert!(index.prune(NOW + 1, true).unwrap().more);
+    assert!(index.prune(NOW + 1, true, PAGE).unwrap().more);
     let remaining = counts(&index);
     assert!(matches!(remaining, (1, 0, 1..301)));
     let records = batch(1);
@@ -319,10 +319,10 @@ fn retention_keeps_active_cursors_and_excludes_expired_replay() {
     let later = NOW + RETENTION_MS + 1;
     index.checkpoint([5; 32], later).unwrap();
     index.reconciled(later).unwrap();
-    assert!(!index.prune(later - RETENTION_MS, true).unwrap().more);
+    assert!(!index.prune(later - RETENTION_MS, true, PAGE).unwrap().more);
 
     assert_eq!(counts(&index), (1, 0, 0));
-    assert!(!index.prune(later + 1, true).unwrap().more);
+    assert!(!index.prune(later + 1, true, PAGE).unwrap().more);
     assert_eq!(counts(&index), (0, 0, 0));
 }
 
@@ -447,13 +447,13 @@ fn alternate_times_are_paged_idempotently_and_expire_with_the_fact() {
     );
 
     let before = index.db.total_changes();
-    assert!(index.prune(NOW + 1, true).unwrap().more);
+    assert!(index.prune(NOW + 1, true, PAGE).unwrap().more);
     assert_eq!(index.db.total_changes() - before, PAGE as u64);
     assert_eq!(counts(&index), (1, 1, 0));
     drop(index);
 
     let mut index = Index::open(&files.0.join("usage.sqlite3"), [1; 32]).unwrap();
-    assert!(!index.prune(NOW + 1, true).unwrap().more);
+    assert!(!index.prune(NOW + 1, true, PAGE).unwrap().more);
     assert_eq!(counts(&index), (0, 0, 0));
     for sql in [
         "SELECT count(*) FROM source_day",
@@ -529,7 +529,7 @@ fn an_existing_response_ordered_index_still_opens_and_deduplicates() {
     assert_eq!(size, 4096);
     assert!(delta.added.is_empty());
     assert_eq!(page.facts.len(), 10);
-    assert!(!restored.prune(NOW, true).unwrap().more);
+    assert!(!restored.prune(NOW, true, PAGE).unwrap().more);
     assert_eq!(counts(&restored), (1, 0, 0));
 }
 
@@ -571,11 +571,11 @@ fn one_page_limits_all_foreign_key_children_even_across_a_restart() {
     tx.commit().unwrap();
 
     let before = NOW + 1;
-    assert!(!index.prune(before, false).unwrap().more);
+    assert!(!index.prune(before, false, PAGE).unwrap().more);
     assert_eq!(counts(&index), (1, 0, 600));
 
     let start = index.db.total_changes();
-    assert!(index.prune(before, true).unwrap().more);
+    assert!(index.prune(before, true, PAGE).unwrap().more);
     assert_eq!(index.db.total_changes() - start, PAGE as u64);
     drop(index);
 
@@ -586,7 +586,7 @@ fn one_page_limits_all_foreign_key_children_even_across_a_restart() {
     let mut pages = 0;
     loop {
         let start = index.db.total_changes();
-        let more = index.prune(before, true).unwrap().more;
+        let more = index.prune(before, true, PAGE).unwrap().more;
         pages += 1;
 
         assert!((1..=PAGE as u64).contains(&(index.db.total_changes() - start)));
@@ -626,8 +626,14 @@ fn pruning_keeps_earliest_retained_copy_and_quarantines_conflicts() {
     });
     index.commit(update(&records), &|| false).unwrap().unwrap();
 
-    let page = index.prune(NOW, true).unwrap();
-    assert!(page.promoted && !page.more);
+    // One change left cannot split a promotion. Continue with a different
+    // budget, keeping the correction from each committed page visible.
+    let start = index.db.total_changes();
+    let first = index.prune(NOW, true, 3).unwrap();
+    assert!(first.promoted && first.more && first.full_fact_page);
+    assert_eq!(index.db.total_changes() - start, 2);
+    let page = index.prune(NOW, true, PAGE).unwrap();
+    assert!(page.promoted && !page.more && !page.full_fact_page);
     let current = index.page(Cursor::from_ms(NOW), NOW + 2).unwrap();
 
     assert_eq!(current.facts.len(), 3);
@@ -653,7 +659,7 @@ fn an_interrupted_purge_rolls_back_the_source_and_its_coverage() {
         )
         .unwrap();
 
-    assert!(index.prune(NOW + 1, true).is_err());
+    assert!(index.prune(NOW + 1, true, PAGE).is_err());
     drop(index);
     let mut reopened = Index::open(&path, [1; 32]).unwrap();
 
@@ -665,7 +671,7 @@ fn an_interrupted_purge_rolls_back_the_source_and_its_coverage() {
         .db
         .execute_batch("DROP TRIGGER stop_delete")
         .unwrap();
-    assert!(!reopened.prune(NOW + 1, true).unwrap().more);
+    assert!(!reopened.prune(NOW + 1, true, PAGE).unwrap().more);
     assert_eq!(counts(&reopened), (0, 0, 0));
 }
 
