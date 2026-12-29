@@ -2,7 +2,7 @@
 
 WinPrompt is a Windows 11 companion for Codex. It should answer two independent questions at a glance. How much allowance does the active account have left? How many tokens did Codex use on this PC, and what would those tokens cost at API rates?
 
-The native beta implements these boundaries. The [release checkpoint](../PROGRESS.md) links to the current work. Use the [verification reference](07-verification.md) for measurements. Use the [design specification](../design/README.md) for styling and interaction.
+The [release checkpoint](../PROGRESS.md) links to the current work. Use the [verification reference](07-verification.md) for measurements. Use the [design specification](../design/README.md) for styling and interaction.
 
 ## System boundary
 

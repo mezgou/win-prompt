@@ -4,7 +4,7 @@ Start with one Cargo package, `win-prompt`. Build `win-prompt.exe` from a small 
 
 ## Module ownership
 
-This tree groups the main files in the native beta. Each `name.rs` declares its children in `name/`. Create a file when its first behavior lands.
+This tree groups the main files in WinPrompt. Each `name.rs` declares its children in `name/`. Create a file when its first behavior lands.
 
 ```text
 Cargo.toml                 package, dependencies, lints and profiles

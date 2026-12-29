@@ -2,10 +2,17 @@
 
 Use [open issues](https://github.com/mezgou/win-prompt/milestone/1) for remaining work and [pull requests](https://github.com/mezgou/win-prompt/pulls) for work under review. [Cargo.toml](../Cargo.toml) on `main` determines the current version. Update this page at a version handoff only. Replace the summary instead of appending run logs.
 
-## 0.3.1 · Windows 11 beta
+## 1.0.0 · Windows 11 x64 release candidate
 
-[Version commit](https://github.com/mezgou/win-prompt/commit/99804ffedfb9c71628eebdaf6f65a92d12cafefe) · [Changes since 0.3.0](https://github.com/mezgou/win-prompt/compare/92b74d1...99804ff) · [Release criteria](ROADMAP.md#stable-release-checklist)
+[Owner review](https://github.com/mezgou/win-prompt/issues/13) · [Release criteria](ROADMAP.md#stable-release-checklist) · [Compatibility and recovery](DISTRIBUTION.md)
 
-The native widget supports Codex quota reads, optional local history and API cost estimates. The beta protects newer indexes, delays expiry after clock jumps and retries temporary archive read failures. V1 settings, schema 1 and decoder 2 remain compatible.
+### Changes since [0.3.1](https://github.com/mezgou/win-prompt/commit/99804ffedfb9c71628eebdaf6f65a92d12cafefe)
 
-Prior checks covered 394 default Rust tests per profile, 10 offline pricing tests, native samples, signed-out CLI 0.180.0 and synthetic data upgrades. These results belong to the beta. Authenticated access, physical accessibility and display tests, performance on the shipped image, clean installation and the final decision still require release evidence. No stable publication.
+- WinPrompt discards queued account replies after you revoke access. Local history keeps its own permission.
+- Startup retries recheck the registered command and Windows approval. Moving the app cannot take over an older startup entry.
+- Hover over Compact to read quota and balance details. The tray keeps whole values together. The widget keeps its place under the pointer when you drag it between displays.
+- History imports and expiry adapt their batch sizes to pending updates. Malformed positional records now leave a coverage gap instead of inflating totals. Prices are unchanged.
+
+V1 settings and SQLite schema 1 remain compatible. **Decoder 2 indexes need a confirmed rebuild.** Read the [upgrade and rollback instructions](DISTRIBUTION.md#update-move-or-remove) before replacing the package. Records missing from the source folder cannot be recovered.
+
+The version is proposed for review. Stable support and publication remain pending.
