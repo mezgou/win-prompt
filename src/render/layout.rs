@@ -4,13 +4,15 @@ mod compact;
 mod expanded;
 mod viewport;
 
+use std::rc::Rc;
+
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::core::Result;
 
 use super::text::{Label, Style, Text};
 use crate::app::Command;
 use crate::app::presentation::Form;
-use crate::app::view::View;
+use crate::app::view::{Limit, QuotaWindow, View};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Box2 {
@@ -61,11 +63,30 @@ pub(super) enum Symbol {
 }
 
 #[derive(PartialEq)]
+pub(super) struct Meter {
+    pub(super) percent: u8,
+    pub(super) window: Option<Rc<QuotaWindow>>,
+}
+
+impl Meter {
+    fn new(limit: &Limit) -> Option<Self> {
+        Some(Self {
+            percent: limit.remaining?,
+            window: limit.window.clone(),
+        })
+    }
+
+    pub(super) fn fraction(&self) -> f32 {
+        f32::from(self.percent) / 100.0
+    }
+}
+
+#[derive(PartialEq)]
 pub(super) enum Paint {
     Text(Label, Ink),
     Symbol(Symbol),
-    Track(u8, bool),
-    Ring(u8),
+    Track(Meter, bool),
+    Ring(Meter),
     Divider,
     Selector,
     Raised,
@@ -99,6 +120,16 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
+    pub(crate) fn first_meter_ink(&self) -> Box2 {
+        self.elements
+            .iter()
+            .find(|e| matches!(e.paint, Paint::Track(..) | Paint::Ring(_)))
+            .unwrap()
+            .bounds
+            .inset(-5.0)
+    }
+
     /// Accessible names can change without changing the pixels, for example
     /// an exact token count below the displayed precision or a Compact reset.
     pub(crate) fn same_paint(&self, other: &Self) -> bool {

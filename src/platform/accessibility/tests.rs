@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::panic::catch_unwind;
 use std::ptr;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,39 @@ use super::{Accessibility, Action, Item, Role, Tree, Viewport, desktop, unavaila
 use crate::app::Page;
 
 impl Accessibility {
+    /// Check the published value now and keep the snapshot alive to detect
+    /// accidental UIA publications on later, graphics-only frames.
+    pub(crate) fn assert_quota(
+        &self,
+        expanded: bool,
+        percent: u8,
+    ) -> Result<impl Fn() -> Result<()> + '_> {
+        let view = self.0.bridge.view()?;
+        let label = format!("5-hour limit, {percent} percent remaining.");
+        if expanded {
+            let entry = view
+                .entries
+                .iter()
+                .find(|e| e.item.name.starts_with(&label))
+                .unwrap();
+            let provider = entry.provider()?;
+            // SAFETY: The widget STA owns the live provider and retains this view.
+            unsafe {
+                let range: IRangeValueProvider = provider
+                    .GetPatternProvider(UIA_RangeValuePatternId)?
+                    .cast()?;
+                assert_eq!(range.Value()?, f64::from(percent));
+            }
+        } else {
+            let button = view.find(1).unwrap();
+            assert!(button.item.description.contains(&label));
+        }
+        Ok(move || {
+            assert!(Arc::ptr_eq(&view, &self.0.bridge.view()?));
+            Ok(())
+        })
+    }
+
     /// Ask the published provider, independently of the widget's render state.
     pub(crate) fn assert_focus(&self, id: u32) -> Result<IRawElementProviderFragment> {
         let view = self.0.bridge.view()?;

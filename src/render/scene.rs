@@ -357,8 +357,10 @@ impl<'a> Canvas<'a> {
                     self.text(label, b, rgb);
                 }
                 Paint::Symbol(symbol) => self.symbol(*symbol, b)?,
-                Paint::Ring(n) => self.ring(b, *n)?,
-                Paint::Track(n, stale) => self.track(b, *n, *stale)?,
+                Paint::Ring(meter) => self.ring(b, meter.percent, frame.motion.fraction(meter))?,
+                Paint::Track(meter, stale) => {
+                    self.track(b, meter.percent, *stale, frame.motion.fraction(meter))?
+                }
                 Paint::Raised | Paint::Period => self.raised(b)?,
                 Paint::Divider => {
                     self.fill(b, 0.0, theme.text, if theme.contrast { 1.0 } else { 0.10 })
@@ -453,10 +455,10 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn track(&self, b: Box2, percent: u8, stale: bool) -> Result<()> {
+    fn track(&self, b: Box2, percent: u8, stale: bool, fraction: f32) -> Result<()> {
         let rgb = self.meter_color(percent, stale);
         let end = Box2 {
-            w: b.w * f32::from(percent) / 100.0,
+            w: b.w * fraction,
             ..b
         };
         if self.theme.contrast {
@@ -465,14 +467,14 @@ impl<'a> Canvas<'a> {
                 self.dc
                     .DrawRoundedRectangle(&b.rounded(4.0), self.solid(rgb, 1.0), 1.0, None)
             };
-            if percent > 0 {
+            if fraction > 0.0 {
                 self.fill(end, 4.0, rgb, 1.0);
             }
             return Ok(());
         }
 
         self.fill(b, 4.0, 0x262629, 1.0);
-        if percent == 0 {
+        if fraction == 0.0 {
             return Ok(());
         }
         for step in (1..=5).rev() {
@@ -485,7 +487,7 @@ impl<'a> Canvas<'a> {
         Ok(())
     }
 
-    fn ring(&self, b: Box2, percent: u8) -> Result<()> {
+    fn ring(&self, b: Box2, percent: u8, fraction: f32) -> Result<()> {
         let center = point(b.x + 10.0, b.y + 10.0);
         let circle = D2D1_ELLIPSE {
             point: center,
@@ -503,13 +505,13 @@ impl<'a> Canvas<'a> {
         unsafe {
             self.dc
                 .DrawEllipse(&circle, self.solid(track, 1.0), 2.4, None);
-            if percent == 100 {
+            if fraction == 1.0 {
                 self.dc
                     .DrawEllipse(&circle, self.solid(rgb, 1.0), 2.4, None);
             }
         }
-        if (1..100).contains(&percent) {
-            self.arc(center, 8.3, 0.0, TAU * f32::from(percent) / 100.0, rgb, 2.4)?;
+        if fraction > 0.0 && fraction < 1.0 {
+            self.arc(center, 8.3, 0.0, TAU * fraction, rgb, 2.4)?;
         }
         Ok(())
     }

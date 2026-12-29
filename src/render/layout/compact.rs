@@ -3,13 +3,13 @@
 
 use windows::Win32::Foundation::E_BOUNDS;
 
-use super::{Box2, Ink, Label, Layout, Paint, Result, Style, Symbol, Text, View};
+use super::{Box2, Ink, Label, Layout, Meter, Paint, Result, Style, Symbol, Text, View};
 use crate::app::Command;
 use crate::app::view::Service;
 
 struct Group {
     nominal: f32,
-    ring: Option<u8>,
+    ring: Option<Meter>,
     caption: Option<Label>,
     value: Label,
 }
@@ -94,7 +94,7 @@ fn groups(view: &View, text: &mut Text) -> Result<Vec<Group>> {
                 .remaining
                 .map_or_else(|| "—".into(), |n| format!("{n}%"));
             let mut group = Group::new(text, x, &limit.short, &value)?;
-            group.ring = limit.remaining;
+            group.ring = Meter::new(limit);
             groups.push(group);
         }
     }
@@ -306,8 +306,8 @@ impl Layout {
 
     fn stack(&mut self, group: Group, mut x: f32, mid: f32, scale: f32) {
         let width = group.width();
-        if let Some(percent) = group.ring {
-            self.item(Box2::new(x, mid - 10.0, 20.0, 20.0), Paint::Ring(percent));
+        if let Some(meter) = group.ring {
+            self.item(Box2::new(x, mid - 10.0, 20.0, 20.0), Paint::Ring(meter));
             x += 28.0;
         }
         if let Some(caption) = group.caption {

@@ -760,6 +760,7 @@ impl Ui {
 
     fn scroll(&mut self, amount: f32) {
         if self.drag.is_none() && self.layout.scroll(amount) {
+            self.motion.retain_meters(&self.layout);
             self.hover = None;
             self.pressed = None;
             self.paint = true;
@@ -976,8 +977,11 @@ impl Ui {
             } else if !same || area_changed {
                 self.motion = Motion::default();
                 self.hover = None;
-            } else if animate && !self.motion.moving() && period_changed {
-                self.motion.select(now, &self.layout, &next);
+            } else if animate && !self.motion.moving() {
+                self.motion.update_meters(now, &self.layout, &next);
+                if period_changed {
+                    self.motion.select(now, &self.layout, &next);
+                }
             }
 
             // Keep the submitted geometry, including on a simultaneous reversal.

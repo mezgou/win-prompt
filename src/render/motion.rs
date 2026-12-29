@@ -2,6 +2,7 @@
 //! sleeps indefinitely once the last visible interpolation has settled.
 
 mod form;
+mod meter;
 
 use std::time::Duration;
 
@@ -122,6 +123,7 @@ fn selector(layout: &Layout) -> Option<Box2> {
 pub(crate) struct Motion {
     form: Option<form::Change>,
     fills: Vec<Fill>,
+    meters: Vec<meter::Change>,
     period: Option<Selector>,
     now: Duration,
     wake: Option<Duration>,
@@ -167,6 +169,7 @@ impl Motion {
             self.form = None;
             self.period = None;
             self.fills.clear();
+            self.meters.clear();
             Duration::ZERO
         };
         let target = |command| {
@@ -204,6 +207,7 @@ impl Motion {
         }
         self.now = now;
         self.fills.retain(|f| f.to > 0.0 || now < f.timing.end());
+        self.meters.retain(|m| now < m.timing.end());
         if self.period.as_ref().is_some_and(|p| now >= p.timing.end()) {
             self.period = None;
         }
@@ -218,6 +222,7 @@ impl Motion {
             self.fills
                 .iter()
                 .map(|fill| fill.timing)
+                .chain(self.meters.iter().map(|m| m.timing))
                 .chain(self.period.as_ref().map(|p| p.timing))
                 .chain(self.form.as_ref().map(|f| f.timing))
                 .filter_map(|timing| timing.wake(now, step))
