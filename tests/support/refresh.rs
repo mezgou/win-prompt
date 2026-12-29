@@ -48,6 +48,7 @@ fn widget(expanded: bool, dpi: u32, far: bool) -> Result<Ui> {
     ui.frame_interval = ms(16);
     ui.display.text = 1.0;
     ui.display.contrast = false;
+    ui.display.always_show_focus = false;
     ui.display.animations = false;
     let mut prefs = Preferences {
         account: Some(BINDING),
@@ -147,8 +148,83 @@ fn frame(ui: &Ui) -> Frame<'_> {
         size: (b.right - b.left, b.bottom - b.top),
         scale: ui.scale(),
         motion: &ui.motion,
-        focus: ui.state.focus,
+        focus: ui.submitted_focus,
     }
+}
+
+// Exercise the actual frame submitted by the input path. Forcing focus in a
+// drawing fixture would miss a mouse activation that leaked a keyboard cue.
+#[test]
+#[ignore = "uses a private Windows desktop and native Direct2D bitmaps"]
+fn tray_focus_frames() -> Result<()> {
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let raster = Frame::rasterizer()?;
+        let mut ui = Ui::new(Some(Sample::Standard), false)?;
+        ui.monitor = ui.monitor.with_dpi(96);
+        ui.display = Display {
+            text: 1.0,
+            contrast: false,
+            always_show_focus: false,
+            animations: false,
+        };
+        send(&mut ui, 0, desktop_event(true));
+        ui.present()?;
+        assert_eq!(ui.state.presentation().form, Form::Expanded);
+        assert_eq!(ui.state.focus, None);
+        assert_eq!(ui.submitted_focus, None);
+
+        let open = |ui: &mut Ui, keyboard| -> Result<()> {
+            let effect = ui.handle(window::Event::TrayOpen { keyboard });
+            assert_eq!(effect, Effect::Activate);
+            ui.present()?;
+            assert_eq!(ui.state.focus, Some(Command::Account));
+            ui.host.access.assert_focus(2)?;
+            Ok(())
+        };
+        open(&mut ui, false)?;
+        let mouse = raster(&frame(&ui))?;
+        open(&mut ui, true)?;
+        let keyboard = raster(&frame(&ui))?;
+        assert_eq!(mouse.len(), keyboard.len());
+
+        let width = frame(&ui).size.0 as usize;
+        let pixel = |x: usize, y: usize| {
+            let i = (width * y + x) * 3;
+            i..i + 3
+        };
+        // The Account face starts at x=20. Check both edges of the 2 DIP
+        // stroke and the gap, independently of the logo's glyphs.
+        let blue = [0xc5, 0xdc, 0xff];
+        for x in 15..20 {
+            assert_ne!(mouse[pixel(x, 38)], blue);
+            assert_eq!(keyboard[pixel(x, 38)] == blue, (16..18).contains(&x));
+        }
+        assert_eq!(mouse[64 * width * 3..], keyboard[64 * width * 3..]);
+        let fill = |period| {
+            let target = ui
+                .layout
+                .targets
+                .iter()
+                .find(|t| t.command == Some(Command::Select(period)))
+                .unwrap();
+            let b = ui.layout.visible(target.bounds).unwrap();
+            mouse[pixel((b.x + 10.0) as usize, (b.y + b.h / 2.0) as usize).start]
+        };
+        assert!(fill(Period::Today) > fill(Period::SevenDays));
+
+        open(&mut ui, false)?;
+        assert!(raster(&frame(&ui))? == mouse);
+        ui.display.always_show_focus = true;
+        open(&mut ui, false)?;
+        assert!(raster(&frame(&ui))? == keyboard);
+        ui.display.always_show_focus = false;
+        ui.display.contrast = true;
+        ui.available = (0.0, 0.0);
+        open(&mut ui, false)?;
+        assert_eq!(ui.submitted_focus, Some(Command::Account));
+        Ok(())
+    })
 }
 
 // A value-only update must leave every pixel outside the affected group alone.
@@ -183,6 +259,7 @@ fn settled_replies() -> Result<()> {
                 assert_eq!(submit(ui, t)?, area.is_some(), "submission at {t} ms");
                 assert_eq!(ui.bounds, settled);
                 assert_eq!(ui.state.focus, focus);
+                assert_eq!(ui.submitted_focus, None, "refresh exposed a cue at {t} ms");
                 let current = frame(ui);
                 let next = raster(&current)?;
                 assert!(next.iter().any(|&v| v > 200));

@@ -97,10 +97,10 @@ impl Probe {
     pub(super) fn input(&mut self, event: &Event) -> bool {
         // Never allow an incidental click, menu or automation action to start a real workflow.
         let input = match event {
-            Event::Command(Command::Open) => Input::Open,
+            Event::TrayOpen { keyboard: true } => Input::Open,
             Event::Key(Key::Tab(true)) => Input::Tab,
             Event::Key(Key::Arrow(false)) => Input::Left,
-            Event::Command(Command::Exit) => return true,
+            Event::Exit => return true,
             Event::Display | Event::Session(_) | Event::Suspend(_) => {
                 self.marks.interrupted.store(true, Release);
                 return true;
@@ -112,7 +112,7 @@ impl Probe {
             | Event::Wheel(_)
             | Event::Pan(_)
             | Event::Review(..)
-            | Event::Command(_) => {
+            | Event::TrayOpen { keyboard: false } => {
                 self.marks.interrupted.store(true, Release);
                 return false;
             }

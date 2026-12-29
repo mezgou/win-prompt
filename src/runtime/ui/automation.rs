@@ -129,6 +129,7 @@ impl Ui {
         if let Some(amount) = action.scroll_delta(self.layout.offset()) {
             self.scroll(amount);
         } else if let Some(event) = input(&self.layout, action) {
+            self.set_keyboard_cues(true);
             self.dispatch(event);
         }
     }

@@ -13,7 +13,6 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::WC_STATICW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_TAB};
-use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetCursorPos, GetWindowRect, GetWindowThreadProcessId,
     IsIconic, IsWindowVisible, PostMessageW, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_KEYDOWN,
@@ -22,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use super::clock;
+use crate::platform::window::NIN_KEYSELECT;
 
 #[derive(Clone, Copy)]
 pub(super) struct Widget {
@@ -67,13 +67,13 @@ impl Widget {
     pub(super) fn reset(self) -> u64 {
         let host = self.owned(self.host).unwrap();
         let start = clock::now();
-        // SAFETY: A synthetic tray activation restores Account focus on our own widget.
+        // SAFETY: A keyboard tray activation restores the Account cue on our own widget.
         unsafe {
             PostMessageW(
                 Some(host),
                 WM_APP + 1,
                 WPARAM(0),
-                LPARAM((1 << 16) | NIN_SELECT as isize),
+                LPARAM((1 << 16) | NIN_KEYSELECT as isize),
             )
         }
         .unwrap();

@@ -30,7 +30,9 @@ Stop compositor animations when settled. No breathing glow, shimmer, looping spi
 
 ## Keyboard and UI Automation
 
-Follow the [interaction rules](05-interaction.md). Keyboard opening from the tray focuses Account. Tab follows table order and Shift+Tab reverses it. Draw a 2 DIP focus outline with a 2 DIP gap inside the clip.
+Follow the [interaction rules](05-interaction.md). Draw a 2 DIP focus outline with a 2 DIP gap inside the clip. Show it for keyboard navigation and explicit UI Automation focus or activation, even if the target stays the same. Pointer presses and pointer scrolling hide the outline. Back follows the input used to return. Hover, pointer exit, data refresh and replacement of a missing target preserve the current cue policy. Keep period selection visible independently.
+
+Always outline the focused target in high contrast or when Windows requests persistent keyboard cues or keyboard access. Hiding the outline leaves logical focus, tab order and UI Automation focus intact.
 
 Expose [UI Automation patterns](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-controlpatternmapping) for each action. Use Invoke for buttons and SelectionItem for periods. Keep automation IDs stable across refreshes. Back restores focus to the opener when available.
 

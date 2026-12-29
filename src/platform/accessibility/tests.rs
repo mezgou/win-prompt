@@ -35,6 +35,19 @@ use windows_core::{Interface, Result, w};
 use super::{Accessibility, Action, Item, Role, Tree, Viewport, desktop, unavailable};
 use crate::app::Page;
 
+impl Accessibility {
+    /// Ask the published provider, independently of the widget's render state.
+    pub(crate) fn assert_focus(&self, id: u32) -> Result<IRawElementProviderFragment> {
+        let view = self.0.bridge.view()?;
+        let root: IRawElementProviderFragmentRoot = view.provider()?.cast()?;
+        let expected = view.find(id).expect("missing focus target").provider()?;
+        // SAFETY: The widget STA owns the live provider and retains its snapshot.
+        let focus = unsafe { root.GetFocus()? };
+        assert_eq!(focus, expected.cast::<IRawElementProviderFragment>()?);
+        Ok(focus)
+    }
+}
+
 const REQUEST: u32 = WM_APP + 37;
 
 thread_local! {
