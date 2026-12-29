@@ -53,6 +53,8 @@ pub(super) struct Ui {
     activate: bool,
     retry_render: bool,
     recovery: recovery::Recovery,
+    #[cfg(test)]
+    frame_probe: Option<first_frame::Probe>,
 }
 
 impl Ui {
@@ -91,6 +93,8 @@ impl Ui {
             activate: false,
             retry_render: false,
             recovery: recovery::Recovery::default(),
+            #[cfg(test)]
+            frame_probe: None,
         })
     }
 
@@ -102,6 +106,11 @@ impl Ui {
             .map(Workers::start)
             .transpose()
             .map_err(|_| "Could not start the local worker.")?;
+        #[cfg(test)]
+        if let Some(probe) = &mut self.frame_probe {
+            assert!(workers.is_none());
+            workers = probe.worker.take();
+        }
         self.resample();
         loop {
             if let Some(workers) = &mut workers {
@@ -181,6 +190,10 @@ impl Ui {
 
         #[cfg(test)]
         super::response::observe(&mut self.state, self.tray.registered);
+        #[cfg(test)]
+        if let Some(probe) = &self.frame_probe {
+            probe.progress(&self.state);
+        }
 
         workers.history(self.state.history.plan());
         if let Some(pending) = self.state.pending()
@@ -310,6 +323,12 @@ impl Ui {
     fn handle(&mut self, event: window::Event) -> Effect {
         use window::Event as Input;
 
+        #[cfg(test)]
+        if let Some(probe) = &mut self.frame_probe
+            && !probe.input(&event)
+        {
+            return Effect::None;
+        }
         #[cfg(test)]
         if super::response::active()
             && matches!(event, Input::Menu(_) | Input::Command(Command::Open))
@@ -934,6 +953,10 @@ impl Ui {
             };
             self.renderer
                 .present(self.host.widget(), &frame, self.display.contrast)?;
+            #[cfg(test)]
+            if let Some(probe) = &mut self.frame_probe {
+                probe.rendered(frame.focus);
+            }
             self.paint = false;
         }
 
@@ -981,6 +1004,10 @@ fn system_zone() -> TimeZone {
 #[cfg(test)]
 #[path = "../../tests/support/compact.rs"]
 mod compact;
+
+#[cfg(test)]
+#[path = "../../tests/support/first_frame.rs"]
+mod first_frame;
 
 #[cfg(test)]
 #[path = "../../tests/support/settings.rs"]

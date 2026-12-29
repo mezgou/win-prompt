@@ -263,7 +263,7 @@ fn history_profile(root: &Path) -> (Directory, PathBuf) {
     (directory, base.join("home-PRIVATE_SENTINEL"))
 }
 
-fn with_history(case: impl FnOnce(Directory, PathBuf, PathBuf)) {
+fn with_history<T>(case: impl FnOnce(Directory, PathBuf, PathBuf) -> T) -> T {
     use crate::history_fixture::Fixture;
 
     let temp = Fixture::new();
@@ -274,12 +274,36 @@ fn with_history(case: impl FnOnce(Directory, PathBuf, PathBuf)) {
         .to_string();
     let file = home.join(format!("{rel}-11111111-0000-7000-a000-123456789abc.jsonl"));
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    case(directory, home, file);
+    case(directory, home, file)
 }
 
 fn local_worker(directory: Directory, home: &Path) -> Workers {
     let home = home.to_path_buf();
     Workers::with_location(directory, no_startup, move || Ok(home.clone())).unwrap()
+}
+
+impl Workers {
+    /// Exercise the regular history worker without consulting the user's profile or startup key.
+    pub(in crate::runtime) fn with_import<T>(rows: usize, run: impl FnOnce(Self, u64) -> T) -> T {
+        use std::io::{BufWriter, Write};
+
+        with_history(|directory, home, file| {
+            let now = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second()).unwrap();
+            let mut writer = BufWriter::new(fs::File::create_new(file).unwrap());
+            for n in 0..rows {
+                writer.write_all(record_at(n, now).as_bytes()).unwrap();
+            }
+            let bytes = writer.into_inner().unwrap().metadata().unwrap().len();
+            let mut prefs = Preferences {
+                history: Some(sources::history_folder(&home).unwrap().scope),
+                tray_only: true,
+                ..Default::default()
+            };
+            prefs.anchor.bottom = false;
+            assert!(save(&directory, &prefs));
+            run(local_worker(directory, &home), bytes)
+        })
+    }
 }
 
 #[test]
