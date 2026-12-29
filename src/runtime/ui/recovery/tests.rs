@@ -10,6 +10,7 @@ use crate::app::presentation::Desktop;
 use crate::app::view::Sample;
 use crate::domain::account::{AccountKind, AccountSnapshot, Action, Failure};
 use crate::domain::usage::HistoryError;
+use crate::platform::shell::MenuItem;
 
 const BINDING: Binding = Binding {
     home: [1; 32],
@@ -45,13 +46,37 @@ fn question(state: &AppState, revision: usize) -> Recovery {
 
 fn commands(state: &AppState) -> Vec<Command> {
     Ui::items(state)
-        .into_iter()
-        .flatten()
+        .iter()
+        .flat_map(MenuItem::actions)
+        .copied()
         .map(|(command, label, _)| {
             assert!(!label.contains(PATH));
             command
         })
         .collect()
+}
+
+#[test]
+fn animations_submenu_checks_the_preference_even_without_a_renderer() {
+    use crate::app::AnimationMode::{Off, On, System};
+
+    let mut state = failed(Preferences::default());
+    for mode in [System, On, Off] {
+        choose(&mut state, Command::Animations(mode));
+        let menu = Ui::items(&state);
+        let options = menu.iter().find_map(|entry| match entry {
+            MenuItem::Submenu("&Animations", options) => Some(options),
+            _ => None,
+        });
+        assert_eq!(
+            options.unwrap().as_slice(),
+            [
+                (Command::Animations(System), "&System", mode == System),
+                (Command::Animations(On), "&On", mode == On),
+                (Command::Animations(Off), "O&ff", mode == Off),
+            ]
+        );
+    }
 }
 
 #[test]
@@ -104,8 +129,9 @@ fn tray_offers_each_applicable_command_without_bypassing_confirmation() {
 
 fn startup_items(state: &AppState) -> Vec<(Command, &'static str, bool)> {
     Ui::items(state)
-        .into_iter()
-        .flatten()
+        .iter()
+        .flat_map(MenuItem::actions)
+        .copied()
         .filter(|(cmd, ..)| matches!(cmd, Command::Startup(_) | Command::RetryStartup(_)))
         .collect()
 }

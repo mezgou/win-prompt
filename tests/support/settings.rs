@@ -61,6 +61,7 @@ fn settings_review_round_trip() -> Result<()> {
         std::fs::write(&key, "private-sentinel").unwrap();
         let _dispatcher = Dispatcher::new()?;
         let mut ui = Ui::new(None, false)?;
+        ui.display.contrast = false;
         ui.display.animations = false;
         ui.resample();
         let mut workers = Workers::isolated(&directory);
@@ -70,6 +71,7 @@ fn settings_review_round_trip() -> Result<()> {
 
         let next = Preferences {
             locked: true,
+            animations: AnimationMode::On,
             ..Default::default()
         };
         let bytes = settings::encode(&next).unwrap();
@@ -78,6 +80,7 @@ fn settings_review_round_trip() -> Result<()> {
             ui.state.persistence.problem == Some(Problem::Changed)
         })?;
         assert!(!ui.state.prefs.locked);
+        assert_eq!(ui.state.prefs.animations, AnimationMode::System);
         assert_eq!(ui.dispatch(Event::Command(Command::Open)), Effect::Activate);
         ui.present()?;
         for expected in [Command::Collapse, Command::ReloadPreferences] {
@@ -115,6 +118,7 @@ fn settings_review_round_trip() -> Result<()> {
             ui.state.history.residual.is_some()
         })?;
         assert_eq!(ui.state.prefs, next);
+        assert!(ui.animation_interval().is_some());
         assert_eq!(
             visible_command(&ui.layout, ui.state.focus),
             Some(Command::Account)
@@ -129,9 +133,9 @@ fn settings_review_round_trip() -> Result<()> {
         })?;
         assert!(
             Ui::items(&ui.state)
-                .into_iter()
-                .flatten()
-                .any(|(command, _, _)| { command == Command::ReloadPreferences })
+                .iter()
+                .flat_map(MenuItem::actions)
+                .any(|&(command, _, _)| command == Command::ReloadPreferences)
         );
         ui.dispatch(Event::Command(Command::ReloadPreferences));
         pump(&mut ui, &mut workers, Ui::reviewing)?;

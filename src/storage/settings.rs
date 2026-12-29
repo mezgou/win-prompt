@@ -1,14 +1,15 @@
 //! Only explicit preferences and opaque permissions enter this versioned schema.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::app::preferences::ReadError;
 use crate::app::presentation::Anchor;
-use crate::app::{Binding, Preferences};
+use crate::app::{AnimationMode, Binding, Preferences};
 use crate::domain::period::Period;
 
-const VERSION: u32 = 1;
+const V1: u32 = 1;
+const V2: u32 = 2;
 
 #[derive(Deserialize)]
 struct Header<'a> {
@@ -37,6 +38,12 @@ impl Header<'_> {
 #[serde(deny_unknown_fields)]
 struct Settings {
     version: u32,
+    #[serde(
+        default,
+        deserialize_with = "read_override",
+        skip_serializing_if = "Option::is_none"
+    )]
+    animations: Option<bool>,
     tray_only: bool,
     quiet: bool,
     locked: bool,
@@ -48,6 +55,11 @@ struct Settings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     history_paused: bool,
     pending_cleanup: bool,
+}
+
+// Only absence selects System. Even a null field would break V1 readers.
+fn read_override<'de, D: Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(input).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -99,7 +111,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     }
 
     let header: Header<'_> = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
-    if header.version > VERSION {
+    if header.version > V2 {
         return Err(ReadError::Newer);
     }
 
@@ -108,13 +120,20 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     }
 
     let stored: Settings = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
-    if stored.version != VERSION || !stored.valid() {
+    if !stored.valid() {
         return Err(ReadError::Invalid);
     }
+    let animations = match (stored.version, stored.animations) {
+        (V1, None) => AnimationMode::System,
+        (V2, Some(true)) => AnimationMode::On,
+        (V2, Some(false)) => AnimationMode::Off,
+        _ => return Err(ReadError::Invalid),
+    };
 
     Ok(Preferences {
         tray_only: stored.tray_only,
         quiet: stored.quiet,
+        animations,
         locked: stored.locked,
         anchor: Anchor {
             monitor: stored.anchor.monitor,
@@ -140,8 +159,15 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
 }
 
 pub(crate) fn encode(prefs: &Preferences) -> Option<Vec<u8>> {
+    // Keep System byte-compatible with 1.0, including after removing an override.
+    let (version, animations) = match prefs.animations {
+        AnimationMode::System => (V1, None),
+        AnimationMode::On => (V2, Some(true)),
+        AnimationMode::Off => (V2, Some(false)),
+    };
     let stored = Settings {
-        version: VERSION,
+        version,
+        animations,
         tray_only: prefs.tray_only,
         quiet: prefs.quiet,
         locked: prefs.locked,
@@ -180,6 +206,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn animation_overrides_upgrade_and_restore_a_legacy_profile() {
+        // A 1.0 profile independent of the current writer. Downgrading must
+        // preserve placement, both bindings and the paused history decision.
+        let legacy = json!({
+            "version": 1, "tray_only": false, "quiet": true, "locked": true,
+            "anchor": {
+                "monitor": r"\\.\DISPLAY12", "right": false, "bottom": true, "x": 26, "y": 91
+            },
+            "period": "this_month", "startup": true,
+            "account": { "home": vec![1; 32], "cli": vec![2; 32] },
+            "history": vec![3; 32], "history_paused": true, "pending_cleanup": false
+        });
+        let mut prefs = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(prefs.animations, AnimationMode::System);
+        assert_eq!(prefs.animations, Preferences::default().animations);
+
+        for (mode, enabled) in [(AnimationMode::On, true), (AnimationMode::Off, false)] {
+            prefs.animations = mode;
+            let bytes = encode(&prefs).unwrap();
+            let mut expected = legacy.clone();
+            expected["version"] = json!(2);
+            expected["animations"] = json!(enabled);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                expected
+            );
+            assert_eq!(decode(&bytes).unwrap(), prefs);
+        }
+
+        prefs.animations = AnimationMode::System;
+        let restored = encode(&prefs).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&restored).unwrap(),
+            legacy
+        );
+    }
+
+    #[test]
+    fn only_v2_accepts_and_requires_an_explicit_boolean_override() {
+        let bytes = encode(&consented()).unwrap();
+        let base: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for (version, value) in [
+            (1, Some(json!(true))),
+            (1, Some(json!(null))),
+            (2, None),
+            (2, Some(json!(null))),
+            (2, Some(json!("on"))),
+            (2, Some(json!(1))),
+        ] {
+            let mut bad = base.clone();
+            bad["version"] = json!(version);
+            if let Some(value) = value {
+                bad["animations"] = value;
+            }
+            assert_eq!(
+                decode(&serde_json::to_vec(&bad).unwrap()),
+                Err(ReadError::Invalid)
+            );
+        }
+    }
+
+    #[test]
     fn only_allowed_settings_round_trip_with_independent_consents() {
         for account in [
             None,
@@ -192,6 +280,7 @@ mod tests {
                 let prefs = Preferences {
                     tray_only: true,
                     quiet: true,
+                    animations: AnimationMode::System,
                     locked: true,
                     anchor: Anchor {
                         monitor: r"\\.\DISPLAY12".into(),
@@ -246,7 +335,7 @@ mod tests {
             Err(ReadError::Invalid)
         );
         assert_eq!(
-            decode(br#"{"version":2,"new_field":1}"#),
+            decode(br#"{"version":3,"new_field":1}"#),
             Err(ReadError::Newer)
         );
         assert_eq!(
@@ -288,10 +377,10 @@ mod tests {
 
     #[test]
     fn only_a_named_version_can_identify_a_newer_document() {
-        assert_eq!(decode(b"[2]"), Err(ReadError::Invalid));
-        assert_eq!(decode(b"[2,null,null,null]"), Err(ReadError::Invalid));
+        assert_eq!(decode(b"[3]"), Err(ReadError::Invalid));
+        assert_eq!(decode(b"[3,null,null,null]"), Err(ReadError::Invalid));
         assert_eq!(
-            decode(br#"{"version":2,"anchor":[],"account":false}"#),
+            decode(br#"{"version":3,"anchor":[],"account":false}"#),
             Err(ReadError::Newer)
         );
     }

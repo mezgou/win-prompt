@@ -8,9 +8,9 @@ use windows::Win32::UI::Shell::{
     NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, PostMessageW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, MF_CHECKED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_NULL,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
@@ -88,19 +88,37 @@ impl Tray {
             if point.x == -1 && point.y == -1 {
                 GetCursorPos(&mut point)?;
             }
-            let menu = DropGuard::new(CreatePopupMenu()?, |menu| {
-                let _ = DestroyMenu(menu);
-            });
-            for (index, item) in entries.iter().enumerate() {
-                if let Some((_, name, checked)) = item {
-                    let flags = if *checked {
+            let popup = || {
+                CreatePopupMenu().map(|menu| {
+                    DropGuard::new(menu, |menu| {
+                        let _ = DestroyMenu(menu);
+                    })
+                })
+            };
+            let menu = popup()?;
+            let mut id = 0;
+            for item in entries {
+                let target = match item {
+                    MenuItem::Separator => {
+                        AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null())?;
+                        continue;
+                    }
+                    MenuItem::Action(_) => *menu,
+                    MenuItem::Submenu(name, _) => {
+                        let child = popup()?;
+                        AppendMenuW(*menu, MF_POPUP, child.0 as usize, &HSTRING::from(*name))?;
+                        // DestroyMenu on the parent now includes this submenu.
+                        DropGuard::dismiss(child)
+                    }
+                };
+                for &(_, name, checked) in item.actions() {
+                    let flags = if checked {
                         MF_STRING | MF_CHECKED
                     } else {
                         MF_STRING
                     };
-                    AppendMenuW(*menu, flags, index + 1, &HSTRING::from(*name))?;
-                } else {
-                    AppendMenuW(*menu, MF_SEPARATOR, 0, PCWSTR::null())?;
+                    id += 1;
+                    AppendMenuW(target, flags, id, &HSTRING::from(name))?;
                 }
             }
 
@@ -116,17 +134,38 @@ impl Tray {
             );
             // Dismiss correctly on the next invocation after an outside click.
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-            let selection = (choice.0 as usize)
-                .checked_sub(1)
-                .and_then(|i| entries.get(i))
-                .copied()
-                .flatten();
-            Ok(selection.map(|entry| entry.0))
+            Ok(selection(entries, choice.0 as usize))
         }
     }
 }
 
-pub(crate) type MenuItem = Option<(Command, &'static str, bool)>;
+type Action = (Command, &'static str, bool);
+
+pub(crate) enum MenuItem {
+    Action(Action),
+    Submenu(&'static str, Vec<Action>),
+    Separator,
+}
+
+impl MenuItem {
+    pub(crate) fn actions(&self) -> &[Action] {
+        match self {
+            Self::Action(entry) => std::slice::from_ref(entry),
+            Self::Submenu(_, entries) => entries,
+            Self::Separator => &[],
+        }
+    }
+}
+
+// TrackPopupMenu returns a single command ID across the entire menu tree.
+fn selection(entries: &[MenuItem], id: usize) -> Option<Command> {
+    let index = id.checked_sub(1)?;
+    entries
+        .iter()
+        .flat_map(MenuItem::actions)
+        .nth(index)
+        .map(|a| a.0)
+}
 
 fn tooltip(title: &str) -> [u16; 128] {
     let mut buffer = [0; 128];
@@ -155,8 +194,27 @@ impl Drop for Tray {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::AppState;
     use crate::app::view::{Sample, View};
+    use crate::app::{AnimationMode, AppState};
+
+    #[test]
+    fn popup_ids_skip_separators_and_submenu_headers() {
+        use Command::{Animations, Exit, Open};
+
+        let on = Animations(AnimationMode::On);
+        let off = Animations(AnimationMode::Off);
+        let menu = [
+            MenuItem::Action((Open, "Open", false)),
+            MenuItem::Separator,
+            MenuItem::Submenu("Animations", vec![(on, "On", true), (off, "Off", false)]),
+            MenuItem::Action((Exit, "Exit", false)),
+        ];
+        assert_eq!(selection(&menu, 0), None);
+        for (index, command) in [Open, on, off, Exit].into_iter().enumerate() {
+            assert_eq!(selection(&menu, index + 1), Some(command));
+        }
+        assert_eq!(selection(&menu, 5), None);
+    }
 
     #[test]
     fn a_long_selection_cannot_displace_either_limit_or_its_reset() {

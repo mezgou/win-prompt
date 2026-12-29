@@ -23,10 +23,19 @@ pub(crate) struct Binding {
     pub(crate) cli: [u8; 32],
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AnimationMode {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Preferences {
     pub(crate) tray_only: bool,
     pub(crate) quiet: bool,
+    pub(crate) animations: AnimationMode,
     pub(crate) locked: bool,
     pub(crate) anchor: Anchor,
     pub(crate) period: Period,
@@ -66,6 +75,7 @@ pub(crate) enum Command {
     Hybrid,
     TrayOnly,
     Quiet,
+    Animations(AnimationMode),
     Lock,
     Reset,
     Startup(StartupAction),
@@ -412,6 +422,7 @@ impl AppState {
                     self.prefs.tray_only = command == TrayOnly;
                 }
             }
+            Event::Command(Animations(mode)) => self.prefs.animations = mode,
             Event::Command(Lock) => self.prefs.locked = !self.prefs.locked,
             Event::Command(Reset) => self.prefs.anchor = Anchor::default(),
             Event::Tab(forward) if self.visit && !tabs.is_empty() => {
