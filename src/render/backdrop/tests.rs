@@ -11,7 +11,6 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
 };
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, IsWindowVisible, MSG, MWMO_INPUTAVAILABLE,
@@ -121,15 +120,9 @@ fn exercise_host() -> Result<()> {
         let _ = unsafe { DestroyWindow(hwnd) };
     });
 
-    // SAFETY: On success, the new region is transferred to this hidden window.
-    unsafe {
-        assert!(!IsWindowVisible(*hwnd).as_bool());
-        let region = CreateRoundRectRgn(0, 0, 377, 401, 72, 72);
-        if SetWindowRgn(*hwnd, Some(region), false) == 0 {
-            let _ = DeleteObject(region.into());
-            panic!("could not apply the synthetic window region");
-        }
-    }
+    // SAFETY: The owned window is live on this STA.
+    assert!(!unsafe { IsWindowVisible(*hwnd) }.as_bool());
+    crate::platform::window::set_widget_region(*hwnd, 376, 400, 36.0)?;
 
     let compositor = activate::<Compositor>()?;
     let desktop: ICompositorDesktopInterop = compositor.cast()?;

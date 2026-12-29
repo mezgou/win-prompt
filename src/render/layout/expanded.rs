@@ -106,7 +106,7 @@ impl Layout {
             return Err(E_BOUNDS.into());
         }
         let collapse = Box2::new(right, 20.0 + (height - 36.0) / 2.0, 36.0, 36.0);
-        self.item(collapse.inset(2.0), Paint::Raised);
+        self.item(collapse.inset(2.0), Paint::Collapse);
         self.item(collapse.inset(10.0), Paint::Symbol(Symbol::Collapse));
         self.button(collapse, Command::Collapse, "Collapse");
 
@@ -191,12 +191,12 @@ impl Layout {
         let label = text.measure(name, Style::Action, Some(self.body() - 32.0))?;
         let height = (label.height + 16.0).max(38.0);
         let bounds = self.row(y, height);
-        let (paint, ink) = if selected {
-            (Paint::Raised, Ink::Selection)
+        let ink = if selected {
+            Ink::Selection
         } else {
-            (Paint::Selector, Ink::Secondary)
+            Ink::Secondary
         };
-        self.item(bounds, paint);
+        self.item(bounds, Paint::Action { selected });
         self.label(label, bounds, ink, true);
         self.button(bounds, command, name);
         Ok(height)

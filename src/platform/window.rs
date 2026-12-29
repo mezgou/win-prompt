@@ -1,5 +1,6 @@
 mod gestures;
 mod input;
+mod region;
 mod review;
 mod timer;
 mod tooltip;
@@ -10,7 +11,6 @@ use std::panic::catch_unwind;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
@@ -35,6 +35,7 @@ use windows::core::{Error, PCWSTR, Result, w};
 use super::accessibility::{Accessibility, Ticket};
 use super::session::Change;
 use super::signal::{Signal, millis};
+pub(crate) use region::apply as set_widget_region;
 
 pub(super) const TRAY: u32 = WM_APP + 1;
 pub(crate) const DESKTOP: u32 = WM_APP + 2;
@@ -173,7 +174,7 @@ pub(crate) struct Host {
     widget: Window,
     host: Window,
     pub(crate) access: Accessibility,
-    placement: Option<(RECT, i32, bool)>,
+    placement: Option<(RECT, f32, bool)>,
     scrolling: Option<bool>,
     timer: timer::FrameTimer,
 }
@@ -233,7 +234,7 @@ impl Host {
     pub(crate) fn place(
         &mut self,
         bounds: RECT,
-        radius: i32,
+        radius: f32,
         topmost: bool,
         interactive: bool,
         activate: bool,
@@ -248,8 +249,7 @@ impl Host {
             .is_none_or(|(b, r, _)| size(b) != size(bounds) || r != radius);
         let stack_changed = self.placement.is_none_or(|(_, _, last)| last != topmost);
 
-        // SAFETY: All changes address the live widget on its owning STA. Windows
-        // takes ownership of a successful window region. On failure it is still ours.
+        // SAFETY: All changes address the live widget on its owning STA.
         unsafe {
             if IsIconic(hwnd).as_bool() {
                 if !activate {
@@ -258,16 +258,7 @@ impl Host {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
             if shape_changed {
-                let region =
-                    CreateRoundRectRgn(0, 0, width + 1, height + 1, 2 * radius, 2 * radius);
-                if region.is_invalid() {
-                    return Err(Error::from_thread());
-                }
-                if SetWindowRgn(hwnd, Some(region), false) == 0 {
-                    let error = Error::from_thread();
-                    let _ = DeleteObject(region.into());
-                    return Err(error);
-                }
+                set_widget_region(hwnd, width, height, radius)?;
             }
 
             if changed || activate {

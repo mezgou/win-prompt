@@ -87,7 +87,10 @@ fn check_navigation(layout: &mut Layout, height: f32) {
 
         let b = layout.visible(target).unwrap();
         let mid = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-        assert_eq!(layout.hit(mid).and_then(|hit| hit.command), Some(command));
+        assert_eq!(
+            layout.hit(mid, 1.0).and_then(|hit| hit.command),
+            Some(command)
+        );
         if let Some((_, height)) = layout.viewport()
             && target.h <= height
         {
@@ -189,7 +192,7 @@ fn both_period_orientations_paint_the_selection_before_every_period_label() {
             let thumb = layout
                 .elements
                 .iter()
-                .position(|e| matches!(e.paint, Paint::Period))
+                .position(|e| matches!(e.paint, Paint::Period(p) if p == period))
                 .unwrap();
             assert_eq!(thumb - selector, if stacked { 3 } else { 1 });
             assert!(

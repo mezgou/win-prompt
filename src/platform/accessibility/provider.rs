@@ -35,12 +35,13 @@ use super::abi::{
     self, Fragment, Fragment_Impl, FragmentRoot, FragmentRoot_Impl, Out, Simple, Simple_Impl,
 };
 use super::{Action, Bridge, Item, PageKey, Role, Tree, Viewport, invalid, unavailable};
+use crate::app::presentation::Outline;
 
 pub(super) struct View {
     pub(super) page: PageKey,
     pub(super) viewport: Option<Viewport>,
     pub(super) bounds: RECT,
-    radius: i32,
+    radius: f32,
     pub(super) focus: Option<u32>,
     pub(super) entries: Vec<Entry>,
     pub(super) status: Option<String>,
@@ -68,7 +69,7 @@ impl View {
             page: None,
             viewport: None,
             bounds: RECT::default(),
-            radius: 0,
+            radius: 0.0,
             focus: None,
             entries: Vec::new(),
             status: None,
@@ -122,10 +123,8 @@ impl View {
             return false;
         }
 
-        let radius = f64::from(self.radius.max(0)).min((right - left).min(bottom - top) / 2.0);
-        let dx = (radius - (x - left).min(right - x)).max(0.0);
-        let dy = (radius - (y - top).min(bottom - y)).max(0.0);
-        dx * dx + dy * dy <= radius * radius
+        let size = ((right - left) as i32, (bottom - top) as i32);
+        Outline::new(size, self.radius).contains((x - left) as i32, (y - top) as i32)
     }
 
     pub(super) fn find(&self, id: u32) -> Option<&Entry> {

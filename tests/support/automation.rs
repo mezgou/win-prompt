@@ -56,7 +56,7 @@ fn shared_retry_has_one_identity_and_one_tab_stop() -> Result<()> {
             view.local.action = Some((command, "Retry"));
             view.focus = Some(command);
             let layout = Layout::measure(&view, &mut text)?;
-            let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
+            let tree = projection(&layout, &view, RECT::default(), 1.0);
 
             assert_eq!(tree.items.iter().filter(|item| item.id == id).count(), 1);
             assert_eq!(tree.focus, Some(id));
@@ -81,7 +81,7 @@ fn focused_footer_stays_visible_when_the_work_area_shrinks() -> Result<()> {
         for height in [480.0, 234.0, 188.0, 480.0] {
             let mut layout = Layout::measure(&view, &mut text)?;
             layout.fit(height, offset, view.focus);
-            let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
+            let tree = projection(&layout, &view, RECT::default(), 1.0);
             let cost = tree.items.iter().find(|item| item.id == 5).unwrap();
             let footer = layout
                 .targets
@@ -96,7 +96,7 @@ fn focused_footer_stays_visible_when_the_work_area_shrinks() -> Result<()> {
             assert_eq!(cost.bounds.bottom, (visible.y + visible.h).round() as i32);
             assert_eq!(
                 layout
-                    .hit((visible.x + 2.0, visible.y + 2.0))
+                    .hit((visible.x + 2.0, visible.y + 2.0), 1.0)
                     .unwrap()
                     .command,
                 view.focus
@@ -122,7 +122,7 @@ fn unknown_and_zero_limits_stay_distinct_without_announcing_reset_ticks() -> Res
         for minutes in [31, 30, 29] {
             view.limits[1].reset = format!("Resets in {minutes}m");
             let layout = Layout::measure(&view, &mut text)?;
-            let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
+            let tree = projection(&layout, &view, RECT::default(), 1.0);
 
             assert_eq!(
                 tree.status.as_deref(),
@@ -340,8 +340,7 @@ fn publish(
         assert!(!IsWindowVisible(hwnd).as_bool());
     }
 
-    let radius = (layout.radius * scale).round() as i32;
-    let mut tree = projection(layout, &view, bounds, radius, scale);
+    let mut tree = projection(layout, &view, bounds, scale);
     // Keep the synthetic status unchanged through all later redraws and pages
     // to check that UIA clients receive just one notification.
     if view.period == Period::SevenDays {

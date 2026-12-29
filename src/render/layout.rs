@@ -11,8 +11,9 @@ use windows::core::Result;
 
 use super::text::{Label, Style, Text};
 use crate::app::Command;
-use crate::app::presentation::Form;
+use crate::app::presentation::{Form, Outline};
 use crate::app::view::{Limit, QuotaWindow, View};
+use crate::domain::period::Period;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub(crate) struct Box2 {
@@ -48,6 +49,7 @@ impl Box2 {
 pub(super) enum Ink {
     Primary,
     Secondary,
+    Unselected(Period),
     Selection,
 }
 
@@ -89,8 +91,9 @@ pub(super) enum Paint {
     Ring(Meter),
     Divider,
     Selector,
-    Raised,
-    Period,
+    Period(Period),
+    Collapse,
+    Action { selected: bool },
 }
 
 #[derive(PartialEq)]
@@ -204,14 +207,11 @@ impl Layout {
         Ok(layout)
     }
 
-    pub(crate) fn hit(&self, point: (f32, f32)) -> Option<&Target> {
-        if self.width <= 0.0 || self.height <= 0.0 {
-            return None;
-        }
-        let radius = self.radius.min(self.width / 2.0).min(self.height / 2.0);
-        let x = point.0.clamp(radius, self.width - radius);
-        let y = point.1.clamp(radius, self.height - radius);
-        if (x - point.0).hypot(y - point.1) > radius {
+    pub(crate) fn hit(&self, point: (f32, f32), scale: f32) -> Option<&Target> {
+        // A captured button-up can arrive beyond the window region.
+        let px = |value: f32| (value * scale).round() as i32;
+        let outline = Outline::new((px(self.width), px(self.height)), self.radius * scale);
+        if !outline.contains(px(point.0), px(point.1)) {
             return None;
         }
         self.targets
@@ -282,8 +282,15 @@ mod tests {
             let capsule = Layout::measure(&View::new(&state), &mut text).unwrap();
             assert_eq!((capsule.width, capsule.height), (width, 60.0));
             assert_eq!(capsule.tabs, [Command::Open]);
-            assert!(capsule.hit((0.0, 0.0)).is_none());
-            assert!(capsule.hit((1.0, 30.0)).is_some());
+            assert!(capsule.hit((0.0, 0.0), 1.0).is_none());
+            assert!(capsule.hit((1.0, 30.0), 1.0).is_some());
+            for (scale, first) in [(1.0, 22.0), (1.25, 28.0)] {
+                for y in [0.0, 60.0 - 1.0 / scale] {
+                    let hit = |x| capsule.hit((x / scale, y), scale).and_then(|t| t.command);
+                    assert_eq!(hit(first), Some(Command::Open));
+                    assert_eq!(hit(first - 1.0), None);
+                }
+            }
 
             state.update(Event::Command(Command::Open), &[]);
             let card = Layout::measure(&View::new(&state), &mut text).unwrap();
@@ -300,11 +307,11 @@ mod tests {
             );
             assert!(card.drag.contains((260.0, 32.0)));
             assert_eq!(
-                card.hit((340.0, 36.0)).unwrap().command,
+                card.hit((340.0, 36.0), 1.0).unwrap().command,
                 Some(Command::Collapse)
             );
             assert_eq!(
-                card.hit((176.0, height - 122.0)).unwrap().command,
+                card.hit((176.0, height - 122.0), 1.0).unwrap().command,
                 Some(Command::Select(Period::SevenDays))
             );
         }

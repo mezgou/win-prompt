@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::period::Period;
 use crate::render::layout::Element;
 
 const FRAME: Option<Duration> = Some(Duration::from_millis(16));
@@ -210,7 +211,7 @@ fn two_rapid_reversals_keep_the_last_sample_and_discard_old_deadlines() {
 fn segment(x: f32, y: f32) -> Layout {
     let mut layout = Layout::default();
     layout.elements.push(Element {
-        paint: Paint::Period,
+        paint: Paint::Period(Period::Today),
         bounds: Box2::new(x, y, 106.0, 32.0),
     });
     layout

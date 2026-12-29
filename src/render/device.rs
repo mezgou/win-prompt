@@ -124,7 +124,7 @@ impl Device {
             self.clip.SetSize(visible)?;
             self.visible = frame.size;
         }
-        let radius = frame.motion.shape(frame.layout).radius * frame.scale;
+        let radius = frame.pixel_radius();
         if self.radius != radius {
             self.clip.SetCornerRadius(Vector2 {
                 X: radius,

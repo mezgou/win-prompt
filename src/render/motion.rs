@@ -10,6 +10,8 @@ use super::layout::{Box2, Layout, Paint};
 use crate::app::Command;
 
 const WASH: Duration = Duration::from_millis(80);
+const HOVER: f32 = 0.055;
+const PRESS: f32 = 0.12;
 const PERIOD: Duration = Duration::from_millis(140);
 
 #[derive(Clone, Copy)]
@@ -116,7 +118,7 @@ fn selector(layout: &Layout) -> Option<Box2> {
     layout
         .elements
         .iter()
-        .find_map(|e| matches!(e.paint, Paint::Period).then_some(e.bounds))
+        .find_map(|e| matches!(e.paint, Paint::Period(_)).then_some(e.bounds))
 }
 
 #[derive(Default)]
@@ -176,9 +178,9 @@ impl Motion {
             if hover != Some(command) {
                 0.0
             } else if pressed == Some(command) {
-                0.12
+                PRESS
             } else {
-                0.055
+                HOVER
             }
         };
 
@@ -235,6 +237,10 @@ impl Motion {
             .iter()
             .find(|f| f.command == command)
             .map_or(0.0, |f| f.alpha(self.now))
+    }
+
+    pub(super) fn pressure(&self, command: Command) -> f32 {
+        ((self.highlight(command) - HOVER) / (PRESS - HOVER)).clamp(0.0, 1.0)
     }
 
     pub(super) fn period(&self, bounds: Box2) -> Box2 {

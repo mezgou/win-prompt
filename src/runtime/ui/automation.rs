@@ -38,12 +38,12 @@ fn identifier(command: Option<Command>, order: usize) -> u32 {
     }
 }
 
-fn projection(layout: &Layout, view: &View, bounds: RECT, radius: i32, scale: f32) -> Tree {
+fn projection(layout: &Layout, view: &View, bounds: RECT, scale: f32) -> Tree {
     let x = |v: f32| bounds.left + (v * scale).round() as i32;
     let y = |v: f32| bounds.top + (v * scale).round() as i32;
     let mut tree = Tree {
         bounds,
-        radius,
+        radius: layout.radius * scale,
         page: (view.form == Form::Expanded).then_some((view.page, view.page_index)),
         status: view.announcement(),
         viewport: layout.viewport().map(|(range, height)| Viewport {
@@ -113,8 +113,8 @@ fn input(layout: &Layout, action: Action) -> Option<Event> {
 }
 
 impl Ui {
-    pub(super) fn publish(&self, view: &View, radius: i32) {
-        let tree = projection(&self.layout, view, self.bounds, radius, self.scale());
+    pub(super) fn publish(&self, view: &View) {
+        let tree = projection(&self.layout, view, self.bounds, self.scale());
         self.host.access.update(tree);
     }
 
@@ -188,7 +188,7 @@ mod tests {
                 let view = View::new(state);
                 let tray = view.tray_summary();
                 let layout = Layout::measure(&view, &mut text)?;
-                let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
+                let tree = projection(&layout, &view, RECT::default(), 1.0);
                 let open = identifier(Some(Command::Open), 0);
                 let button = tree.items.iter().find(|item| item.id == open).unwrap();
                 assert_eq!(button.description, view.description());
@@ -256,7 +256,7 @@ mod tests {
             assert!(visible_command(&layout, Some(Command::DisableHistory)).is_none());
 
             fit_view(&mut state, &mut view, &mut layout, 234.0, 0.0);
-            let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
+            let tree = projection(&layout, &view, RECT::default(), 1.0);
 
             assert_eq!(state.page, Page::Summary);
             assert_eq!(tree.focus, Some(2));
@@ -313,7 +313,7 @@ mod tests {
                 let mut view = View::new(&state);
                 let mut layout = Layout::measure(&view, &mut text)?;
                 fit_view(&mut state, &mut view, &mut layout, 234.0, 0.0);
-                let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
+                let tree = projection(&layout, &view, RECT::default(), 1.0);
 
                 assert_eq!(state.page, page);
                 assert!(visible_command(&layout, Some(grant)).is_none());

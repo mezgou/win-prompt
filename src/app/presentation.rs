@@ -15,6 +15,44 @@ pub(crate) struct Presentation {
     pub(crate) interactive: bool,
 }
 
+/// Rounded widget bounds in physical pixels. A partially covered pixel belongs
+/// to the widget, even when its top-left corner falls outside the curve.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Outline {
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    pub(crate) radius: f32,
+}
+
+impl Outline {
+    pub(crate) fn new((width, height): (i32, i32), radius: f32) -> Self {
+        Self {
+            width,
+            height,
+            radius: radius.min(width.min(height) as f32 * 0.5).max(0.0),
+        }
+    }
+
+    /// Both ends of a scanline use its widest cross section. Rounding down
+    /// keeps fractional coverage but excludes pixels touching at just a point.
+    pub(crate) fn inset(self, row: i32) -> i32 {
+        let r = f64::from(self.radius);
+        let dy = r - f64::from((row + 1).min(self.height - row));
+        if dy <= 0.0 {
+            return 0;
+        }
+        (r - (r * r - dy * dy).sqrt()).floor() as i32
+    }
+
+    pub(crate) fn contains(self, x: i32, y: i32) -> bool {
+        if !(0..self.height).contains(&y) {
+            return false;
+        }
+        let inset = self.inset(y);
+        (inset..self.width - inset).contains(&x)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Desktop {
     pub(crate) desktop: bool,

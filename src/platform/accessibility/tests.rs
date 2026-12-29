@@ -261,7 +261,7 @@ fn expanded(remaining: u8) -> Tree {
             right: 386,
             bottom: 410,
         },
-        radius: 36,
+        radius: 36.0,
         focus: Some(1),
         items,
         ..Tree::default()
@@ -578,7 +578,7 @@ fn check_compact_bounds(window: Window) -> Result<()> {
     };
     window.ui.update(Tree {
         bounds,
-        radius: 30,
+        radius: 30.0,
         items: vec![Item {
             id: 21,
             reveal: 0.0,
@@ -596,7 +596,13 @@ fn check_compact_bounds(window: Window) -> Result<()> {
     unsafe {
         let middle = query.ElementProviderFromPoint(-400.0, -60.0)?;
         assert_eq!(query.ElementProviderFromPoint(-500.0, -60.0)?, middle);
+        assert_eq!(query.ElementProviderFromPoint(-478.0, -90.0)?, middle);
+        assert_eq!(query.ElementProviderFromPoint(-187.0, -31.0)?, middle);
         let mut output = ptr::dangling_mut();
+        (query.vtable().ElementProviderFromPoint)(query.as_raw(), -479.0, -90.0, &mut output)
+            .ok()?;
+        assert!(output.is_null());
+        output = ptr::dangling_mut();
         (query.vtable().ElementProviderFromPoint)(query.as_raw(), -499.0, -89.0, &mut output)
             .ok()?;
         assert!(output.is_null());

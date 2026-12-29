@@ -137,13 +137,13 @@ impl Layout {
         } else {
             Box2::new(selected.x, y + 3.0, width, height - 6.0)
         };
-        self.item(thumb, Paint::Period);
+        self.item(thumb, Paint::Period(view.period));
 
         for (period, segment) in Period::ALL.into_iter().zip(segments) {
             let (style, ink) = if period == view.period {
                 (Style::Selected, Ink::Selection)
             } else {
-                (Style::Period, Ink::Secondary)
+                (Style::Period, Ink::Unselected(period))
             };
 
             let label = text.measure(period.label(), style, None)?;
