@@ -26,7 +26,9 @@ Follow the [window policy](../architecture/03-windows.md). Pause automatic switc
 
 Keep visible controls, hit regions and accessibility bounds aligned. Suppress activation of a moving target if alignment cannot be maintained. If the transparent area intercepts outside clicks, switch geometry immediately and fade content inside the final shape. Do not leave an invisible expanded window over another application.
 
-Stop compositor animations when settled. No breathing glow, shimmer, looping spinner or frame timer runs at rest. Refresh a visible countdown only when its text changes. Hidden widgets submit no frames. When Windows [disables animations](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.animationsenabled), finish every transition immediately, including any in progress.
+The [Animations submenu](05-interaction.md#tray-and-context-menu) controls form transitions, period selection, pointer feedback and any meter interpolation together. **System** follows the [Windows animation setting](https://learn.microsoft.com/en-us/uwp/api/windows.ui.viewmanagement.uisettings.animationsenabled) by default. **On** opts into motion in WinPrompt alone. **Off** always skips it. High contrast suppresses motion in all three modes.
+
+When motion becomes disabled, show the final state immediately and cancel the next frame. Re-enabling motion affects only subsequent changes. Stop compositor animations when settled. No breathing glow, shimmer, looping spinner or frame timer runs at rest. Refresh a visible countdown only when its text changes. Hidden widgets submit no frames.
 
 ## Keyboard and UI Automation
 

@@ -21,6 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface, RuntimeName, w};
 
+use crate::app::AnimationMode;
+
 pub(crate) struct Display {
     pub(crate) text: f32,
     pub(crate) contrast: bool,
@@ -29,6 +31,15 @@ pub(crate) struct Display {
 }
 
 impl Display {
+    pub(crate) fn allows_motion(&self, mode: AnimationMode) -> bool {
+        !self.contrast
+            && match mode {
+                AnimationMode::System => self.animations,
+                AnimationMode::On => true,
+                AnimationMode::Off => false,
+            }
+    }
+
     pub(crate) fn read() -> Self {
         let name = HSTRING::from(UISettings::NAME);
         // SAFETY: Activate in this dispatcher's STA. A cached activation factory
@@ -78,7 +89,7 @@ impl Display {
             text: text.max(1.0),
             contrast,
             always_show_focus,
-            animations: animations && !contrast,
+            animations,
         }
     }
 }
@@ -92,5 +103,30 @@ pub(crate) fn report(message: &'static str) {
             w!("WinPrompt"),
             MB_ICONERROR | MB_OK,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_system_tracks_windows_and_high_contrast_always_disables_motion() {
+        use AnimationMode::{Off, On, System};
+
+        for animations in [false, true] {
+            for contrast in [false, true] {
+                let display = Display {
+                    text: 1.0,
+                    contrast,
+                    always_show_focus: false,
+                    animations,
+                };
+                assert_eq!(
+                    [System, On, Off].map(|mode| display.allows_motion(mode)),
+                    [animations && !contrast, !contrast, false]
+                );
+            }
+        }
     }
 }

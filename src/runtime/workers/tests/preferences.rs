@@ -5,6 +5,7 @@ use std::sync::mpsc::TryRecvError;
 
 use super::*;
 use crate::account_fixture::snapshot;
+use crate::app::AnimationMode;
 use crate::app::connection::Clock;
 use crate::app::preferences::Registration::{Absent, Disabled, Enabled, Foreign, Unreadable};
 use crate::app::preferences::StartupAction::{Check, Disable, Enable};
@@ -858,23 +859,43 @@ fn recovery_after_a_busy_file_keeps_later_edits_separate() {
 #[test]
 fn a_sharing_conflict_on_an_unchanged_file_keeps_save_retry_available() {
     fixture("busy-settings", |directory| {
-        assert!(save(&directory, &Preferences::default()));
+        let original = Preferences {
+            locked: true,
+            startup: true,
+            history_paused: true,
+            ..authorized()
+        };
+        assert!(save(&directory, &original));
         let mut workers = Workers::isolated(&directory);
         let mut state = AppState::default();
         round_trip(&mut state, &mut workers);
         let hold = directory.settings().unwrap();
 
         state.update(Event::Command(Command::Quiet), &[]);
+        state.update(Event::Command(Command::Animations(AnimationMode::Off)), &[]);
         round_trip(&mut state, &mut workers);
         assert_eq!(state.persistence.problem, Some(Problem::Write));
-        assert_eq!(load(&directory), Ok(Preferences::default()));
+        assert_eq!(state.prefs.animations, AnimationMode::Off);
+        assert_eq!(load(&directory).unwrap(), original);
 
         drop(hold);
         state.update(Event::Command(Command::RetryPreferences), &[]);
         round_trip(&mut state, &mut workers);
         stop(workers);
         assert_eq!(state.persistence.problem, None);
-        assert!(load(&directory).unwrap().quiet);
+        let saved = Preferences {
+            quiet: true,
+            animations: AnimationMode::Off,
+            ..original
+        };
+        assert_eq!(load(&directory).unwrap(), saved);
+
+        let mut restarted = AppState::default();
+        let mut workers = Workers::isolated(&directory);
+        round_trip(&mut restarted, &mut workers);
+        assert_eq!(restarted.prefs, saved);
+        assert!(restarted.settled());
+        stop(workers);
     });
 }
 

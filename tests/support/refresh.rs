@@ -152,6 +152,92 @@ fn frame(ui: &Ui) -> Frame<'_> {
     }
 }
 
+#[test]
+#[ignore = "uses a private Windows desktop and native Direct2D bitmaps"]
+fn animation_preferences_interrupt_only_effective_motion() -> Result<()> {
+    use AnimationMode::{Off, On, System};
+
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let raster = Frame::rasterizer()?;
+        let mut ui = widget(false, 96, true)?;
+        let notify = |ui: &mut Ui, animations, contrast| {
+            let display = Display {
+                animations,
+                contrast,
+                ..ui.display
+            };
+            ui.update_display(display, false);
+        };
+        let settled = |ui: &mut Ui, t| -> Result<()> {
+            assert_eq!(ui.motion.delay(ms(t)), None);
+            assert!(submit(ui, t)?);
+            assert_eq!(ui.motion.delay(ms(t)), None);
+            assert_eq!(
+                ui.bounds,
+                ui.monitor
+                    .place(&ui.state.prefs.anchor, ui.layout.width, ui.layout.height)
+            );
+            let mut instant = Motion::default();
+            instant.sample(ms(t), None, ui.hover, ui.pressed);
+            let actual = frame(ui);
+            let expected = Frame {
+                motion: &instant,
+                ..actual
+            };
+            assert!(raster(&actual)? == raster(&expected)?);
+            assert!(!submit(ui, t + 1)?);
+            Ok(())
+        };
+
+        let request = start(&mut ui, 0);
+        observe(&mut ui, 1, request, quota(74));
+        history(&mut ui, 2, 1000, 100);
+        assert!(submit(&mut ui, 2)?);
+
+        // Windows starts with animations off. An explicit On survives a
+        // change to the Windows switch without dropping the current form.
+        send(&mut ui, 3, Event::Command(Command::Animations(On)));
+        send(&mut ui, 4, desktop_event(true));
+        assert!(submit(&mut ui, 4)?);
+        assert!(submit(&mut ui, 36)?);
+        assert!(ui.motion.moving());
+        notify(&mut ui, true, false);
+        assert!(submit(&mut ui, 40)?);
+        assert!(ui.motion.moving());
+        assert!(ui.motion.delay(ms(40)).is_some());
+        send(&mut ui, 41, Event::Command(Command::Animations(Off)));
+        settled(&mut ui, 41)?;
+
+        // Resuming cannot replay the interrupted expansion. Interrupt a
+        // selector and pointer fade together before their next frame is due.
+        send(&mut ui, 45, Event::Command(Command::Animations(System)));
+        assert!(!submit(&mut ui, 45)?);
+        ui.hover(Some(Command::Account));
+        send(
+            &mut ui,
+            50,
+            Event::Command(Command::Select(Period::SevenDays)),
+        );
+        assert!(submit(&mut ui, 50)?);
+        assert!(submit(&mut ui, 66)?);
+        assert!(ui.motion.delay(ms(66)).is_some());
+        notify(&mut ui, false, false);
+        settled(&mut ui, 67)?;
+        notify(&mut ui, true, false);
+        settled(&mut ui, 70)?;
+
+        send(&mut ui, 75, Event::Command(Command::Animations(On)));
+        send(&mut ui, 80, desktop_event(false));
+        assert!(submit(&mut ui, 80)?);
+        assert!(ui.motion.moving());
+        notify(&mut ui, true, true);
+        settled(&mut ui, 85)?;
+        notify(&mut ui, true, false);
+        settled(&mut ui, 90)
+    })
+}
+
 // Exercise the actual frame submitted by the input path. Forcing focus in a
 // drawing fixture would miss a mouse activation that leaked a keyboard cue.
 #[test]

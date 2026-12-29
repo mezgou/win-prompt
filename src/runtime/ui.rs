@@ -14,7 +14,7 @@ use crate::app::preferences::{Outcome, Problem, ReadError, Registration, Startup
 use crate::app::presentation::Form;
 use crate::app::schedule::Now;
 use crate::app::view::{Sample, View};
-use crate::app::{AppState, Command, Effect, Event};
+use crate::app::{AnimationMode, AppState, Command, Effect, Event};
 use crate::domain::account::Failure;
 use crate::platform::Display;
 use crate::platform::desktop::DesktopObserver;
@@ -260,6 +260,7 @@ impl Ui {
     fn dispatch_at(&mut self, event: Event, clock: Clock) -> Effect {
         let open = matches!(event, Event::Command(Command::Open));
         let before = self.state.page;
+        let animations = self.state.prefs.animations;
         let owner = self.state.connection.account.generation();
         let had_usage = self.state.history.latest.is_some();
         let previous = self.state.persistence.warning();
@@ -272,6 +273,9 @@ impl Ui {
         self.refresh_view |= clock.now.unix < self.state.clock.now.unix
             || self.next_label.is_some_and(|at| clock.now.unix >= at);
         let effect = self.state.update_at(event, &self.layout.tabs, clock);
+        if animations != self.state.prefs.animations {
+            self.apply_motion_policy();
+        }
         if self.state.focus.is_none() {
             self.keyboard_cues = false;
         }
@@ -329,6 +333,23 @@ impl Ui {
             self.motion = Motion::default();
             self.paint = true;
             self.scrolled = true;
+        }
+    }
+
+    fn animation_interval(&self) -> Option<Duration> {
+        self.display
+            .allows_motion(self.state.prefs.animations)
+            .then_some(self.frame_interval)
+    }
+
+    fn apply_motion_policy(&mut self) {
+        if self.animation_interval().is_none() {
+            // A preference alone need not change the view. Retire every wake
+            // and keep the final pointer fill even if motion resumes immediately.
+            self.scrolled |= self.motion.moving();
+            self.motion
+                .sample(self.state.clock.now.elapsed, None, self.hover, self.pressed);
+            self.paint = true;
         }
     }
 
@@ -513,10 +534,7 @@ impl Ui {
 
     fn display_changed(&mut self) {
         self.zone = system_zone();
-        self.display = Display::read();
-        self.motion = Motion::default();
-        self.refresh_view = true;
-        self.available = (0.0, 0.0);
+        let mut monitor_changed = true;
 
         // Crossing a DPI boundary can itself trigger this notification. During
         // capture the saved monitor still belongs to the previous placement.
@@ -525,7 +543,8 @@ impl Ui {
             self.set_drag_monitor(current);
         } else if let Some(monitor) = Monitor::resolve(&self.state.prefs.anchor) {
             // A press on a relocated target is no longer a valid click.
-            if self.monitor != monitor && (self.drag.is_some() || self.pressed.is_some()) {
+            monitor_changed = self.monitor != monitor;
+            if monitor_changed && (self.drag.is_some() || self.pressed.is_some()) {
                 self.cancel();
             }
             self.monitor = monitor;
@@ -533,37 +552,54 @@ impl Ui {
             self.cancel();
         }
         self.frame_interval = self.monitor.frame_interval();
-        self.retry();
+        self.update_display(Display::read(), monitor_changed);
         self.resample();
+    }
+
+    fn update_display(&mut self, display: Display, monitor_changed: bool) {
+        // A Windows animation notification alone must not interrupt an opt-in
+        // transition. Only invalidate geometry when its inputs change.
+        if monitor_changed
+            || self.display.text != display.text
+            || self.display.contrast != display.contrast
+        {
+            self.motion = Motion::default();
+            self.available = (0.0, 0.0);
+        }
+        self.display = display;
+        self.apply_motion_policy();
+        self.refresh_view = true;
+        self.retry();
     }
 
     fn items(state: &AppState) -> Vec<MenuItem> {
         use Command::*;
+        use MenuItem::{Action, Separator, Submenu};
 
         let prefs = &state.prefs;
-        let mut items = vec![Some((Open, "Open WinPrompt", false))];
+        let mut items = vec![Action((Open, "Open WinPrompt", false))];
         if state.sample.is_none() && state.persistence.loading() {
-            items.push(Some((Exit, "Exit WinPrompt", false)));
+            items.push(Action((Exit, "Exit WinPrompt", false)));
             return items;
         }
         let connection = &state.connection;
         if prefs.account.is_some() || prefs.history.is_some() {
-            items.push(Some((Refresh, "Refresh", false)));
+            items.push(Action((Refresh, "Refresh", false)));
         }
         if prefs.account.is_some() {
-            items.push(None);
+            items.push(Separator);
             if connection.signing_in() {
-                items.push(Some((CancelSignIn, "Cancel sign-in", false)));
+                items.push(Action((CancelSignIn, "Cancel sign-in", false)));
             } else if connection.signed_out() {
-                items.push(Some((SignIn, "Sign in with ChatGPT…", false)));
+                items.push(Action((SignIn, "Sign in with ChatGPT…", false)));
             }
-            items.push(Some((Disconnect, "Disconnect from Codex", false)));
+            items.push(Action((Disconnect, "Disconnect from Codex", false)));
         } else if state.may_connect() {
-            items.push(None);
-            items.push(Some((Connect, "Connect to Codex…", false)));
+            items.push(Separator);
+            items.push(Action((Connect, "Connect to Codex…", false)));
         }
         if state.may_enable_history() {
-            items.push(None);
+            items.push(Separator);
             let title = if state.prefs.history_paused {
                 "Confirm history folder…"
             } else if prefs.history.is_some() {
@@ -571,16 +607,16 @@ impl Ui {
             } else {
                 "Enable local history…"
             };
-            items.push(Some((EnableHistory, title, false)));
+            items.push(Action((EnableHistory, title, false)));
         }
         if state.may_clear_history() {
             if items
                 .last()
-                .is_none_or(|last| !matches!(last, Some((EnableHistory, _, _))))
+                .is_none_or(|last| !matches!(last, Action((EnableHistory, _, _))))
             {
-                items.push(None);
+                items.push(Separator);
             }
-            items.push(Some((
+            items.push(Action((
                 DisableHistory,
                 if prefs.history.is_some() {
                     "Disable and clear local history…"
@@ -590,41 +626,51 @@ impl Ui {
                 false,
             )));
         } else if state.history.cleanup_failed {
-            items.push(None);
-            items.push(Some((RetryCleanup, "Retry cleanup", false)));
+            items.push(Separator);
+            items.push(Action((RetryCleanup, "Retry cleanup", false)));
         }
         if let Some(problem) = state.persistence.problem {
             match problem {
-                Problem::Read(ReadError::Invalid | ReadError::Newer) => items.push(Some((
+                Problem::Read(ReadError::Invalid | ReadError::Newer) => items.push(Action((
                     RecoverPreferences,
                     "Reset unreadable settings…",
                     false,
                 ))),
                 Problem::Changed | Problem::Read(ReadError::Unreadable) => {
-                    items.push(Some((ReloadPreferences, "Reload settings…", false)))
+                    items.push(Action((ReloadPreferences, "Reload settings…", false)))
                 }
                 Problem::Write => {
-                    items.push(Some((RetryPreferences, "Retry saving settings", false)))
+                    items.push(Action((RetryPreferences, "Retry saving settings", false)))
                 }
                 Problem::Worker => {}
             }
         }
         if state.persistence.can_recheck_startup() {
-            items.push(Some((
+            items.push(Action((
                 Startup(StartupAction::Check),
                 "Recheck startup",
                 false,
             )));
         }
         items.extend([
-            None,
-            Some((Hybrid, "Hybrid", !prefs.tray_only)),
-            Some((TrayOnly, "Tray only", prefs.tray_only)),
-            Some((Quiet, "Quiet mode", prefs.quiet)),
-            None,
-            Some((Lock, "Lock position", prefs.locked)),
-            Some((Reset, "Reset position", false)),
-            None,
+            Separator,
+            Action((Hybrid, "Hybrid", !prefs.tray_only)),
+            Action((TrayOnly, "Tray only", prefs.tray_only)),
+            Action((Quiet, "Quiet mode", prefs.quiet)),
+            Submenu(
+                "&Animations",
+                [
+                    (AnimationMode::System, "&System"),
+                    (AnimationMode::On, "&On"),
+                    (AnimationMode::Off, "O&ff"),
+                ]
+                .map(|(mode, label)| (Animations(mode), label, prefs.animations == mode))
+                .into(),
+            ),
+            Separator,
+            Action((Lock, "Lock position", prefs.locked)),
+            Action((Reset, "Reset position", false)),
+            Separator,
         ]);
         if let Some(command) = state.persistence.startup_command() {
             let registration = state.persistence.registration;
@@ -636,13 +682,13 @@ impl Ui {
                 _ if matches!(command, RetryStartup(_)) => "Start with Windows (retry)",
                 _ => "Start with Windows",
             };
-            items.push(Some((
+            items.push(Action((
                 command,
                 title,
                 registration == Registration::Enabled,
             )));
         }
-        items.push(Some((Exit, "Exit WinPrompt", false)));
+        items.push(Action((Exit, "Exit WinPrompt", false)));
         items
     }
 
@@ -877,6 +923,7 @@ impl Ui {
             });
             let period_changed = previous.is_some_and(|old| old.period != view.period);
             let offset = if same { self.layout.offset() } else { 0.0 };
+            let animate = self.animation_interval().is_some() && !area_changed;
             let text = match &mut self.text {
                 Some(text) => text,
                 None => self.text.insert(Text::new()?),
@@ -888,7 +935,6 @@ impl Ui {
                 self.display.text,
                 !self.display.contrast,
             )?;
-            let animate = self.display.animations && !area_changed;
             self.available = (width, height);
             let limit = if view.page == crate::app::Page::Summary {
                 height
@@ -998,20 +1044,20 @@ impl Ui {
         let changed = self.refresh_layout(&elapsed)?;
         let view = self.view.as_ref().ok_or(E_FAIL)?;
         let layout = &self.layout;
+        let now = elapsed();
+        let moving = self.motion.moving();
+        let due = self.motion.delay(now) == Some(Duration::ZERO);
+        if self.paint || due {
+            let interval = self.animation_interval();
+            self.motion.sample(now, interval, self.hover, self.pressed);
+        }
+
+        let shape = self.motion.shape(layout);
         let anchor = self
             .drag
             .as_mut()
             .and_then(|drag| drag.destination(&self.monitor, (layout.width, layout.height)))
             .unwrap_or(&self.state.prefs.anchor);
-        let now = elapsed();
-        let moving = self.motion.moving();
-        let due = self.motion.delay(now) == Some(Duration::ZERO);
-        if self.paint || due {
-            let interval = self.display.animations.then_some(self.frame_interval);
-            self.motion.sample(now, interval, self.hover, self.pressed);
-        }
-
-        let shape = self.motion.shape(layout);
         let bounds = self.monitor.place(anchor, shape.width, shape.height);
         let size = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         let scale = self.scale();
