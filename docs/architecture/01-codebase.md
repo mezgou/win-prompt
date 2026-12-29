@@ -84,10 +84,10 @@ src/
     index.rs               SQLite transactions, cursors and range queries
     index/version.rs       SQLite schema and compatibility checks
 tests/
-  fixtures/                synthetic protocol, history and price cases
-  support/                 test CLI, native harnesses and measurements
+  fixtures/                synthetic rollout shared by history tests
+  support/                 fake CLI, disposable profiles, native harnesses and measurements
   lifecycle.rs             executable-level acceptance tests
-  performance.rs           release executable measurements
+  performance.rs           counter checks and opt-in release executable measurements
   version.rs               README and Cargo version consistency
 docs/architecture/         decisions and verification gates
 ```

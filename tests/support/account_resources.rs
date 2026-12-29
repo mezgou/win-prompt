@@ -10,9 +10,8 @@ use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, WaitForSingleObject,
-};
+use windows::Win32::System::Memory::{GetProcessHeap, HEAP_SUMMARY, HeapSummary};
+use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, WaitForSingleObject};
 
 use super::Process;
 use metrics::Snapshot;
@@ -52,10 +51,25 @@ impl Witness {
     }
 }
 
-fn snapshot() -> Snapshot {
-    // SAFETY: A current-process pseudo-handle stays valid and needs no close.
-    let handle = unsafe { GetCurrentProcess() };
-    Snapshot::read(handle, std::process::id())
+// A heap can commit more pages without retaining more live allocations. Report both
+// for the host's default heap alongside the independent process-wide growth checks.
+fn report_host(snapshot: Snapshot, run: usize, stage: &str) {
+    let mut heap = HEAP_SUMMARY {
+        cb: size_of::<HEAP_SUMMARY>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The current process owns the borrowed heap. The sized output lives
+    // on this thread's stack and is read only after the synchronous call succeeds.
+    unsafe {
+        let handle = GetProcessHeap().unwrap();
+        assert!(HeapSummary(handle, 0, &mut heap).as_bool());
+    }
+
+    snapshot.report("account", run, stage);
+    println!(
+        "fixture=account run={run} heap_allocated_bytes={} heap_committed_bytes={}",
+        heap.cbAllocated, heap.cbCommitted,
+    );
 }
 
 pub(crate) fn measure(mut refresh: impl FnMut() -> u128) {
@@ -69,18 +83,18 @@ pub(crate) fn measure(mut refresh: impl FnMut() -> u128) {
     for _ in 0..samples.len() {
         refresh();
     }
-    snapshot().report("account", 0, "warmup");
-    let baseline = snapshot();
+    report_host(Snapshot::current(), 0, "warmup");
+    let baseline = Snapshot::current();
 
     for run in 0..commits.len() {
-        let before = snapshot();
+        let before = Snapshot::current();
         let mut child_ticks = 0;
         for elapsed in &mut samples {
             let start = Instant::now();
             child_ticks += refresh();
             *elapsed = start.elapsed().as_secs_f64() * 1_000.0;
         }
-        let after = snapshot();
+        let after = Snapshot::current();
 
         samples.sort_unstable_by(f64::total_cmp);
         println!(
@@ -95,7 +109,7 @@ pub(crate) fn measure(mut refresh: impl FnMut() -> u128) {
             after.cpu_percent(before),
             child_ticks as f64 / 10_000.0,
         );
-        after.report("account", run + 1, "reaped");
+        report_host(after, run + 1, "reaped");
 
         assert!(after.handles <= baseline.handles, "retained handles");
         assert!(after.threads <= baseline.threads, "retained threads");

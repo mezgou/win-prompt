@@ -63,6 +63,7 @@ cargo test --locked --lib runtime::ui::compact:: -- --ignored --test-threads=1
 cargo test --release --locked --lib runtime::ui::settings::settings_review_round_trip -- --ignored --exact --test-threads=1
 cargo test --release --locked --lib runtime::ui::automation::external::external_client_operates_the_widget -- --ignored --exact --test-threads=1
 cargo test --release --locked --lib runtime::workers::tests::preferences::benchmark::replace_while_watching -- --ignored --exact --nocapture --test-threads=1
+cargo test --release --locked --lib runtime::sync::tests::account_refresh_resources -- --ignored --exact --nocapture --test-threads=1
 cargo test --release --locked --lib runtime::response::loaded_tray -- --ignored --exact --nocapture --test-threads=1
 python -B -m unittest discover -s tools -p test_check_pricing.py
 ```
@@ -77,6 +78,8 @@ cargo test --release --locked --lib dense_history_with_live_appends_and_pruning 
 For decoder, migration or rollback changes, use the [history upgrade protocol](../verification/history-upgrade.md). A clean-machine installation check remains separate.
 
 For the settings workload, start timing immediately before the external rename. Stop when the reducer reports the conflict, with the old history plan and values gone. Check handles at both ends of each 100-event series after reopening the index. Discard the warm-up series and report median and worst p95 over five more series. This excludes painting and the time a user spends deciding. The tray workload measures native message round trips and append delivery. Measure input to the first changed frame separately.
+
+The offline `account_refresh_resources` check runs 100 warm-up refreshes and five batches of 100 against a fake CLI over real pipes. Compare [allocated and committed bytes](https://learn.microsoft.com/en-us/windows/win32/api/heapapi/ns-heapapi-heap_summary) on the host's default heap separately from process-wide private commit and private working set. The test rejects uninterrupted growth in either process measure and checks handles and threads after each batch.
 
 For CLI performance work, select a diagnostic below with an installed signed Codex CLI. They set up disposable signed-out profiles with ephemeral credentials. The short check exercises two requests. The compressed five-minute series exercises twelve requests at 25-second intervals. Report worker and child CPU, peak job memory and child cleanup. Neither series establishes normal connected-account behavior or idle cost.
 

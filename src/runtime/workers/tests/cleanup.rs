@@ -26,6 +26,18 @@ fn submit(workers: &mut Workers, operation: Operation, count: usize) -> Vec<Even
     receive(workers, count)
 }
 
+fn authorize_cleanup(workers: &mut Workers) {
+    let pending = Preferences {
+        pending_cleanup: true,
+        ..Default::default()
+    };
+    let saved = submit(workers, Operation::Save(Box::new(pending)), 1);
+    assert!(matches!(
+        saved.as_slice(),
+        [Event::Completed(Outcome::Saved(true))]
+    ));
+}
+
 #[test]
 fn missing_settings_report_an_orphan_after_read_and_after_authorized_removal() {
     fixture("orphan", |directory| {
@@ -56,15 +68,7 @@ fn missing_settings_report_an_orphan_after_read_and_after_authorized_removal() {
         ));
         assert!(path.exists());
 
-        let pending = Preferences {
-            pending_cleanup: true,
-            ..Default::default()
-        };
-        let saved = submit(&mut workers, Operation::Save(Box::new(pending)), 1);
-        assert!(matches!(
-            saved.as_slice(),
-            [Event::Completed(Outcome::Saved(true))]
-        ));
+        authorize_cleanup(&mut workers);
         let cleared = submit(&mut workers, Operation::ClearIndex, 2);
         assert!(matches!(
             cleared.as_slice(),
@@ -104,15 +108,7 @@ fn recovery_reports_preserved_files_and_never_adopts_a_newer_index() {
             ]
         ));
 
-        let pending = Preferences {
-            pending_cleanup: true,
-            ..Default::default()
-        };
-        let saved = submit(&mut workers, Operation::Save(Box::new(pending)), 1);
-        assert!(matches!(
-            saved.as_slice(),
-            [Event::Completed(Outcome::Saved(true))]
-        ));
+        authorize_cleanup(&mut workers);
         let cleared = submit(&mut workers, Operation::ClearIndex, 2);
         assert!(matches!(
             cleared.as_slice(),
@@ -197,11 +193,7 @@ fn consented_startup_recovers_a_hot_journal_beside_a_newer_quarantine() {
         let path = directory.database().unwrap();
         let journal = path.with_extension("sqlite3-journal");
         let archive = path.with_extension("sqlite3.invalid");
-        fs::write(&file, record(1)).unwrap();
-        let mut state = AppState::default();
-        let mut workers = local_worker(directory.clone(), &home);
-        allow(&mut state, &mut workers);
-        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        let (_, workers) = indexed_worker(&directory, &home, &file);
         stop(workers);
         fs::remove_file(file).unwrap();
 

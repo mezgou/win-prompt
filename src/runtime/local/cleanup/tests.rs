@@ -128,6 +128,9 @@ fn a_damaged_newer_header_and_an_uncheckpointed_wal_are_preserved() {
     fs::remove_file(&database).unwrap();
     drop(Index::open(&database, [1; 32]).unwrap());
     let original = fs::read(&database).unwrap();
+
+    // Removal must recheck the files even if the last inspection preceded the WAL.
+    assert!(inspect_index(&directory).unwrap());
     let mut wal = [0; 64];
     wal[..4].copy_from_slice(&0x377f_0682_u32.to_be_bytes());
     fs::write(root.join(WAL), wal).unwrap();

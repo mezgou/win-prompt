@@ -12,11 +12,7 @@ fn replace_while_watching() {
     }
 
     with_history(|directory, home, file| {
-        fs::write(&file, record(1)).unwrap();
-        let mut state = AppState::default();
-        let mut workers = local_worker(directory.clone(), &home);
-        allow(&mut state, &mut workers);
-        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        let (mut state, mut workers) = indexed_worker(&directory, &home, &file);
         let original = state.prefs.clone();
         let path = directory.settings_path();
         let temp = path.with_file_name("external.tmp");

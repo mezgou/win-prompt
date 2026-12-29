@@ -1,5 +1,6 @@
 use std::fs;
 use std::mem::DropGuard;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -255,8 +256,8 @@ fn record_at(number: usize, when: jiff::Timestamp) -> String {
     format!("{row}\n")
 }
 
-fn history_profile(root: &std::path::Path) -> (Directory, PathBuf) {
-    let base = std::path::Path::new(root.to_str().unwrap().trim_start_matches(r"\\?\"));
+fn history_profile(root: &Path) -> (Directory, PathBuf) {
+    let base = Path::new(root.to_str().unwrap().trim_start_matches(r"\\?\"));
     let data = base.join("private");
     let directory = Instance::at(&data).unwrap().unwrap().directory();
     (directory, base.join("home-PRIVATE_SENTINEL"))
@@ -276,7 +277,7 @@ fn with_history(case: impl FnOnce(Directory, PathBuf, PathBuf)) {
     case(directory, home, file);
 }
 
-fn local_worker(directory: Directory, home: &std::path::Path) -> Workers {
+fn local_worker(directory: Directory, home: &Path) -> Workers {
     let home = home.to_path_buf();
     Workers::with_location(directory, no_startup, move || Ok(home.clone())).unwrap()
 }
@@ -286,7 +287,7 @@ fn folder_review_and_scanning_agree_on_windows_path_spelling() {
     with_history(|directory, home, file| {
         fs::write(&file, record(1)).unwrap();
         let alias = format!("{}/", home.to_str().unwrap().replace('\\', "/"));
-        let mut workers = local_worker(directory, std::path::Path::new(&alias));
+        let mut workers = local_worker(directory, Path::new(&alias));
         let mut state = AppState::default();
         allow(&mut state, &mut workers);
         until(&mut state, &mut workers, |s| {
@@ -295,7 +296,7 @@ fn folder_review_and_scanning_agree_on_windows_path_spelling() {
         stop(workers);
 
         assert_eq!(total(&state), Some(14_600));
-        let folder = sources::history_folder(std::path::Path::new(&alias)).unwrap();
+        let folder = sources::history_folder(Path::new(&alias)).unwrap();
         assert_eq!(folder.path, home.to_str().unwrap());
         assert_eq!(Some(folder.scope), state.prefs.history);
     });
@@ -380,11 +381,7 @@ fn a_changed_destination_never_discards_the_previous_index() {
     with_history(|directory, home, file| {
         let db = directory.database().unwrap();
         let key = db.with_file_name("index.key");
-        fs::write(&file, record(1)).unwrap();
-        let mut state = AppState::default();
-        let mut workers = local_worker(directory.clone(), &home);
-        allow(&mut state, &mut workers);
-        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        let (state, workers) = indexed_worker(&directory, &home, &file);
         let old_scope = state.prefs.history;
         stop(workers);
         let initial = (fs::read(&db).unwrap(), fs::read(&key).unwrap());
@@ -434,6 +431,16 @@ fn allow(state: &mut AppState, workers: &mut Workers) {
     state.update(Event::Command(Command::GrantHistory), &[]);
     until(state, workers, AppState::settled);
     assert!(state.prefs.account.is_none());
+}
+
+fn indexed_worker(directory: &Directory, home: &Path, file: &Path) -> (AppState, Workers) {
+    fs::write(file, record(1)).unwrap();
+    let mut state = AppState::default();
+    let mut workers = local_worker(directory.clone(), home);
+    allow(&mut state, &mut workers);
+    until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+
+    (state, workers)
 }
 
 #[test]
@@ -524,11 +531,7 @@ fn corruption_is_isolated_until_explicit_rebuild_then_newer_data_is_preserved() 
     with_history(|directory, home, file| {
         let path = directory.database().unwrap();
         let isolated = path.with_extension("sqlite3.invalid");
-        fs::write(&file, record(1)).unwrap();
-        let mut state = AppState::default();
-        let mut worker = local_worker(directory.clone(), &home);
-        allow(&mut state, &mut worker);
-        until(&mut state, &mut worker, |s| total(s) == Some(14_600));
+        let (_, worker) = indexed_worker(&directory, &home, &file);
         stop(worker);
 
         fs::write(&path, b"synthetic-damaged-file").unwrap();
@@ -615,11 +618,7 @@ fn failed_unlink_keeps_the_disabled_marker_and_recovers_on_a_new_worker() {
     with_history(|directory, home, file| {
         let db = directory.database().unwrap();
         let key = db.with_file_name("index.key");
-        fs::write(&file, record(1)).unwrap();
-        let mut state = AppState::default();
-        let mut workers = local_worker(directory.clone(), &home);
-        allow(&mut state, &mut workers);
-        until(&mut state, &mut workers, |s| total(s) == Some(14_600));
+        let (mut state, mut workers) = indexed_worker(&directory, &home, &file);
 
         let lease = fs::OpenOptions::new()
             .read(true)
