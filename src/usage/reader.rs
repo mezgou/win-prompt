@@ -262,6 +262,7 @@ impl Reader {
     pub(crate) fn slice(
         &mut self,
         keys: &Keys,
+        max_facts: usize,
         cancelled: &impl Fn() -> bool,
     ) -> io::Result<Option<(Checkpoint, Batch)>> {
         let start = Instant::now();
@@ -324,6 +325,11 @@ impl Reader {
             if lf {
                 records += 1;
                 self.checkpoint.offset = self.consumed;
+                // Yield before decoding the next line. All facts and gaps through
+                // this checkpoint must still commit together.
+                if batch.facts.len() >= max_facts {
+                    break;
+                }
             }
         }
 
@@ -364,7 +370,7 @@ mod tests {
     fn drain(mut reader: Reader, keys: &Keys) -> (Checkpoint, Batch) {
         let mut result = Batch::default();
         for _ in 0..1024 {
-            let (checkpoint, batch) = reader.slice(keys, &|| false).unwrap().unwrap();
+            let (checkpoint, batch) = reader.slice(keys, MAX_RECORDS, &|| false).unwrap().unwrap();
             result.facts.extend(batch.facts);
             result.issues.extend(batch.issues);
             if checkpoint.state != ScanState::Reading {
@@ -457,7 +463,10 @@ mod tests {
         let input = SAMPLE.to_owned() + &"x".repeat(MAX_SLICE * 2);
         let (keys, mut reader) = open(&files, input.as_bytes(), false);
 
-        let (checkpoint, _) = reader.slice(&keys, &|| false).unwrap().unwrap();
+        let (checkpoint, _) = reader
+            .slice(&keys, MAX_RECORDS, &|| false)
+            .unwrap()
+            .unwrap();
 
         assert_eq!(checkpoint.state, ScanState::Reading);
         assert!(reader.consumed <= MAX_SLICE as u64);

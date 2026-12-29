@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::domain::usage::{Batch, Totals};
 use crate::history_fixture::Fixture;
+use crate::usage::reader::{MAX_RECORDS, SLICE};
 
 const SAMPLE: &str = include_str!("../../../tests/fixtures/rollout-0.180.0.jsonl");
 const NAME: &str = "rollout-2026-12-27T01-00-00-11111111-0000-7000-a000-123456789abc.jsonl";
@@ -112,7 +113,11 @@ impl History {
         assert!(task.previous.is_some());
         let mut batch = Batch::default();
         let next = loop {
-            let (next, slice) = task.reader.slice(&self.keys, &|| false).unwrap().unwrap();
+            let (next, slice) = task
+                .reader
+                .slice(&self.keys, MAX_RECORDS, &|| false)
+                .unwrap()
+                .unwrap();
             assert_eq!(next.state, ScanState::Reading);
             batch.facts.extend(slice.facts);
             batch.issues.extend(slice.issues);
@@ -553,6 +558,61 @@ fn revoked_scope_and_other_files_cannot_enter_the_index() {
 }
 
 #[test]
+fn write_budget_smooths_stalls_and_reserves_shorter_batches_for_waiting_files() {
+    let mut budget = WriteBudget::new();
+    assert_eq!(budget.rows(false), MAX_RECORDS);
+
+    budget.completed(MAX_RECORDS, SLICE * 2);
+    assert_eq!(budget.rows(false), MAX_RECORDS * 3 / 4);
+    budget.completed(budget.rows(false), Duration::MAX);
+    assert_eq!(budget.rows(false), MAX_RECORDS / 2);
+    budget.completed(budget.rows(true), Duration::MAX);
+    assert_eq!(budget.rows(true), MAX_RECORDS / 4);
+
+    for _ in 0..10 {
+        budget.completed(budget.rows(true), Duration::ZERO);
+    }
+    assert_eq!(budget.rows(true), MAX_RECORDS);
+}
+
+#[test]
+fn a_shortened_import_commits_only_the_prefix_and_recovers_gaps_on_restart() {
+    let files = Files::new();
+    let mut history = files.open();
+    history.import_budget.completed(MAX_RECORDS, SLICE * 4);
+    let limit = history.import_budget.rows(false);
+    let prefix: String = (0..limit).map(record).collect();
+    let invalid = record(limit).replace(":4000,", ":-1,");
+    fs::write(
+        &files.file,
+        format!("{prefix}{invalid}{}", record(limit + 1)),
+    )
+    .unwrap();
+
+    // Interrupt at a real commit. A slow reader may also hit the time limit first.
+    let (_, id) = history.home.source(&files.file).unwrap();
+    let key = history.keys.source(&id);
+    while history.snapshot()[0].totals.is_none() {
+        assert!(history.busy());
+        history.step(now(), || false).unwrap();
+    }
+    let checkpoint = history
+        .index
+        .checkpoint(key, now().as_millisecond())
+        .unwrap()
+        .unwrap();
+    let saved = history.snapshot()[0].totals.unwrap().tokens / 14_600;
+    assert!((1..=limit as u64).contains(&saved));
+    assert_eq!(checkpoint.state, ScanState::Reading);
+    assert_eq!(checkpoint.offset, saved * record(0).len() as u64);
+    drop(history);
+
+    let snapshot = settle(&mut files.open());
+    assert_eq!(snapshot.totals.unwrap().tokens, 14_600 * (limit as u64 + 1));
+    assert_eq!(snapshot.gaps, [Gap::InvalidRecord]);
+}
+
+#[test]
 fn interrupted_streams_deduplicate_before_and_after_resume() {
     for compressed in [false, true] {
         let files = Files::new();
@@ -580,8 +640,6 @@ fn interrupted_streams_deduplicate_before_and_after_resume() {
 
 #[test]
 fn positional_copies_cannot_claim_a_response_across_restart_and_replay() {
-    use crate::usage::reader::MAX_RECORDS;
-
     let valid = record(1);
     let mut copy: serde_json::Value = serde_json::from_str(&valid).unwrap();
     copy["payload"]["usage"] = serde_json::json!([12000, 4000, 7000, 2600, 600, 14600]);
@@ -1574,24 +1632,38 @@ fn an_interrupted_first_inventory_still_has_a_trusted_clock_on_restart() {
 #[test]
 fn continuous_notifications_do_not_block_retention_after_inventory() {
     let files = Files::new();
-    fs::write(&files.file, record(1)).unwrap();
+    let content: String = (0..MAX_RECORDS).map(record).collect();
+    fs::write(&files.file, content).unwrap();
     let mut history = files.open();
-    assert_eq!(total(&mut history).tokens, 14_600);
+    assert_eq!(total(&mut history).tokens, 14_600 * MAX_RECORDS as u64);
 
     let later = "2027-03-01T00:00:00Z".parse().unwrap();
     history.set_calendar(later, TimeZone::UTC).unwrap();
     let later = advance_hold(&mut history, later);
-    for _ in 0..40 {
-        history.changed(&files.file);
-        history.step(later, || false).unwrap();
-    }
-
+    // Simulate slow earlier transactions without depending on the test disk.
+    history.prune_budget.completed(MAX_RECORDS, Duration::MAX);
+    history
+        .prune_budget
+        .completed(MAX_RECORDS / 2, Duration::MAX);
     let index = rusqlite::Connection::open(&files.database).unwrap();
     let count = |sql| {
         index
             .query_row(sql, [], |row| row.get::<_, i64>(0))
             .unwrap()
     };
+    let mut first_page = None;
+    for _ in 0..40 {
+        history.changed(&files.file);
+        history.step(later, || false).unwrap();
+        if first_page.is_none() {
+            let removed = MAX_RECORDS as i64 - count("SELECT count(*) FROM fact");
+            if removed > 0 {
+                first_page = Some(removed);
+            }
+        }
+    }
+
+    assert_eq!(first_page, Some(MAX_RECORDS as i64 / 4));
     assert_eq!(count("SELECT count(*) FROM fact"), 0);
     assert_eq!(count("SELECT count(*) FROM source"), 1);
     assert_eq!(count("SELECT reconciled FROM meta"), later.as_millisecond());

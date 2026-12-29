@@ -8,11 +8,17 @@ use crate::domain::usage::{Digest, HistoryError, RETENTION_MS};
 pub(crate) struct Pruning {
     pub(crate) more: bool,
     pub(crate) promoted: bool,
+    pub(crate) full_fact_page: bool,
 }
 
 impl Index {
     /// Expire dated evidence even when discovery could not read some sources.
-    pub(crate) fn prune(&mut self, before: i64, complete: bool) -> Result<Pruning, HistoryError> {
+    pub(crate) fn prune(
+        &mut self,
+        before: i64,
+        complete: bool,
+        max_changes: usize,
+    ) -> Result<Pruning, HistoryError> {
         // A missing file may have returned during a previous slice. Publish its
         // new observation before testing whether its checkpoint has expired.
         if complete && !self.touches.is_empty() {
@@ -20,13 +26,16 @@ impl Index {
             return Ok(Pruning {
                 more: true,
                 promoted: false,
+                full_fact_page: false,
             });
         }
 
         let tx = self.db.transaction()?;
         validate_meta(&tx, &self.scope)?;
-        let mut left = PAGE;
+        // Promoting a retained timestamp needs two changes in the same transaction.
+        let mut left = max_changes.clamp(2, PAGE);
         let promoted = expire_facts(&tx, before, &mut left)?;
+        let full_fact_page = left == 0;
 
         if left > 0 {
             left -= tx.execute(
@@ -50,6 +59,7 @@ impl Index {
         Ok(Pruning {
             more: left == 0,
             promoted,
+            full_fact_page,
         })
     }
 }
