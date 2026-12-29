@@ -72,7 +72,7 @@ fn send_at(ui: &mut Ui, message: u32, point: POINT) -> Result<()> {
 
 fn deliver(ui: &mut Ui, message: u32) -> Result<()> {
     loop {
-        let event = ui.host.next(None, Some(Duration::ZERO)).unwrap();
+        let event = ui.host.next(None, Some(Duration::ZERO), None).unwrap();
         // Process earlier moves, DPI changes and capture loss in delivery order.
         let received = match event {
             window::Event::Pointer(Pointer::Down, _) => message == WM_LBUTTONDOWN,

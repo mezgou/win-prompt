@@ -44,6 +44,8 @@ fn desktop_event(expand: bool) -> Event {
 fn widget(expanded: bool, dpi: u32, far: bool) -> Result<Ui> {
     let mut ui = Ui::new(None, false)?;
     ui.monitor = ui.monitor.with_dpi(dpi);
+    // Keep the scripted replies and reversals on their original 16 ms grid.
+    ui.frame_interval = ms(16);
     ui.display.text = 1.0;
     ui.display.contrast = false;
     ui.display.animations = false;
@@ -310,6 +312,7 @@ fn invalidated_replies() -> Result<()> {
         observe(&mut ui, 606_030, request, failed);
         assert!(submit(&mut ui, 606_030)?);
         assert!(!ui.motion.moving());
+        assert_eq!(ui.motion.delay(ms(606_030)), None);
         let view = ui.view.as_ref().unwrap();
         assert!(view.limits.is_empty() && view.usage.is_some());
 
@@ -336,6 +339,7 @@ fn invalidated_replies() -> Result<()> {
         );
         assert!(!ui.present_at(|| ms(86_400_002))?);
         assert!(ui.view.is_none() && !ui.motion.moving());
+        assert_eq!(ui.motion.delay(ms(86_400_002)), None);
         Ok(())
     })
 }
@@ -430,12 +434,12 @@ fn moving_replies() -> Result<()> {
                 let mut control = Motion::default();
                 control.change_form(ms(0), measure(from)?, &destination, expanding, corner);
                 if reverse && offset >= 128 {
-                    control.sample(ms(112), true, None, None);
+                    control.sample(ms(112), Some(ui.frame_interval), None, None);
                     let back = measure(from)?;
                     control.change_form(ms(128), destination, &back, false, corner);
                     destination = back;
                 }
-                control.sample(ms(offset), true, None, None);
+                control.sample(ms(offset), Some(ui.frame_interval), None, None);
                 let shape = control.shape(&destination);
                 let bounds = ui
                     .monitor

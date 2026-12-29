@@ -46,6 +46,8 @@ Use the same layout geometry for drawing, drag areas, interactive controls and U
 
 `src/render/` attaches a [Windows.UI.Composition desktop target](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/using-the-visual-layer-with-win32) to the widget HWND using the UI thread's `Windows.System.DispatcherQueue`. A D3D11 device with BGRA support backs Direct2D drawing surfaces. DirectWrite supplies text layout. Retain the visual tree and redraw affected surfaces when data, geometry or system preferences change. A hidden window accumulates invalidation until shown. Idle rendering needs no frame loop.
 
+Schedule animation samples from the start of each transition at the widget monitor's nominal refresh rate. Skip missed samples and keep the end time. The message pump waits for input, worker completions and a one-shot frame timer together. If the high-resolution timer is unavailable, the ordinary message timeout covers the frame deadline. Cancel the timer when the wait ends.
+
 For desktop sampling, request [DWM host backdrop support](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute) on the widget HWND. Use `CreateHostBackdropBrush` as the effect source and clip the resulting visual to the widget. Whole-window system materials cover the full HWND. Fall back to an opaque fill when transparency is disabled or unsupported.
 
 On device removal or target loss, release affected resources and rebuild from the latest view model. Repeated failure leaves the tray functional and defers retry to explicit open or a display change.

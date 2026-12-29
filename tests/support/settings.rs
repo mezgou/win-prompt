@@ -33,7 +33,10 @@ pub(super) fn pump(ui: &mut Ui, workers: &mut Workers, ready: impl Fn(&Ui) -> bo
         let left = deadline
             .checked_duration_since(Instant::now())
             .expect("UI stalled");
-        let event = ui.host.next(Some(workers.signal()), Some(left)).unwrap();
+        let event = ui
+            .host
+            .next(Some(workers.signal()), Some(left), None)
+            .unwrap();
         assert_ne!(ui.handle(event), Effect::Exit);
     }
 }
