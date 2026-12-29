@@ -1,14 +1,11 @@
 use super::*;
+use crate::account_fixture::{BINDING, USER, begin, snapshot};
 use crate::app::preferences::{Operation, Outcome, Registration};
 use crate::app::presentation::Desktop;
 use crate::app::view::{Block, View};
 use crate::app::{Event, Preferences};
-use crate::domain::account::{AccountSnapshot, Credits, Identity, Slot, Window};
+use crate::domain::account::{AccountSnapshot, Credits, Identity};
 
-const BINDING: Binding = Binding {
-    home: [1; 32],
-    cli: [2; 32],
-};
 const PATH: &str = r"C:\test\private-folder-sentinel";
 
 fn loaded(binding: Option<Binding>) -> AppState {
@@ -25,48 +22,19 @@ fn loaded(binding: Option<Binding>) -> AppState {
     state
 }
 
-fn preview(state: &mut AppState) -> Outcome {
+fn inspect(state: &mut AppState) {
     state.update(Event::Command(Command::Connect), &[]);
     let check = state.pending().unwrap();
     assert!(matches!(check, Operation::Inspect(_)));
     state.update(Event::Accepted(check), &[]);
+}
+
+fn preview(state: &mut AppState) -> Outcome {
+    inspect(state);
     Outcome::Location(Ok(Location {
         path: PATH.into(),
         binding: BINDING,
     }))
-}
-
-fn begin(state: &mut AppState) -> Request {
-    let request = state.connection.account.due(state.clock.now).unwrap();
-    state.update(Event::Started(request), &[]);
-    assert_eq!(state.connection.account.active(), Some(request));
-    request
-}
-
-fn snapshot(workspace: &str) -> AccountSnapshot {
-    let bucket = |id: &str, remaining: u8| Bucket {
-        id: id.into(),
-        windows: vec![Window {
-            slot: Slot::Primary,
-            duration_mins: Some(10_080),
-            remaining: Some(remaining),
-            resets_at: Some(601),
-        }],
-        ..Default::default()
-    };
-    AccountSnapshot {
-        kind: AccountKind::ChatGpt,
-        plan: Some("Unfamiliar plan".into()),
-        identity: Identity {
-            user: Some("private-user-sentinel".into()),
-            workspace: Some(workspace.into()),
-        },
-        limits: Ok(Limits {
-            buckets: vec![bucket("codex", 74), bucket("other", 15)],
-            ..Default::default()
-        }),
-        activity: None,
-    }
 }
 
 #[test]
@@ -115,6 +83,25 @@ fn leaving_consent_discards_the_preview_and_rejects_late_answers() {
 }
 
 #[test]
+fn a_failed_reinspection_cannot_grant_access_from_the_previous_preview() {
+    let mut state = loaded(None);
+    let response = preview(&mut state);
+    state.update(Event::Completed(response), &[]);
+    assert!(matches!(state.connection.preview, Some(Ok(_))));
+
+    inspect(&mut state);
+    state.update(Event::Command(Command::Grant), &[]);
+    let failed = Outcome::Location(Err(Failure::HomeChanged));
+    state.update(Event::Completed(failed), &[]);
+    state.update(Event::Command(Command::Grant), &[]);
+
+    assert_eq!(state.page, Page::Consent);
+    assert!(state.prefs.account.is_none());
+    assert!(state.pending().is_none());
+    assert!(state.connection.account.due(state.clock.now).is_none());
+}
+
+#[test]
 fn disconnect_invalidates_in_flight_data_even_if_a_previous_save_succeeds() {
     let mut state = loaded(Some(BINDING));
     let request = begin(&mut state);
@@ -140,7 +127,7 @@ fn selected_limit_follows_only_the_confirmed_owner_and_bucket() {
     assert_eq!(view.limits[0].remaining, Some(74));
     assert_eq!(view.limits[0].label, "Weekly limit");
     assert_eq!(view.plan.as_deref(), Some("Unfamiliar plan"));
-    assert!(!view.description().contains("private-user-sentinel"));
+    assert!(!view.description().contains(USER));
     assert_eq!(state.label_tick(), Some(Duration::from_secs(2)));
 
     state.update(Event::Command(Command::Bucket(1)), &[]);

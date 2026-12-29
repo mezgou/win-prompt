@@ -1,4 +1,5 @@
 use super::*;
+use crate::account_fixture::{BINDING, begin, snapshot};
 use crate::app::connection::Clock;
 use crate::app::preferences::{Operation, Outcome, Registration};
 use crate::app::presentation::Desktop;
@@ -119,6 +120,62 @@ fn local_access_requires_its_own_durable_approval() {
     assert!(state.prefs.account.is_none());
     assert!(state.connection.bound.is_none());
     assert!(state.settled());
+}
+
+fn connected_with_history() -> AppState {
+    let mut state = load(Preferences {
+        account: Some(BINDING),
+        ..Default::default()
+    });
+    let request = begin(&mut state);
+    state.update(
+        Event::Observed(request, Ok(snapshot("workspace")).into()),
+        &[],
+    );
+    assert!(state.history.plan().is_none());
+    consent(&mut state, BINDING.home);
+    assert!(state.history.plan().is_none());
+    finish(&mut state, Outcome::Saved(true));
+    state.update(Event::UsageObserved(sample(&state, 1)), &[]);
+    assert_eq!(state.history.latest.as_ref().unwrap().sequence, 1);
+    state
+}
+
+#[test]
+fn disconnect_preserves_visible_history_and_updates_in_the_same_home() {
+    let mut state = connected_with_history();
+    let ticket = state.history.plan().unwrap().ticket;
+    let update = sample(&state, 2);
+
+    state.update(Event::Command(Command::Disconnect), &[]);
+    assert!(state.connection.account.snapshot().is_none());
+    assert_eq!(state.history.latest.as_ref().unwrap().sequence, 1);
+    finish(&mut state, Outcome::Saved(true));
+    state.update(Event::UsageObserved(update), &[]);
+
+    assert!(state.connection.bound.is_none());
+    assert_eq!(state.history.plan().unwrap().ticket, ticket);
+    assert_eq!(state.history.latest.as_ref().unwrap().sequence, 2);
+}
+
+#[test]
+fn withdrawing_history_keeps_the_account_grant_and_quota() {
+    let mut state = connected_with_history();
+    let late = sample(&state, 2);
+
+    state.update(Event::Command(Command::DisableHistory), &[]);
+    state.update(Event::Command(Command::ConfirmRemoval), &[]);
+    assert!(state.history.plan().is_none());
+    finish(&mut state, Outcome::Saved(true));
+    state.update(Event::UsageObserved(late), &[]);
+
+    assert!(state.history.latest.is_none());
+    assert_eq!(state.pending(), Some(Operation::ClearIndex));
+    assert_eq!(state.connection.bound, Some(BINDING));
+    assert_eq!(
+        state.connection.account.snapshot(),
+        Some(&snapshot("workspace"))
+    );
 }
 
 #[test]

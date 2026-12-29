@@ -42,7 +42,7 @@ Implement bounds before allocating from untrusted sizes. A batch that hits a lim
 | Settings revision | Create, edit in place, delete, replace with identical bytes and substitute a future version during a save, reset or cleanup. Require source cancellation, intact replacement bytes and fresh confirmation. Test locked files, pending removal, late replies and failed reset retries. |
 | Account and consent | Omit the account field or contradict explicit null at each identity check. Require no browser handoff. Cancel a request queued behind a previous child, suppress an already hidden widget and reject stale confirmations. |
 
-Run reducer and parser unit tests in the library. Use a disposable executable harness for process-level tests. Keep a versioned compatibility table with CLI build, provider, Windows build, observed optional methods, fixture revision and date. Require a real smoke test for each claimed platform and authentication path.
+Run reducer and parser unit tests in the library. Use a disposable executable harness for process-level tests. Keep a versioned [live account compatibility table](../verification/account-compatibility.md) with CLI build, provider, Windows build, observed optional methods, fixture revision and date. Require a real smoke test for each claimed platform and authentication path.
 
 ## Targeted commands
 
