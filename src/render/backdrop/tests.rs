@@ -74,6 +74,10 @@ fn device(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
 #[test]
 #[ignore = "requires a Windows 11 desktop compositor with host backdrop support"]
 fn hidden_clipped_host_loads_and_commits_without_exposing_pixels() -> Result<()> {
+    // Keep the first STA alive until all three worker apartments have shut down.
+    // The app owns its dispatcher for the entire UI lifetime.
+    let _owner = Dispatcher::new()?;
+
     std::thread::spawn(|| {
         let _dispatcher = Dispatcher::new()?;
         assert!(crate::platform::Display::read().text >= 1.0);
@@ -82,7 +86,7 @@ fn hidden_clipped_host_loads_and_commits_without_exposing_pixels() -> Result<()>
     .join()
     .unwrap()?;
 
-    // Fully tear down each apartment. A second dispatcher must still be able
+    // Fully tear down each worker STA. A second dispatcher must still be able
     // to activate the compositor and load both effects in this process.
     for _ in 0..2 {
         std::thread::spawn(exercise_host).join().unwrap()?;

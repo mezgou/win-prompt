@@ -1,6 +1,6 @@
 # WinPrompt on Windows 11
 
-WinPrompt is an unpackaged x64 desktop app for a standard Windows account. This beta has no installer, service or automatic updater.
+WinPrompt is an unpackaged x64 desktop app for a standard Windows account. The 1.0.0 candidate has no installer, service or automatic updater.
 
 ## Before you start
 
@@ -14,6 +14,8 @@ Clean installation and recovery remain unverified. These test targets follow [Wi
 
 Other builds, including device-specific 26H1, need separate validation. There is no compatibility claim for Windows 10, x86, ARM64 or emulation.
 
+The account test target is the signed x64 Codex CLI 0.180.0 with the built-in OpenAI provider. Existing ChatGPT sessions and browser sign-in both need verification before stable support. A signed-out check cannot verify quotas. The widget and local history can run without the CLI.
+
 1. In PowerShell, from the package folder, compare `(Get-FileHash .\win-prompt.exe -Algorithm SHA256).Hash` with the digest from a trusted source. A hash alone cannot identify the publisher. Stop on a mismatch or Windows trust warning.
 2. Keep the executable, this guide, `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `COPYRIGHT-library.html` together in a fresh private folder such as `%LOCALAPPDATA%\Programs\WinPrompt`. Launch `win-prompt.exe` normally.
 
@@ -21,7 +23,7 @@ Other builds, including device-specific 26H1, need separate validation. There is
 
 ## Choose what to connect
 
-The widget and tray work without Codex CLI. The two permissions are independent.
+The two permissions are independent.
 
 - **Enable local history…** counts tokens across all accounts in one existing local Codex home (`CODEX_HOME` or the default `%USERPROFILE%\.codex`). It reads `sessions` and `archived_sessions` and estimates costs using embedded prices. No CLI or sign-in is required. Review a changed folder before resuming.
 - **Connect to Codex…** requires a separate [Codex installation](https://developers.openai.com/codex/cli/). WinPrompt looks only at `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`, checks the OpenAI signature and ignores PATH and shell wrappers. It probes stable 0.x versions from 0.180.0. Quotas require a compatible CLI, the same home, the built-in OpenAI provider and ChatGPT sign-in. API keys provide no subscription quotas. If unavailable, repair or update the official installation and choose **Retry**.
@@ -32,6 +34,12 @@ The widget and tray work without Codex CLI. The two permissions are independent.
 Keep `%LOCALAPPDATA%\WinPrompt` private. It holds `settings.json` with saved permissions, `instance.lock` and, with history enabled, `index.key` and `usage.sqlite3`. The unencrypted index stores up to 35 days of counts, dates, models and coded identifiers. It excludes prompts and responses.
 
 **Update or roll back.** Choose **Exit WinPrompt** in the tray. Keep the previous verified package. Replace the whole package at the same path and restart. Startup and private files stay in place. Prices can change. If an older build rejects newer settings or an index, return to the compatible build without resetting or clearing data. The protected key depends on the original file and directory identities. A profile copy may be unusable.
+
+**Before upgrading from 0.3.1**, check that the original session files you need are still available. Your settings and permissions carry over. If history uses a decoder 2 index, 1.0.0 shows **History unavailable** and sets the old index aside when possible. The isolated copy still expires under the 35-day retention policy.
+
+Choose **Rebuild index…** and check the folder. **Clear and rebuild index** replaces the old index and key. Only available records within the retention window can be counted again. Totals can fall because decoder 3 rejects malformed records that older builds could count.
+
+**Rolling back after a rebuild.** A decoder 2 build cannot read the new index. Return to 1.0.0 to resume. If you must count on the older build, choose **Disable and clear local history…** in 1.0.0, confirm **Disable and clear** and wait for cleanup. Then roll back and enable history again. The old counting error can return.
 
 **Before moving or uninstalling**, turn off **Start with Windows** in the old copy and verify it is off. A new path cannot take over the old command. If already moved, restore the trusted copy at the original path to disable startup. For a Windows-disabled, blocked, occupied or unreadable entry use **Recheck startup**. A stale entry can remain. Leave it and Windows policy alone.
 

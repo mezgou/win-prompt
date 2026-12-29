@@ -1,4 +1,4 @@
-# Stage the Windows x64 beta for review
+# Stage the Windows x64 candidate for review
 
 Use the [installation and recovery guide](DISTRIBUTION.md) for the target machines. This procedure prepares a private review folder for the [local package rehearsal](verification/portable.md). Clean installation and owner approval remain separate [release checks](ROADMAP.md#stable-release-checklist).
 
@@ -27,7 +27,7 @@ $inspected
 cargo tree --locked -e normal,build
 ```
 
-For the [0.3.1 source revision](https://github.com/mezgou/win-prompt/commit/6579347c9a37906d1aa0737cf260cc907360854d), expect an unsigned PE32+ x64 Windows GUI image. [Version resources](../resources/windows/WinPrompt.rc) identify WinPrompt, `win-prompt.exe`, file and product strings `0.3.1` and both numeric versions `0.3.1.0`. The [build script](../build.rs) takes the version from [Cargo.toml](../Cargo.toml). Compare resource #1 with the [manifest](../resources/windows/WinPrompt.manifest) for `asInvoker`, `uiAccess=false`, Common Controls 6, PerMonitorV2 and long paths. The [compatibility GUID](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests) alone establishes no minimum build.
+For 1.0.0, expect an unsigned PE32+ x64 Windows GUI image. [Version resources](../resources/windows/WinPrompt.rc) identify WinPrompt, `win-prompt.exe`, file and product strings `1.0.0` and both numeric versions `1.0.0.0`. The [build script](../build.rs) takes the version from [Cargo.toml](../Cargo.toml). Compare resource #1 with the [manifest](../resources/windows/WinPrompt.manifest) for `asInvoker`, `uiAccess=false`, Common Controls 6, PerMonitorV2 and long paths. The [compatibility GUID](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests) alone establishes no minimum build.
 
 ### Direct imports
 

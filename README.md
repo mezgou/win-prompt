@@ -5,7 +5,7 @@
 <h1 align="center">WinPrompt</h1>
 
 <p align="center">
-  <code>v0.3.1</code> · Reliability testing on Windows 11 (beta)
+  <code>v1.0.0</code> · Windows 11 x64 release candidate
 </p>
 
 <p align="center">

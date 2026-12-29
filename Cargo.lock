@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "win-prompt"
-version = "0.3.1"
+version = "1.0.0"
 dependencies = [
  "blake3",
  "embed-resource",
