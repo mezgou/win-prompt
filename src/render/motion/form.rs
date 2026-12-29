@@ -2,7 +2,7 @@
 //! layout, aligned to the same corner as the host window.
 
 use super::{Duration, Layout, Motion, Timing, ease, mix};
-use crate::app::presentation::Outline;
+use crate::app::presentation::{Outline, pixel_size};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shape {
@@ -39,6 +39,7 @@ pub(super) struct Change {
     pub(super) timing: Timing,
     from: Shape,
     from_progress: f32,
+    progress: f32,
     to: Shape,
     expanding: bool,
     remaining: f32,
@@ -49,21 +50,11 @@ pub(super) struct Change {
 }
 
 impl Change {
-    fn progress(&self, now: Duration) -> f32 {
-        let t = self.timing.fraction(now);
-        if self.expanding {
-            ease(t, 0.2, 0.0)
-        } else {
-            ease(t, 0.4, 0.2)
-        }
-    }
-
-    fn shape(&self, now: Duration) -> Shape {
-        let progress = self.progress(now);
-        if progress >= 1.0 {
+    fn shape(&self) -> Shape {
+        if self.progress >= 1.0 {
             return self.to;
         }
-        let fraction = (progress - self.from_progress) / (1.0 - self.from_progress);
+        let fraction = (self.progress - self.from_progress) / (1.0 - self.from_progress);
         self.from.between(self.to, fraction)
     }
 
@@ -107,8 +98,8 @@ impl Motion {
         if let Some(active) = self.form.take() {
             // Reverse at the last submitted geometry. A delayed input message
             // must not jump ahead to a frame that was never painted.
-            from = active.shape(self.now);
-            remaining = 1.0 - active.remaining * (1.0 - active.progress(self.now));
+            from = active.shape();
+            remaining = 1.0 - active.remaining * (1.0 - active.progress);
             let (_, alpha, leaving) = active.content(&previous, self.now);
             if leaving {
                 incoming_alpha = alpha;
@@ -127,6 +118,7 @@ impl Motion {
             timing: Timing { start: now, length },
             from,
             from_progress: 0.0,
+            progress: 0.0,
             to: Shape::from(next),
             expanding,
             remaining,
@@ -141,14 +133,33 @@ impl Motion {
         self.form.is_some()
     }
 
+    // Sample the curve once for placement, clipping, painting and any reversal
+    // before the next frame. The two content fades keep their linear clock.
+    pub(super) fn sample_form(&mut self) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        if self.now >= form.timing.end() {
+            self.form = None;
+            return;
+        }
+
+        let t = form.timing.fraction(self.now);
+        form.progress = if form.expanding {
+            ease(t, 0.2, 0.0)
+        } else {
+            ease(t, 0.4, 0.2)
+        };
+    }
+
     /// Preserve the last submitted shape and the original deadline on reflow.
     /// Only a still-visible outgoing layout needs the new observation too.
     pub(crate) fn refresh_form(&mut self, now: Duration, next: &Layout) -> Option<&mut Layout> {
         let form = self.form.as_mut()?;
         let to = Shape::from(next);
         if form.to != to {
-            form.from = form.shape(self.now);
-            form.from_progress = form.progress(self.now);
+            form.from = form.shape();
+            form.from_progress = form.progress;
             form.to = to;
         }
         let (_, _, leaving) = form.content(next, now);
@@ -161,7 +172,7 @@ impl Motion {
     pub(crate) fn shape(&self, next: &Layout) -> Shape {
         self.form
             .as_ref()
-            .map_or_else(|| Shape::from(next), |form| form.shape(self.now))
+            .map_or_else(|| Shape::from(next), Change::shape)
     }
 
     pub(in crate::render) fn content<'a>(
@@ -171,7 +182,7 @@ impl Motion {
         let Some(form) = &self.form else {
             return (next, 1.0, (0.0, 0.0));
         };
-        let shape = form.shape(self.now);
+        let shape = form.shape();
         let (layout, alpha, _) = form.content(next, self.now);
         let x = if form.corner.0 {
             shape.width - layout.width
@@ -192,11 +203,11 @@ impl Motion {
         };
         // One allocation covers all intermediate shapes. The root and HWND
         // clip the sprite to the currently visible size without stretching it.
-        let w = form.from.width.max(form.to.width);
-        let h = form.from.height.max(form.to.height);
-        (
-            size.0.max((w * scale).round() as i32),
-            size.1.max((h * scale).round() as i32),
-        )
+        let (w, h) = pixel_size(
+            form.from.width.max(form.to.width),
+            form.from.height.max(form.to.height),
+            scale,
+        );
+        (size.0.max(w), size.1.max(h))
     }
 }

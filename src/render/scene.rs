@@ -167,14 +167,15 @@ impl<'a> Canvas<'a> {
         &self.brush
     }
 
-    fn gradient(&self, bounds: Box2, stops: &[(f32, u32)]) -> Result<ID2D1LinearGradientBrush> {
-        let stops: Vec<_> = stops
-            .iter()
-            .map(|&(position, rgb)| D2D1_GRADIENT_STOP {
-                position,
-                color: color(rgb, 1.0),
-            })
-            .collect();
+    fn gradient<const N: usize>(
+        &self,
+        bounds: Box2,
+        stops: [(f32, u32); N],
+    ) -> Result<ID2D1LinearGradientBrush> {
+        let stops = stops.map(|(position, rgb)| D2D1_GRADIENT_STOP {
+            position,
+            color: color(rgb, 1.0),
+        });
         self.gradient_brush(bounds, &stops)
     }
 
@@ -334,7 +335,7 @@ impl<'a> Canvas<'a> {
                 self.dc.Clear(Some(&color(theme.base, 1.0)));
                 let edge = self.gradient(
                     bounds,
-                    &[
+                    [
                         (0.0, 0x232326),
                         (0.13, 0x49494b),
                         (0.45, 0x17171a),
@@ -497,8 +498,8 @@ impl<'a> Canvas<'a> {
             self.fill(b, 16.0, self.theme.selection, 1.0);
             return Ok(());
         }
-        let wash = self.gradient(b, &[(0.0, 0x444446), (0.7, 0x2d2d30), (1.0, 0x222225)])?;
-        let edge = self.gradient(b, &[(0.0, 0x68686b), (0.65, 0x454549), (1.0, 0x505054)])?;
+        let wash = self.gradient(b, [(0.0, 0x444446), (0.7, 0x2d2d30), (1.0, 0x222225)])?;
+        let edge = self.gradient(b, [(0.0, 0x68686b), (0.65, 0x454549), (1.0, 0x505054)])?;
 
         // SAFETY: Both brushes were created by dc. Geometry is copied during each call.
         unsafe {
@@ -550,7 +551,7 @@ impl<'a> Canvas<'a> {
             self.fill(end.inset(-(step as f32)), 10.0, rgb, 0.017);
         }
 
-        let highlight = self.gradient(end, &[(0.0, rgb), (0.86, rgb), (1.0, 0xffffff)])?;
+        let highlight = self.gradient(end, [(0.0, rgb), (0.86, rgb), (1.0, 0xffffff)])?;
         // SAFETY: The gradient and geometry are held through this call.
         unsafe { self.dc.FillRoundedRectangle(&end.rounded(4.0), &highlight) };
         Ok(())
