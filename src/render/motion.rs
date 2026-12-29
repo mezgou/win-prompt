@@ -213,13 +213,7 @@ impl Motion {
         if self.period.as_ref().is_some_and(|p| now >= p.timing.end()) {
             self.period = None;
         }
-        if self
-            .form
-            .as_ref()
-            .is_some_and(|form| now >= form.timing.end())
-        {
-            self.form = None;
-        }
+        self.sample_form();
         self.wake = interval.and_then(|step| {
             self.fills
                 .iter()
