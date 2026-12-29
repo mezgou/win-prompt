@@ -1,6 +1,7 @@
 //! Run explicitly on a Windows desktop with Explorer.
 
 use std::mem::DropGuard;
+use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,6 +38,23 @@ fn find(pid: u32, class: PCWSTR) -> Option<HWND> {
 #[test]
 #[ignore = "requires an interactive Windows 11 session with Explorer"]
 fn registers_and_removes_a_real_tray_icon() {
+    check_tray(Command::new(env!("CARGO_BIN_EXE_win-prompt")));
+}
+
+#[test]
+#[ignore = "requires Explorer and a verified package per docs/verification/portable.md"]
+fn staged_package_tray_lifecycle() {
+    let package = PathBuf::from(
+        std::env::var_os("WINPROMPT_TEST_PACKAGE").expect("specify a trusted package directory"),
+    );
+    assert!(package.is_absolute());
+    // A package must find its resources without the checkout as its working directory.
+    let mut command = Command::new(package.join("win-prompt.exe"));
+    command.current_dir(package);
+    check_tray(command);
+}
+
+fn check_tray(mut command: Command) {
     // SAFETY: This test thread needs physical coordinates. Restore its original
     // DPI context after the child exits, including on early failures.
     let _dpi = unsafe {
@@ -48,10 +66,7 @@ fn registers_and_removes_a_real_tray_icon() {
     // SAFETY: A borrowed window identity used only for equality.
     let initial = unsafe { GetForegroundWindow() };
     let start = Instant::now();
-    let process = Command::new(env!("CARGO_BIN_EXE_win-prompt"))
-        .arg("--sample")
-        .spawn()
-        .unwrap();
+    let process = command.arg("--sample").spawn().unwrap();
     let mut process = DropGuard::new(process, |mut child| {
         let _ = child.kill();
         let _ = child.wait();

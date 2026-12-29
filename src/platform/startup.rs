@@ -506,8 +506,8 @@ mod tests {
     #[test]
     fn transaction_touches_only_an_exact_registration_in_a_disposable_namespace() {
         fixture("ownership", |location| {
-            let first = command(Path::new(r"C:\Fake\one.exe")).unwrap();
-            let other = command(Path::new(r"C:\Fake\two.exe")).unwrap();
+            let first = command(Path::new(r"C:\Old Install\win-prompt.exe")).unwrap();
+            let other = command(Path::new(r"C:\Moved Install\win-prompt.exe")).unwrap();
             let mut last = None;
             let mut run = |action, path: &[u8]| {
                 location.perform(&mut last, action, Ok(path.to_vec()), || {
@@ -522,6 +522,14 @@ mod tests {
             assert_eq!(bytes(location), None);
             assert_eq!(run(Enable, &first), Applied(Enabled));
             assert_eq!(bytes(location).as_deref(), Some(first.as_slice()));
+
+            // After a move the old installation still owns its command. Rechecking
+            // from the new path must never grant permission to replace or remove it.
+            for action in [Check, Enable, Disable] {
+                assert_eq!(run(action, &other), Observed(Foreign));
+                assert_eq!(bytes(location).as_deref(), Some(first.as_slice()));
+            }
+            assert_eq!(run(Check, &first), Observed(Enabled));
             assert!(location.change(&first, false, || true).unwrap());
             assert_eq!(run(Disable, &first), Observed(Absent));
 

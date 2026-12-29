@@ -10,7 +10,7 @@ The [1.0.0 milestone](https://github.com/mezgou/win-prompt/milestone/1) tracks w
 | Correct local totals | [Record shapes](https://github.com/mezgou/win-prompt/issues/3) · [Commit failures](https://github.com/mezgou/win-prompt/issues/4) · [Long steps](https://github.com/mezgou/win-prompt/issues/8) |
 | Native experience | [Quota disclosure](https://github.com/mezgou/win-prompt/issues/6) · [Drag across displays](https://github.com/mezgou/win-prompt/issues/7) |
 | Distribution | [Package and prerequisites](https://github.com/mezgou/win-prompt/issues/9) |
-| Dedicated lab | [First visible frame](https://github.com/mezgou/win-prompt/issues/10) · [Clean VM](https://github.com/mezgou/win-prompt/issues/11) |
+| Dedicated lab | [First visible frame](https://github.com/mezgou/win-prompt/issues/10) · [Local package rehearsal](https://github.com/mezgou/win-prompt/issues/11) |
 | Final review | [Code and test audit](https://github.com/mezgou/win-prompt/issues/12) → [Owner-led candidate](https://github.com/mezgou/win-prompt/issues/13) |
 
 ## Stable release checklist
