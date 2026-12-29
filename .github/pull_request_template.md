@@ -1,11 +1,11 @@
-<!-- Replace N with the issue number. Use Refs #N for an incomplete draft. -->
+<!-- Replace N. For an incomplete draft use Refs #N and name the blocker. -->
 Closes #N
 
 ## Outcome
-<!-- User impact, decisions and limits of this change. -->
+<!-- What changed and why. Include version impact, compatibility and any migration. -->
 
 ## Evidence
-<!-- Match each acceptance criterion with the command or steps, result and relevant environment. Identify the tested revision. Give a short reason for any pending check. -->
+<!-- Tested SHA and environment. One short line per criterion with command or steps, result and relevant measurements. No raw logs or personal data. -->
 
-## Review
-<!-- Version impact, compatibility, data or rollback risks and any follow-up issues. Leave the merge decision to the owner. -->
+## Gaps
+<!-- State any pending or deferred check, why, and what remains. Leave the decision to the owner. -->

@@ -13,10 +13,3 @@
   Check your remaining quota and reset times at a glance<br />
   Track token usage on this PC and see what it would cost at API rates
 </p>
-
-## Features
-
-- Monitor your remaining Codex quota
-- See when your usage limits reset
-- Track local token usage
-- Estimate costs based on API pricing

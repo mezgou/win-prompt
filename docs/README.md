@@ -1,6 +1,6 @@
 # Working on WinPrompt
 
-Start with [one issue](https://github.com/mezgou/win-prompt/milestone/1). Use the paths it names. This is a lookup table. Read a section when it affects the change.
+Start with [one eligible issue](COMMITS.md#choose-one-task). Open the paths it names. Use this table only for missing context.
 
 | Question | Read first |
 | --- | --- |
@@ -13,6 +13,6 @@ Start with [one issue](https://github.com/mezgou/win-prompt/milestone/1). Use th
 | How do local usage, pricing and replay work? | [Usage rules](architecture/05-usage.md) · [Price catalog](../resources/pricing/README.md) |
 | What should users see and hear? | [Design index](design/README.md#design-specification) · [Interaction](design/05-interaction.md) |
 | Which native constraint applies? | [Toolchain and safety](architecture/08-rust.md) · [Architecture](architecture/README.md) |
-| What blocks stable delivery? | [Checkpoint](PROGRESS.md) · [Seven release gates](ROADMAP.md) · [Verification reference](architecture/07-verification.md) |
+| What needs release evidence? | [Checkpoint](PROGRESS.md) · [Seven release gates](ROADMAP.md) · [Verification reference](architecture/07-verification.md) |
 
-Keep issue status, acceptance results and follow-ups on GitHub. Update a reference when its contract changes. Never copy a chat transcript, private account data or a full build log into the repository.
+Keep status, evidence and follow-ups in [GitHub](https://github.com/mezgou/win-prompt/milestones). Update a reference when its contract changes. Never copy a chat transcript, private account data or a full build log into the repository.

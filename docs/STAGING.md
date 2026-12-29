@@ -27,7 +27,7 @@ $inspected
 cargo tree --locked -e normal,build
 ```
 
-For 1.0.0, expect an unsigned PE32+ x64 Windows GUI image. [Version resources](../resources/windows/WinPrompt.rc) identify WinPrompt, `win-prompt.exe`, file and product strings `1.0.0` and both numeric versions `1.0.0.0`. The [build script](../build.rs) takes the version from [Cargo.toml](../Cargo.toml). Compare resource #1 with the [manifest](../resources/windows/WinPrompt.manifest) for `asInvoker`, `uiAccess=false`, Common Controls 6, PerMonitorV2 and long paths. The [compatibility GUID](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests) alone establishes no minimum build.
+Expect a PE32+ x64 Windows GUI image. Verify its signing status separately. [Version resources](../resources/windows/WinPrompt.rc) identify WinPrompt, `win-prompt.exe`, matching file and product strings `X.Y.Z` and numeric versions `X.Y.Z.0`. The [build script](../build.rs) takes the version from [Cargo.toml](../Cargo.toml). Compare resource #1 with the [manifest](../resources/windows/WinPrompt.manifest) for `asInvoker`, `uiAccess=false`, Common Controls 6, PerMonitorV2 and long paths. The [compatibility GUID](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests) alone establishes no minimum build.
 
 ### Direct imports
 

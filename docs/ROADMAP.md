@@ -1,17 +1,14 @@
-# WinPrompt 1.0
+# WinPrompt release planning
 
-The [1.0.0 milestone](https://github.com/mezgou/win-prompt/milestone/1) tracks work and dependencies. [Task checks](CHECKS.md) cover each PR. Finish the code and test audit before preparing the final release candidate. Keep one reviewable release PR and one evidence record per candidate.
+[Open milestones](https://github.com/mezgou/win-prompt/milestones) · [Agent queue](https://github.com/mezgou/win-prompt/issues?q=is%3Aissue%20is%3Aopen%20label%3Aagent%20-label%3Alab%20-label%3Arelease%20-linked%3Apr%20sort%3Acreated-asc) · [Latest release](https://github.com/mezgou/win-prompt/releases/latest)
 
-## Work by outcome
+## Plan each cycle
 
-| Work | Review |
-| --- | --- |
-| Permissions and identity | [Windows startup](https://github.com/mezgou/win-prompt/issues/2) · [Account and privacy](https://github.com/mezgou/win-prompt/issues/5) |
-| Correct local totals | [Record shapes](https://github.com/mezgou/win-prompt/issues/3) · [Commit failures](https://github.com/mezgou/win-prompt/issues/4) · [Long steps](https://github.com/mezgou/win-prompt/issues/8) |
-| Native experience | [Quota disclosure](https://github.com/mezgou/win-prompt/issues/6) · [Drag across displays](https://github.com/mezgou/win-prompt/issues/7) |
-| Distribution | [Package and prerequisites](https://github.com/mezgou/win-prompt/issues/9) |
-| Dedicated lab | [First visible frame](https://github.com/mezgou/win-prompt/issues/10) · [Local package rehearsal](https://github.com/mezgou/win-prompt/issues/11) |
-| Final review | [Code and test audit](https://github.com/mezgou/win-prompt/issues/12) → [Owner-led candidate](https://github.com/mezgou/win-prompt/issues/13) |
+1. Use one GitHub milestone per proposed version. Keep future proposals out of the automatic queue. For each accepted correction write one [issue](../.github/ISSUE_TEMPLATE/task.md) with a reproducer, paths, acceptance and a focused check. Link blocking issues in GitHub. Include the numbers in the issue so a reader can verify them without the dependency panel.
+2. Choose a priority and one route. Use `agent` for work a development checkout can verify, `lab` for dedicated hardware, virtual machines or accounts and `release` for the owner-led candidate. `Effort S` is a local change, `M` covers related cases and `L` needs a wider comparison or several stages. Effort does not set priority.
+3. Use [one PR per task](COMMITS.md). Keep [checks](CHECKS.md) local to the risk. Store evidence on the PR. Keep open questions and follow-ups as issues. A new task needs no edit to this page or the session prompt.
+4. Before preparing the candidate, review every open item including late additions. Reassess [version impact](VERSIONING.md), audit changed tests and dependencies and link release blockers. An owner-approved deferral stays visible with a tracking issue. Record the decision separately from the result.
+5. The owner selects the tested build and controls merge and publication. Reconcile the published tag, checksums and [checkpoint](PROGRESS.md). Close a completed milestone after resolving its issues or explicitly rescheduling them. Never close outstanding work just to clear a milestone.
 
 ## Stable release checklist
 
