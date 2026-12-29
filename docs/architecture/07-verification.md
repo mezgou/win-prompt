@@ -13,6 +13,15 @@ This is a reference for [targeted PR checks](../CHECKS.md) and [final acceptance
 
 A test must use a disposable data root and fabricated identifiers. Never copy a real transcript, OAuth link, screenshot containing account data or authentication cache into fixtures. Default tests run offline and do not invoke an installed Codex.
 
+### Two-monitor drag acceptance
+
+Use a disposable Windows profile with both data sources off and two test displays already at different scales. Record the Windows build, DPI, work areas, taskbar edges and foreground application. Keep physical observations separate from synthetic input.
+
+1. With an editor focused, drag Compact across the boundary in both directions. Pause on each display, then release away from the edges. Check the same logical grip, unchanged focus and a single saved destination after reopening.
+2. Repeat from the clear Expanded header. Check inward growth, the 12 DIP inset near an edge, release beyond 20 DIP and reachable controls. Cross the drag threshold and return to the start without clicking.
+3. Cancel during movement and release. Check the previous placement on reopen. Lock the position, click Compact and reset placement. Verify that clicks work and the lock remains set.
+4. In the approved lab only, remove the target display or interrupt the session during capture. Check cancellation without a click or a settings change and verify both forms on the remaining work area.
+
 ## Initial bounds
 
 | Resource | Starting policy | Exceeding it |
@@ -46,10 +55,11 @@ Run reducer and parser unit tests in the library. Use a disposable executable ha
 
 ## Targeted commands
 
-Choose from the examples below for the issue at hand. Run interactive checks separately on an unlocked Windows 11 desktop. The native settings test uses a private desktop and disposable directory. The workload keeps a synthetic local history index open. The pricing unit tests use offline fixtures.
+Choose from the examples below for the issue at hand. Run interactive checks separately on an unlocked Windows 11 desktop. The native settings test uses a private desktop and disposable directory. The Compact input tests use a private desktop. The display notification case needs a second display beside the midpoint of a primary edge, even at equal DPI. The workload keeps a synthetic local history index open. The pricing unit tests use offline fixtures.
 
 ```powershell
 cargo test --locked --lib runtime::workers::tests::preferences::
+cargo test --locked --lib runtime::ui::compact:: -- --ignored --test-threads=1
 cargo test --release --locked --lib runtime::ui::settings::settings_review_round_trip -- --ignored --exact --test-threads=1
 cargo test --release --locked --lib runtime::ui::automation::external::external_client_operates_the_widget -- --ignored --exact --test-threads=1
 cargo test --release --locked --lib runtime::workers::tests::preferences::benchmark::replace_while_watching -- --ignored --exact --nocapture --test-threads=1

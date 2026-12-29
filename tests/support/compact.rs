@@ -3,22 +3,25 @@
 use std::mem::DropGuard;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Controls::{TOOLTIPS_CLASSW, WM_MOUSEHOVER, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, FindWindowW, GW_OWNER, GetForegroundWindow, GetWindow,
-    GetWindowRect, GetWindowTextW, IsWindowVisible, MA_NOACTIVATE, SendMessageW, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WS_EX_TOOLWINDOW, WS_POPUP,
-    WS_VISIBLE,
+    GetWindowRect, GetWindowTextW, IsWindowVisible, MA_NOACTIVATE, SendMessageW, WM_CANCELMODE,
+    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
 use super::*;
 use crate::account_fixture::{BINDING, begin, snapshot};
 use crate::app::preferences::Operation;
+use crate::app::presentation::Anchor;
 use crate::app::{Page, Preferences};
 use crate::domain::account::Credits;
 use crate::domain::period::Period;
+use crate::history_fixture::Fixture;
 use crate::platform::accessibility::desktop;
 use crate::platform::dispatcher::Dispatcher;
 use crate::platform::session::Change;
@@ -27,14 +30,24 @@ fn input(ui: &mut Ui, message: u32) -> Result<()> {
     send(ui, message, 0)
 }
 
+fn center(bounds: RECT) -> POINT {
+    POINT {
+        x: bounds.left + (bounds.right - bounds.left) / 2,
+        y: bounds.top + (bounds.bottom - bounds.top) / 2,
+    }
+}
+
 fn send(ui: &mut Ui, message: u32, dx: i32) -> Result<()> {
-    let bounds = ui.bounds;
-    let x = (bounds.right - bounds.left) / 2 + dx;
-    let y = (bounds.bottom - bounds.top) / 2;
-    let key = if message == WM_KEYDOWN {
-        VK_RETURN.0 as usize
-    } else {
-        0
+    let mut point = center(ui.bounds);
+    point.x += dx;
+    send_at(ui, message, point)
+}
+
+fn queue_at(ui: &Ui, message: u32, x: i32, y: i32) {
+    let key = match message {
+        WM_KEYDOWN => VK_RETURN.0 as usize,
+        WM_MOUSEMOVE if ui.drag.is_some() || ui.pressed.is_some() => MK_LBUTTON.0 as usize,
+        _ => 0,
     };
     // SAFETY: Synchronous synthetic input to this thread's own widget only.
     unsafe {
@@ -42,21 +55,122 @@ fn send(ui: &mut Ui, message: u32, dx: i32) -> Result<()> {
             ui.host.widget(),
             message,
             Some(WPARAM(key)),
-            Some(LPARAM(((y << 16) | x) as isize)),
+            Some(LPARAM(((y << 16) | i32::from(x as u16)) as isize)),
         );
     }
+}
+
+fn send_at(ui: &mut Ui, message: u32, point: POINT) -> Result<()> {
+    queue_at(
+        ui,
+        message,
+        point.x - ui.bounds.left,
+        point.y - ui.bounds.top,
+    );
+    deliver(ui, message)
+}
+
+fn deliver(ui: &mut Ui, message: u32) -> Result<()> {
     loop {
         let event = ui.host.next(None, Some(Duration::ZERO)).unwrap();
-        // ReleaseCapture can synchronously queue WM_CAPTURECHANGED ahead of
-        // the next input. Process it as the normal pump would.
-        let capture_changed = matches!(event, window::Event::Cancel);
-        assert!(!matches!(event, window::Event::Wake));
+        // Process earlier moves, DPI changes and capture loss in delivery order.
+        let received = match event {
+            window::Event::Pointer(Pointer::Down, _) => message == WM_LBUTTONDOWN,
+            window::Event::Pointer(Pointer::Move { .. }, _) => message == WM_MOUSEMOVE,
+            window::Event::Pointer(Pointer::Hover, _) => message == WM_MOUSEHOVER,
+            window::Event::Pointer(Pointer::Up, _) => message == WM_LBUTTONUP,
+            window::Event::Key(_) => message == WM_KEYDOWN,
+            window::Event::Leave => message == WM_MOUSELEAVE,
+            window::Event::Display => message == WM_DPICHANGED,
+            window::Event::Wake => panic!("missing input {message:#x}"),
+            _ => false,
+        };
         assert_ne!(ui.handle(event), Effect::Exit);
         ui.present()?;
-        if !capture_changed {
+        if received {
             return Ok(());
         }
     }
+}
+
+#[test]
+#[ignore = "uses a private Windows desktop and two adjacent displays"]
+fn display_notification_keeps_the_captured_monitor() -> Result<()> {
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let mut ui = Ui::new(Some(Sample::Partial), false)?;
+        ui.display.animations = false;
+        ui.present()?;
+        let primary = ui.monitor.clone();
+        let area = primary.bounds;
+        let POINT { x, y } = center(area);
+        let other = [
+            POINT {
+                x: area.left - 1,
+                y,
+            },
+            POINT { x: area.right, y },
+            POINT { x, y: area.top - 1 },
+            POINT { x, y: area.bottom },
+        ]
+        .into_iter()
+        .filter_map(Monitor::at)
+        .find(|screen| screen.bounds != area)
+        .expect("a second display beside the midpoint of a primary edge");
+
+        for target in [&other, &primary] {
+            let saved = ui.state.prefs.anchor.clone();
+            input(&mut ui, WM_LBUTTONDOWN)?;
+            let point = center(target.work);
+            send_at(&mut ui, WM_MOUSEMOVE, point)?;
+            let preview = ui.bounds;
+            assert_eq!(ui.monitor.bounds, target.bounds);
+
+            // Exercise the real callback even if the physical displays share one DPI.
+            let dpi = (target.scale() * 96.0) as usize;
+            let mut actual = RECT::default();
+            // SAFETY: The widget belongs to this private desktop. The suggested
+            // rectangle stays live through the synchronous message only.
+            unsafe {
+                GetWindowRect(ui.host.widget(), &mut actual)?;
+                assert_eq!(actual, preview);
+                assert_eq!(WindowFromPoint(point), ui.host.widget());
+                assert_ne!(
+                    WindowFromPoint(POINT {
+                        x: actual.left + 1,
+                        y: actual.top + 1
+                    }),
+                    ui.host.widget()
+                );
+                SendMessageW(
+                    ui.host.widget(),
+                    WM_DPICHANGED,
+                    Some(WPARAM(dpi | (dpi << 16))),
+                    Some(LPARAM(&actual as *const RECT as isize)),
+                );
+            }
+            deliver(&mut ui, WM_DPICHANGED)?;
+            assert_eq!(ui.monitor.bounds, target.bounds);
+            assert_eq!(ui.bounds, preview);
+            assert_eq!(ui.state.prefs.anchor, saved);
+            send_at(&mut ui, WM_LBUTTONUP, point)?;
+            assert_eq!(ui.bounds, preview);
+            let reopened = Monitor::resolve(&ui.state.prefs.anchor).unwrap();
+            assert_eq!(reopened.bounds, target.bounds);
+            assert_eq!(ui.state.presentation().form, Form::Compact);
+        }
+
+        // Simulate suppression discovered only at release, without a live
+        // session change. The saved position must survive the cancelled drop.
+        let saved = ui.state.prefs.anchor.clone();
+        input(&mut ui, WM_LBUTTONDOWN)?;
+        ui.session.change(Change::Locked(true));
+        send_at(&mut ui, WM_LBUTTONUP, center(other.work))?;
+        assert_eq!(ui.state.presentation().form, Form::Hidden);
+        assert_eq!(ui.monitor, primary);
+        assert_eq!(ui.state.prefs.anchor, saved);
+        Ok(())
+    })
 }
 
 fn tooltip() -> Option<HWND> {
@@ -138,6 +252,114 @@ fn balance(ui: &mut Ui) -> Result<()> {
     Ok(())
 }
 
+fn open_saved(directory: &Directory) -> Result<(Ui, Workers)> {
+    let mut ui = Ui::new(None, false)?;
+    ui.display.animations = false;
+    let mut workers = Workers::isolated(directory);
+    settings::pump(&mut ui, &mut workers, |ui| ui.state.settled())?;
+    Ok((ui, workers))
+}
+
+#[test]
+#[ignore = "uses a private Windows desktop, mouse capture and disposable settings"]
+fn drag_release_and_capture_loss() -> Result<()> {
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let folder = Fixture::new();
+        let directory = settings::private_directory(&folder);
+        let missing = Preferences {
+            anchor: Anchor {
+                monitor: r"\\.\DISPLAY99999999".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let bytes = crate::storage::settings::encode(&missing).unwrap();
+        directory.write_settings(&bytes).unwrap();
+        let (mut ui, mut workers) = open_saved(&directory)?;
+        assert_eq!(ui.monitor, Monitor::resolve(&Anchor::default()).unwrap());
+
+        // Opening both forms on the fallback must leave the missing device saved.
+        for command in [Command::Open, Command::Collapse] {
+            ui.dispatch(Event::Command(command));
+            ui.present()?;
+            let work = ui.monitor.work;
+            assert!(ui.bounds.left >= work.left && ui.bounds.right <= work.right);
+            assert!(ui.bounds.top >= work.top && ui.bounds.bottom <= work.bottom);
+        }
+        assert_eq!(ui.state.prefs, missing);
+        let start = ui.bounds;
+
+        // The release can be the first message past the threshold, still inside Compact.
+        input(&mut ui, WM_LBUTTONDOWN)?;
+        assert!(ui.state.pending().is_none());
+        send(&mut ui, WM_LBUTTONUP, -64)?;
+        assert_eq!(ui.state.presentation().form, Form::Compact);
+        assert!((ui.bounds.left - (start.left - 64)).abs() <= 1);
+        let Some(Operation::Save(saved)) = ui.state.pending() else {
+            panic!("missing placement write");
+        };
+        assert_ne!(saved.anchor.monitor, missing.anchor.monitor);
+        let placed = ui.bounds;
+        settings::pump(&mut ui, &mut workers, |ui| ui.state.settled())?;
+        let stamp = directory.settings().unwrap().stamp;
+        settings::shutdown(&mut ui, &mut workers);
+        drop(ui);
+
+        let (mut ui, mut workers) = open_saved(&directory)?;
+        assert_eq!(ui.state.prefs, *saved);
+        assert_eq!(ui.bounds, placed);
+
+        // Two pressed moves can arrive before the first one is dispatched.
+        // Returning to the original screen point consumes the click.
+        input(&mut ui, WM_LBUTTONDOWN)?;
+        let x = (placed.right - placed.left) / 2;
+        let y = (placed.bottom - placed.top) / 2;
+        queue_at(&ui, WM_MOUSEMOVE, x - 64, y);
+        queue_at(&ui, WM_MOUSEMOVE, x, y);
+        input(&mut ui, WM_LBUTTONUP)?;
+        assert_eq!(ui.bounds, placed);
+        assert!(ui.state.pending().is_none());
+        assert_eq!(ui.state.presentation().form, Form::Compact);
+
+        // A late up must not commit a preview after cancellation. ReleaseCapture
+        // queues WM_CAPTURECHANGED, including when cancellation already ran.
+        for cancel in [
+            |ui: &mut Ui| ui.host.capture(false),
+            |ui: &mut Ui| queue_at(ui, WM_CANCELMODE, 0, 0),
+            |ui: &mut Ui| {
+                ui.handle(window::Event::Key(Key::Escape));
+            },
+            |ui: &mut Ui| {
+                ui.set_drag_monitor(None);
+            },
+        ] {
+            input(&mut ui, WM_LBUTTONDOWN)?;
+            send(&mut ui, WM_MOUSEMOVE, -64)?;
+            assert_ne!(ui.bounds, placed);
+            assert!(ui.state.pending().is_none());
+            cancel(&mut ui);
+            input(&mut ui, WM_LBUTTONUP)?;
+            assert_eq!(ui.bounds, placed);
+            assert_eq!(ui.state.prefs, *saved);
+            assert!(ui.state.pending().is_none());
+            assert_eq!(ui.state.presentation().form, Form::Compact);
+        }
+
+        assert!(directory.check_settings(stamp).is_ok());
+        ui.dispatch(Event::Command(Command::Lock));
+        input(&mut ui, WM_LBUTTONDOWN)?;
+        send(&mut ui, WM_MOUSEMOVE, -64)?;
+        assert_eq!(ui.bounds, placed);
+        send(&mut ui, WM_LBUTTONUP, -64)?;
+        assert_eq!(ui.state.presentation().form, Form::Expanded);
+        assert_eq!(ui.state.prefs.anchor, saved.anchor);
+        settings::pump(&mut ui, &mut workers, |ui| ui.state.settled())?;
+        settings::shutdown(&mut ui, &mut workers);
+        Ok(())
+    })
+}
+
 #[test]
 #[ignore = "uses a private Windows desktop, native widget and common control"]
 fn passive_hover_and_dismissal() -> Result<()> {
@@ -200,7 +422,7 @@ fn passive_hover_and_dismissal() -> Result<()> {
         hover(&mut ui)?;
         input(&mut ui, WM_LBUTTONDOWN)?;
         send(&mut ui, WM_MOUSEMOVE, -64)?;
-        assert!(ui.drag.as_ref().unwrap().destination.is_some());
+        assert!(ui.drag.as_ref().unwrap().point.is_some());
         input(&mut ui, WM_MOUSEHOVER)?;
         assert!(tooltip().is_none());
         input(&mut ui, WM_LBUTTONUP)?;

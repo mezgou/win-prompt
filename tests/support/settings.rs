@@ -11,7 +11,15 @@ use crate::platform::dispatcher::Dispatcher;
 use crate::platform::local::Instance;
 use crate::storage::settings;
 
-fn pump(ui: &mut Ui, workers: &mut Workers, ready: impl Fn(&Ui) -> bool) -> Result<()> {
+pub(super) fn private_directory(folder: &Fixture) -> Directory {
+    let root = PathBuf::from(folder.0.to_str().unwrap().trim_start_matches(r"\\?\"));
+    Instance::at(&root.join("private"))
+        .unwrap()
+        .unwrap()
+        .directory()
+}
+
+pub(super) fn pump(ui: &mut Ui, workers: &mut Workers, ready: impl Fn(&Ui) -> bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         ui.service(workers);
@@ -30,16 +38,22 @@ fn pump(ui: &mut Ui, workers: &mut Workers, ready: impl Fn(&Ui) -> bool) -> Resu
     }
 }
 
+pub(super) fn shutdown(ui: &mut Ui, workers: &mut Workers) {
+    ui.dispatch(Event::Command(Command::Exit));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !workers.shutdown() {
+        ui.service(workers);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 #[ignore = "uses a private Windows desktop, native widget and modeless confirmation"]
 fn settings_review_round_trip() -> Result<()> {
     desktop::create(|_| {
         let folder = Fixture::new();
-        let root = PathBuf::from(folder.0.to_str().unwrap().trim_start_matches(r"\\?\"));
-        let directory = Instance::at(&root.join("private"))
-            .unwrap()
-            .unwrap()
-            .directory();
+        let directory = private_directory(&folder);
         let key = directory.database().unwrap().with_file_name("index.key");
         std::fs::write(&key, "private-sentinel").unwrap();
         let _dispatcher = Dispatcher::new()?;
@@ -125,13 +139,7 @@ fn settings_review_round_trip() -> Result<()> {
         assert_eq!(std::fs::read(directory.settings_path()).unwrap(), defaults);
         assert_eq!(std::fs::read_to_string(&key).unwrap(), "private-sentinel");
 
-        ui.dispatch(Event::Command(Command::Exit));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !workers.shutdown() {
-            ui.service(&mut workers);
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        shutdown(&mut ui, &mut workers);
         Ok(())
     })
 }
