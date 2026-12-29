@@ -1,3 +1,4 @@
+mod controls;
 mod images;
 
 use std::f32::consts::TAU;
@@ -21,7 +22,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use super::backdrop::Glass;
 use super::layout::{Box2, Ink, Paint, Symbol};
 use super::text::{Label, Unit};
-use super::{Frame, Theme};
+use super::{Frame, Layout, Motion, Theme};
 use crate::app::Command;
 pub(super) use images::Images;
 
@@ -36,6 +37,15 @@ fn color(rgb: u32, alpha: f32) -> D2D1_COLOR_F {
         g: channel(8),
         b: channel(0),
         a: alpha,
+    }
+}
+
+impl Glass {
+    fn body_opacity(self) -> f32 {
+        match self {
+            Self::Compact => 0.98,
+            Self::Expanded => 0.99,
+        }
     }
 }
 
@@ -73,6 +83,41 @@ fn focus_outline(command: Command, bounds: Box2, radius: f32) -> D2D1_ROUNDED_RE
         _ => (bounds, 16.0),
     };
     face.inset(-3.0).rounded(corner + 3.0)
+}
+
+// Apply the same position, scrolling and clipping to a control and its ink.
+// Header elements precede the scrollable body.
+fn elements(
+    dc: &ID2D1RenderTarget,
+    layout: &Layout,
+    motion: &Motion,
+    mut draw: impl FnMut(Box2, &Paint) -> Result<()>,
+) -> Result<()> {
+    let mut guard = None;
+    for element in &layout.elements {
+        let mut b = element.bounds;
+        if matches!(element.paint, Paint::Period(_)) {
+            b = motion.period(b);
+        }
+        if let Some(clip) = layout.clip()
+            && b.y >= clip.y
+        {
+            if guard.is_none() {
+                // SAFETY: The clip is copied by this live drawing context.
+                unsafe { dc.PushAxisAlignedClip(&clip.rect(), D2D1_ANTIALIAS_MODE_ALIASED) };
+                guard = Some(DropGuard::new(dc, |dc| {
+                    // SAFETY: This guard owns exactly one matching PushAxisAlignedClip.
+                    unsafe { dc.PopAxisAlignedClip() };
+                }));
+            }
+            if layout.visible(b).is_none() {
+                continue;
+            }
+            b.y -= layout.offset();
+        }
+        draw(b, &element.paint)?;
+    }
+    Ok(())
 }
 
 pub(super) struct Canvas<'a> {
@@ -168,7 +213,7 @@ impl<'a> Canvas<'a> {
                     (4.0, 0.93),
                     (7.0, 0.95),
                     (10.0, 0.97),
-                    (14.0, 0.98),
+                    (14.0, form.body_opacity()),
                 ],
             ),
             Glass::Expanded => (
@@ -179,7 +224,7 @@ impl<'a> Canvas<'a> {
                     (4.0, 0.95),
                     (7.0, 0.97),
                     (11.0, 0.98),
-                    (16.0, 0.99),
+                    (16.0, form.body_opacity()),
                 ],
             ),
         };
@@ -255,9 +300,18 @@ impl<'a> Canvas<'a> {
 
     pub(super) fn paint(&mut self, frame: &Frame<'_>) -> Result<()> {
         let theme = self.theme;
-        let shape = frame.motion.shape(frame.layout);
-        let bounds = Box2::new(0.0, 0.0, shape.width, shape.height);
-        let rim = bounds.inset(0.5).rounded(shape.radius - 0.5);
+        let glass = theme.glass.is_some() && !theme.contrast;
+        // Match the physical Composition clip, including during a resize. Center
+        // the stroke on its boundary: only the inner 1 DIP is visible. This lets
+        // the clip antialias the outer edge once instead of multiplying coverage.
+        let bounds = Box2::new(
+            0.0,
+            0.0,
+            frame.size.0 as f32 / frame.scale,
+            frame.size.1 as f32 / frame.scale,
+        );
+        let radius = frame.pixel_radius() / frame.scale;
+        let rim = bounds.rounded(radius);
 
         // SAFETY: All drawing uses the active target on its STA. Every input
         // geometry and brush remains valid for the duration of its draw call.
@@ -265,10 +319,10 @@ impl<'a> Canvas<'a> {
             if theme.contrast {
                 self.dc.Clear(Some(&color(theme.base, 1.0)));
                 self.dc
-                    .DrawRoundedRectangle(&rim, self.solid(theme.text, 1.0), 1.0, None);
+                    .DrawRoundedRectangle(&rim, self.solid(theme.text, 1.0), 2.0, None);
             } else if let Some(form) = theme.glass {
-                let edge = self.glass(form, bounds, shape.radius)?;
-                self.dc.DrawRoundedRectangle(&rim, &edge, 1.0, None);
+                let edge = self.glass(form, bounds, radius)?;
+                self.dc.DrawRoundedRectangle(&rim, &edge, 2.0, None);
             } else {
                 self.dc.Clear(Some(&color(theme.base, 1.0)));
                 let edge = self.gradient(
@@ -282,7 +336,7 @@ impl<'a> Canvas<'a> {
                         (1.0, 0x232326),
                     ],
                 )?;
-                self.dc.DrawRoundedRectangle(&rim, &edge, 1.0, None);
+                self.dc.DrawRoundedRectangle(&rim, &edge, 2.0, None);
             }
         }
 
@@ -290,68 +344,66 @@ impl<'a> Canvas<'a> {
         if opacity <= 0.0 {
             return Ok(());
         }
-        let mut layer = None;
-        if frame.motion.moving() {
-            let parameters = D2D1_LAYER_PARAMETERS1 {
-                // Keep moving text off the bright one-DIP rim. The outer
-                // rounded clip still covers the corners of the entire scene.
-                contentBounds: bounds.inset(2.0).rect(),
-                opacity,
-                ..Default::default()
-            };
+        let translation = frame.motion.moving().then(|| {
             let mut original = Matrix3x2::default();
-            // SAFETY: Direct2D owns the temporary opacity layer. The only
-            // transform on the labels is an integral physical translation.
+            // SAFETY: Clip before the integral translation so both the glass
+            // and its labels stay off the moving rim. The STA owns this target.
             unsafe {
                 self.dc.GetTransform(&mut original);
-                self.context.PushLayer(&parameters, None);
+                self.dc
+                    .PushAxisAlignedClip(&bounds.inset(2.0).rect(), D2D1_ANTIALIAS_MODE_ALIASED);
                 self.dc.SetTransform(&Matrix3x2 {
                     M31: original.M31 + (x * frame.scale).round(),
                     M32: original.M32 + (y * frame.scale).round(),
                     ..original
                 });
             }
-            layer = Some(DropGuard::new(self.dc, move |dc| {
-                // SAFETY: Pop exactly the live layer after any nested clips.
+            DropGuard::new(self.dc, move |dc| {
+                // SAFETY: Restore the transform and the matching outer clip.
                 unsafe {
                     dc.SetTransform(&original);
-                    dc.PopLayer();
+                    dc.PopAxisAlignedClip();
                 }
-            }));
+            })
+        });
+
+        // Only a form fade needs a separate pass. Replacing the tint inside
+        // a source-over layer would hide the backdrop until the fade ends.
+        let fading = opacity < 1.0;
+        if glass && fading {
+            elements(self.dc, layout, frame.motion, |b, paint| {
+                self.glass_control(paint, b, frame.motion, opacity)
+            })?;
         }
 
-        // Header elements precede the scrollable body. Balance the clip even
-        // when a device fails inside an icon or progress indicator.
-        let mut guard = None;
-        for element in &layout.elements {
-            let mut b = element.bounds;
-            if matches!(element.paint, Paint::Period) {
-                b = frame.motion.period(b);
-            }
-            if let Some(clip) = layout.clip()
-                && b.y >= clip.y
-            {
-                if guard.is_none() {
-                    // SAFETY: The clip is copied by this live drawing context.
-                    unsafe {
-                        self.dc
-                            .PushAxisAlignedClip(&clip.rect(), D2D1_ANTIALIAS_MODE_ALIASED)
-                    };
-                    guard = Some(DropGuard::new(self.dc, |dc| {
-                        // SAFETY: This guard owns exactly one matching PushAxisAlignedClip.
-                        unsafe { dc.PopAxisAlignedClip() };
-                    }));
-                }
-                if layout.visible(b).is_none() {
-                    continue;
-                }
-                b.y -= layout.offset();
-            }
-            match &element.paint {
+        let layer = fading.then(|| {
+            let parameters = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: Box2::new(0.0, 0.0, layout.width, layout.height).rect(),
+                opacity,
+                ..Default::default()
+            };
+            // SAFETY: The STA-owned context copies the parameters on push.
+            unsafe { self.context.PushLayer(&parameters, None) };
+            DropGuard::new(self.dc, |dc| {
+                // SAFETY: Pop the foreground layer after all nested clips.
+                unsafe { dc.PopLayer() };
+            })
+        });
+        elements(self.dc, layout, frame.motion, |b, paint| {
+            match paint {
                 Paint::Text(label, ink) => {
                     let rgb = match ink {
                         Ink::Primary => theme.text,
-                        Ink::Secondary => theme.secondary,
+                        Ink::Unselected(period) if glass => {
+                            // A stationary pointer can leave its wash over the
+                            // moving reflection. Lift the ink with the wash.
+                            let wash = frame.motion.highlight(Command::Select(*period));
+                            let lift = (255.0 * wash).round() as u8;
+                            let [_, r, g, b] = theme.secondary.to_be_bytes();
+                            let [r, g, b] = [r, g, b].map(|c| c.saturating_add(lift));
+                            u32::from_be_bytes([0, r, g, b])
+                        }
+                        Ink::Secondary | Ink::Unselected(_) => theme.secondary,
                         Ink::Selection => theme.selected,
                     };
                     self.text(label, b, rgb);
@@ -361,17 +413,24 @@ impl<'a> Canvas<'a> {
                 Paint::Track(meter, stale) => {
                     self.track(b, meter.percent, *stale, frame.motion.fraction(meter))?
                 }
-                Paint::Raised | Paint::Period => self.raised(b)?,
+                Paint::Collapse | Paint::Period(_) | Paint::Selector if glass => {
+                    if !fading {
+                        self.glass_control(paint, b, frame.motion, opacity)?;
+                    }
+                }
+                Paint::Collapse | Paint::Period(_) | Paint::Action { selected: true } => {
+                    self.raised(b)?
+                }
                 Paint::Divider => {
                     self.fill(b, 0.0, theme.text, if theme.contrast { 1.0 } else { 0.10 })
                 }
-                Paint::Selector => {
+                Paint::Selector | Paint::Action { selected: false } => {
                     self.fill(b, 19.0, theme.text, if theme.contrast { 0.0 } else { 0.08 })
                 }
             }
-        }
+            Ok(())
+        })?;
 
-        drop(guard);
         if let Some(thumb) = layout.thumb() {
             self.fill(
                 thumb,
@@ -391,7 +450,7 @@ impl<'a> Canvas<'a> {
             if b.h < 6.0 {
                 continue;
             }
-            let radius = if b == bounds {
+            let radius = if command == Command::Open {
                 layout.radius
             } else if b.h <= 38.0 {
                 18.0
@@ -412,6 +471,7 @@ impl<'a> Canvas<'a> {
             }
         }
         drop(layer);
+        drop(translation);
         Ok(())
     }
 

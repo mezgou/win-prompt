@@ -22,11 +22,26 @@ Use the [local preview](preview.html) for proportions, wording and visible state
 Place the same observation at the same position on a white desktop, a black desktop, a colorful wallpaper and a moving editor. Switch one variable at a time. Start with Black as the visual baseline.
 
 - **Opaque.** Check at normal viewing distance. The silhouette stays clean and the dark interior has no broad diagonal sheen. The selected segment, the Collapse disc and the thin progress fills remain distinct from the body.
-- **With transparency.** Background color enters at the perimeter and softens rapidly toward the center. Code and wallpaper detail should never compete with digits. Inspect the 60 DIP capsule separately, where an attractive card highlight can occupy too much height.
-- **Motion.** Interrupt a transition twice. Check for detached highlights, stale controls, text stretch, visible square corners, focus changes or a jump of the saved anchor. The surface must settle completely.
+- **With transparency.** Compare the smoked track, thumb and Collapse disc on black, white and a saturated split. Their centers should follow nearby color. Keep the reading surface black and glyphs neutral. Check at least 4.5:1 for small text and 3:1 for arrows and keyboard focus against the material directly beneath them.
+- **Motion.** Keep the pointer over 7 days and change from This month to Today with the keyboard. Check the lettering as the curved reflection passes underneath. Interrupt the thumb and form transitions twice. Look for detached highlights, stale controls, text stretch, square corners, focus changes or a jump of the saved anchor. The surface must settle completely.
+- **Perimeter.** Inspect the entire arc and its joins at 1:1, then magnify. Compare the offscreen drawing, Composition clip and installed window region in physical pixels at 100% and fractional scales. Check both forms at rest and at the ends of transitions. Test the first covered pixel and its outside neighbor with a second process underneath.
 - **Fallback.** Disable Windows transparency while the effect is active. The widget returns to Black at identical bounds. Enable a contrast theme and check that system colors carry the hierarchy. With reduced motion all state changes finish immediately.
 
 Separate decorative improvements from the operational requirements. Accept live glass only when text and focus remain clear, clicks outside the contour reach the underlying application, and [the measured overhead](../architecture/07-verification.md) is acceptable. Keep the opaque path available even after live glass passes.
+
+### Matched synthetic samples
+
+The left side shows [the earlier renderer](https://github.com/mezgou/win-prompt/commit/e02757f9adcc8667d70b41397892b470c975dc4c). The right side shows the revised controls and outline. Both use the same Standard fixture at 200% scale. Each row pairs the selector with the Collapse disc on black, white or a red and blue split.
+
+![Before and after details of the selector and Collapse disc on three backgrounds](figures/glass-controls.png)
+
+![Expanded and Compact before and after on the same split background](figures/glass-forms.png)
+
+The corner grid shows Expanded before and after, then Compact before and after. The first pair of rows uses 100% scale and the second uses 125%. Each pair shows near-black followed by near-white. Pixels are enlarged five times to expose gaps at the tangent.
+
+![Top-left arcs and their joins on dark and light backgrounds at 100% and 125%](figures/glass-corners.png)
+
+The figures combine offscreen Direct2D pixels with synthetic backgrounds and the measured Win32 regions. They approximate the soft color transition and edge coverage from the Composition clip geometry. No desktop pixels were captured. Check the [live host backdrop](../architecture/03-windows.md) separately for blur availability, input routing and performance.
 
 ## Additional native cases
 

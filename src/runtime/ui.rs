@@ -821,7 +821,7 @@ impl Ui {
             (point.x - self.bounds.left) as f32 / scale,
             (point.y - self.bounds.top) as f32 / scale,
         );
-        let hit = self.layout.hit(local).and_then(|t| t.command);
+        let hit = self.layout.hit(local, scale).and_then(|t| t.command);
 
         match action {
             Pointer::Down => {
@@ -1065,7 +1065,7 @@ impl Ui {
         let bounds = self.monitor.place(anchor, shape.width, shape.height);
         let size = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         let scale = self.scale();
-        let radius = (scale * shape.radius).round() as i32;
+        let radius = shape.outline(size, scale).radius;
         let moved = bounds != self.bounds;
         let resized = size
             != (
@@ -1099,7 +1099,7 @@ impl Ui {
             .place(bounds, radius, policy.topmost, policy.interactive, activate)?;
         self.bounds = bounds;
         if !self.motion.moving() && (changed || moved || activate || self.scrolled || moving) {
-            self.publish(view, radius);
+            self.publish(view);
             self.scrolled = false;
         }
         if self.retry_render {

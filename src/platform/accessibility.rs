@@ -31,7 +31,7 @@ pub(crate) struct Tree {
     pub(crate) viewport: Option<Viewport>,
     pub(crate) bounds: RECT,
     /// Window corner radius in the same physical pixels as the supplied bounds.
-    pub(crate) radius: i32,
+    pub(crate) radius: f32,
     pub(crate) focus: Option<u32>,
     pub(crate) items: Vec<Item>,
     pub(crate) status: Option<String>,

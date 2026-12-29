@@ -2,6 +2,7 @@
 //! layout, aligned to the same corner as the host window.
 
 use super::{Duration, Layout, Motion, Timing, ease, mix};
+use crate::app::presentation::Outline;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shape {
@@ -21,6 +22,10 @@ impl From<&Layout> for Shape {
 }
 
 impl Shape {
+    pub(crate) fn outline(self, size: (i32, i32), scale: f32) -> Outline {
+        Outline::new(size, self.radius * scale)
+    }
+
     fn between(self, to: Self, t: f32) -> Self {
         Self {
             width: mix(self.width, to.width, t),

@@ -50,11 +50,15 @@ Schedule animation samples from the start of each transition at the widget monit
 
 For desktop sampling, request [DWM host backdrop support](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute) on the widget HWND. Use `CreateHostBackdropBrush` as the effect source and clip the resulting visual to the widget. Whole-window system materials cover the full HWND. Fall back to an opaque fill when transparency is disabled or unsupported.
 
+Direct2D replaces the foreground tint within the selector, thumb and Collapse disc using [antialiased copy blending](https://learn.microsoft.com/en-us/windows/win32/api/d2d1_1/ne-d2d1_1-d2d1_primitive_blend). Restore source-over drawing immediately. During form fades, interpolate those tints toward black before drawing the foreground opacity layer. The controls share the existing blur and never read desktop pixels.
+
+Round the visible size once in physical pixels and keep the fractional corner radius. Center the perimeter stroke on the Composition clip so only the inner 1 DIP is visible. The clip owns outer antialiasing. Win32 uses a binary [region of scanlines](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-rgndata) covering every pixel with positive area inside that curve. Pointer capture and UI Automation follow the same rule. A pixel that only touches the curve belongs to the underlying window.
+
 On device removal or target loss, release affected resources and rebuild from the latest view model. Repeated failure leaves the tray functional and defers retry to explicit open or a display change.
 
 ## Prototype boundary
 
-Test desktop identification across Win+D, Explorer restart and mixed-DPI displays. Then verify that clicks outside the visible shape reach a different process. A composition clip changes pixels, while Win32 routes input to the HWND. Test a matching window region and check edge clipping. If exact input routing requires a [layered window](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows), evaluate `UpdateLayeredWindow` with zero alpha outside the shape and no live backdrop. Record the tradeoff in the [verification plan](07-verification.md) before committing to that path.
+Test desktop identification across Win+D, Explorer restart and mixed-DPI displays. Verify that clicks outside the visible shape reach a different process. Check both sides of the arc, including its joins with the straight edges. If exact input routing requires a [layered window](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-features#layered-windows), evaluate `UpdateLayeredWindow` with zero alpha outside the shape and no live backdrop. Record the tradeoff in the [verification plan](07-verification.md) before committing to that path.
 
 ---
 

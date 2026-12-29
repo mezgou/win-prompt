@@ -39,7 +39,7 @@ font-variant-numeric:tabular-nums;letter-spacing:normal}
 .glass::before{box-shadow:inset 0 0 0 1px #ffffff21}
 @supports (backdrop-filter:blur(1px)){
  @media (prefers-reduced-transparency:no-preference) and (forced-colors:none){
-  .glass{background:linear-gradient(180deg,#000000dc,#000000f3 4%,#000000fc 25%,#000000fc 76%,#000000f3 96%,#000000e1);backdrop-filter:blur(17px) saturate(145%)}
+  .glass{--body:linear-gradient(180deg,#000000dc,#000000f3 4%,#000000fc 25%,#000000fc 76%,#000000f3 96%,#000000e1);background:var(--body);backdrop-filter:blur(17px) saturate(145%)}
   .glass.compact{background:linear-gradient(180deg,#000000d4,#000000f2 12%,#000000fa 32%,#000000fa 68%,#000000f2 88%,#000000d9);backdrop-filter:blur(13px) saturate(145%)}
   .glass::before{box-shadow:inset 0 1px 5px #ffffff0f,inset 0 -2px 6px #edf3ff10;background:radial-gradient(ellipse 42% 5px at 28% 0%,#ffffff24,transparent),radial-gradient(ellipse 40% 4px at 78% 100%,#e0eaff32,transparent)}
   .glass::after{padding:1px;background:linear-gradient(146deg,#ffffff33,#ffffff99 13%,#ffffff27 29%,#ffffff14 47%,#ffffff23 73%,#ffffff80 89%,#ffffff30 100%);mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude}
@@ -79,10 +79,47 @@ font-variant-numeric:tabular-nums;letter-spacing:normal}
 .single .meta{left:118px;top:18px}
 .single .track{height:8px}
 .period{position:absolute;bottom:96px;left:26px;width:324px;height:38px;display:flex;border-radius:19px;padding:3px;background:#ffffff14;box-shadow:inset 0 1px 2px #0003}
-.period::before{position:absolute;content:"";left:3px;top:3px;bottom:3px;width:106px;box-sizing:border-box;border-radius:16px;box-shadow:0 2px 5px #0005,inset 0 1px 1px #ffffff17;background:linear-gradient(160deg,#ffffff30,#ffffff14);border:1px solid #ffffff35;transform:translateX(calc(var(--p,0) * 100%));transition:transform 140ms cubic-bezier(.2,0,0,1)}
-.period button{font-family:var(--small);position:relative;flex:1;font-size:12px;color:var(--soft);font-weight:500;border-radius:16px}
+.period::before,.period::after{position:absolute;left:3px;top:3px;bottom:3px;width:106px;box-sizing:border-box;border-radius:16px;transform:translateX(calc(var(--p,0) * 100%));transition:transform 140ms cubic-bezier(.2,0,0,1);pointer-events:none}
+.period::before{content:"";box-shadow:0 2px 5px #0005,inset 0 1px 1px #ffffff17;background:linear-gradient(160deg,#ffffff30,#ffffff14);border:1px solid #ffffff35}
+.period button{font-family:var(--small);position:relative;z-index:1;flex:1;font-size:12px;color:var(--soft);font-weight:500;border-radius:16px}
 .period button[aria-checked=true]{font-weight:650;color:white}
 .period button:hover{color:white;background:#ffffff08}
+@supports (backdrop-filter:blur(1px)) and (mask-composite:subtract) and selector(:has(*)){
+ @media (prefers-reduced-transparency:no-preference) and (forced-colors:none){
+  /* Cut the controls out of the tint, keeping one blurred card behind them.
+     The selector stays 96px from the bottom in both card heights. */
+  .card:has(.overview:not([hidden])){background:none}
+  .card:has(.overview:not([hidden]))::before{
+    background:var(--body);
+    mask:linear-gradient(black 0 0),
+      radial-gradient(circle at calc(100% - 38px) 38px,black 15px,transparent 16px),
+      radial-gradient(circle at 45px calc(100% - 115px),black 18px,transparent 19px),
+      radial-gradient(circle at calc(100% - 45px) calc(100% - 115px),black 18px,transparent 19px),
+      linear-gradient(black 0 0) center bottom 97px / 286px 36px no-repeat;
+    mask-composite:subtract,add,add,add,add
+  }
+  .period{background:linear-gradient(#070709f5,#111114e8 13%,#0e0e10e0 55%,#161619e8 93%,#303034ed)}
+  .action{color:white}
+  .action::before,.period::before{border:0;box-shadow:0 1px 1px #0005,inset 0 0 0 2.5px #0005}
+  .action::before{background:linear-gradient(#46464afc,#3c3c40f2 12%,#29292cde 36%,#1e1e21de 68%,#353539ed 90%,#424246fa);transition:filter 80ms}
+  .period::before{background:linear-gradient(#ffffff42,#ffffff30 12%,#ffffff1b 36%,#ffffff10 68%,#ffffff25 90%,#ffffff37)}
+  .action::after,.period::after{
+    content:"";padding:1px;pointer-events:none;
+    mask:linear-gradient(black 0 0) content-box,linear-gradient(black 0 0);mask-composite:exclude
+  }
+  .period::after{background:linear-gradient(164deg,#ffffffc2 6%,#ffffff59 10%,#ffffff06 15%,#ffffff06 85%,#ffffff47 90%,#ffffff9e 94%)}
+  .action::after{position:absolute;inset:2px;border-radius:50%;background:linear-gradient(143deg,#ffffffc2 14%,#ffffff59 24%,#ffffff06 37%,#ffffff06 63%,#ffffff47 76%,#ffffff9e 86%)}
+  .action:hover::before{filter:brightness(1.25)}
+  .action:active::before{filter:brightness(1.5)}
+  .period button{transition:color 80ms,background-color 80ms}
+  .period button:hover{background-color:#ffffff0e}
+  .period button[aria-checked=false]:hover{color:#c9ccd5}
+  .period button[aria-checked=false]:active{color:#dbdde6}
+  .action:active::before,.period:has([aria-checked=true]:active)::before{box-shadow:inset 0 0 0 3px #0009}
+  .action:active::after,.period:has([aria-checked=true]:active)::after{opacity:.68}
+  .period button:active{background:#ffffff1f}
+ }
+}
 .totals{display:flex;position:absolute;left:26px;right:26px;bottom:24px;height:52px}
 .totals button{width:50%;flex:none;display:grid;align-content:space-between;border-radius:6px;text-align:left}
 .totals button+button{padding-left:24px}
@@ -216,7 +253,8 @@ function create({plan,windowCount}){
    if(focus) query(focus)?.focus({preventScroll:true})
  }
  function choose(i,keyboard){
-  const prev=p
+  const thumb=getComputedStyle(query('.period'),'::before')
+  const prev=thumb.transform==='none'?p:new DOMMatrixReadOnly(thumb.transform).m41/parseFloat(thumb.width)
   p=(i+3)%3
   draw(keyboard?'[data-p="'+p+'"]':null)
   if (p!==prev){

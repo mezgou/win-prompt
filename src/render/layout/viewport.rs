@@ -120,7 +120,7 @@ mod tests {
             assert!(b.y >= 0.0 && b.y + b.h <= layout.height && b.h > 0.0);
             assert!(b.x >= 0.0 && b.x + b.w <= layout.width);
             let mid = (b.x + b.w / 2.0, b.y + b.h / 2.0);
-            assert_eq!(layout.hit(mid).unwrap().name, target.name);
+            assert_eq!(layout.hit(mid, 1.0).unwrap().name, target.name);
         }
     }
 
@@ -144,7 +144,7 @@ mod tests {
         layout.show(Command::Cost);
         assert_eq!(layout.visible(footer).unwrap().h, footer.h);
         assert_eq!(
-            layout.hit((330.0, 33.0)).unwrap().command,
+            layout.hit((330.0, 33.0), 1.0).unwrap().command,
             Some(Command::Collapse)
         );
         check_targets(&layout);
@@ -174,7 +174,7 @@ mod tests {
         while layout.scroll(31.5) {
             check_targets(&layout);
             assert_eq!(
-                layout.hit((51.0, 34.0)).unwrap().command,
+                layout.hit((51.0, 34.0), 1.0).unwrap().command,
                 Some(Command::Back)
             );
         }

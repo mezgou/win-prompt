@@ -37,6 +37,15 @@ pub(crate) struct Frame<'a> {
     pub(crate) focus: Option<Command>,
 }
 
+impl Frame<'_> {
+    fn pixel_radius(&self) -> f32 {
+        self.motion
+            .shape(self.layout)
+            .outline(self.size, self.scale)
+            .radius
+    }
+}
+
 struct Theme {
     glass: Option<backdrop::Glass>,
     contrast: bool,

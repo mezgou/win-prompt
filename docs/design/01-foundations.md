@@ -4,7 +4,7 @@ WinPrompt should stay legible in the corner of a busy editor. The first glance r
 
 Use a single **black surface** in both forms. Keep the center dark, the rim narrow and the progress fills restrained. This leaves the numbers visible even on the 60 DIP capsule.
 
-Apply glass at the perimeter automatically when Windows permits transparency and the implementation passes the [material tests](07-review.md). The opaque fallback keeps the same silhouette, information hierarchy, geometry and hit targets. There is no appearance preference to store.
+Apply glass at the perimeter, the period selector and the Collapse disc when Windows permits transparency and the clipped blur is ready. The opaque fallback keeps the same silhouette, information hierarchy, geometry and hit targets. There is no appearance preference to store.
 
 ## Color roles
 
@@ -45,11 +45,13 @@ Take two ideas from Apple's [materials guidance](https://developer.apple.com/des
 | Background | One clipped backdrop with roughly 17 DIP of blur | Reduce to about 13 DIP |
 | Black tint | About 99% across the center, 95% just inside the edges and 86–88% at the rim | 98% in the center, 95% by 12% of the height and 83–85% at the rim |
 | Reflections | Two short opposing arcs, strongest near upper left and lower right | Shorten the arcs and keep highlights within 2 DIP of the edge |
-| Controls | Curved reflection on the Collapse disc and selection thumb | A clean edge around the whole capsule, no separate glass around each ring |
+| Controls | One smoked selector with a brighter thumb and a matching Collapse disc | A clean edge around the whole capsule, no separate glass around each ring |
 
 Let a little wallpaper color pass through the perimeter. The middle must still read as black on white, colored and dark backgrounds. Never tint the text or let individual editor glyphs show through. When a control is pressed, compress the highlight into the edge. On release restore it during the normal interaction transition. During a resize, attach highlights to the changing outline so the silhouette feels continuous. No idle sweep or pointer-following light.
 
-**Native boundary.** Use the [Windows host backdrop](../architecture/03-windows.md) and a shaped clip for the first implementation. Real lensing would bend background detail in a thin strip near the edge. The browser reference simulates depth with blur, tint and highlights. It does not demonstrate physical refraction. Test edge distortion separately only if supported without capturing the screen, exposing pixels to the app or running an idle render loop.
+Within the controls, replace the black body tint locally. Let about 12% of the same blurred backdrop through the center of the track and 13–14% through the thumb and disc. Keep the two opposing reflections thin. A narrow inner shadow and a softer center give both raised controls depth on black. The thumb carries its reflections when the selection changes direction. Keep inactive segments free of outlines. Draw the keyboard cue separately.
+
+**Native boundary.** One [Windows host backdrop](../architecture/03-windows.md) sits behind the foreground. Composition smooths the outer silhouette. The visible reflection stays 1 DIP inside it. The native controls and [browser preview](preview.html) simulate depth with tint, shadow and highlights. Neither bends the background image. See the [matched material samples](07-review.md#material-tests) for the distinction between synthetic pixels and live backdrop checks.
 
 Force opaque Black when transparency is disabled, contrast settings require it, sampling fails, or the shaped-input fallback removes live backdrop support. Never enable the effect at the expense of click accuracy or [idle power](../architecture/07-verification.md).
 
