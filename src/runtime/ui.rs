@@ -11,10 +11,10 @@ use windows::core::Result;
 use super::workers::Workers;
 use crate::app::connection::Clock;
 use crate::app::preferences::{Outcome, Problem, ReadError, Registration, StartupAction};
-use crate::app::presentation::Form;
+use crate::app::presentation::{Form, pixel_size};
 use crate::app::schedule::Now;
 use crate::app::view::{Sample, View};
-use crate::app::{AnimationMode, AppState, Command, Effect, Event};
+use crate::app::{AnimationMode, AppState, Command, Effect, Event, WidgetScale};
 use crate::domain::account::Failure;
 use crate::platform::Display;
 use crate::platform::desktop::DesktopObserver;
@@ -261,6 +261,7 @@ impl Ui {
         let open = matches!(event, Event::Command(Command::Open));
         let before = self.state.page;
         let animations = self.state.prefs.animations;
+        let widget_scale = self.state.prefs.widget_scale;
         let owner = self.state.connection.account.generation();
         let had_usage = self.state.history.latest.is_some();
         let previous = self.state.persistence.warning();
@@ -273,6 +274,13 @@ impl Ui {
         self.refresh_view |= clock.now.unix < self.state.clock.now.unix
             || self.next_label.is_some_and(|at| clock.now.unix >= at);
         let effect = self.state.update_at(event, &self.layout.tabs, clock);
+        if widget_scale != self.state.prefs.widget_scale {
+            // A reload can also change the form. Never interpolate geometry
+            // measured at different scales or leave a failed layout hidden.
+            self.motion = Motion::default();
+            self.available = (0.0, 0.0);
+            self.retry();
+        }
         if animations != self.state.prefs.animations {
             self.apply_motion_policy();
         }
@@ -667,6 +675,14 @@ impl Ui {
                 .map(|(mode, label)| (Animations(mode), label, prefs.animations == mode))
                 .into(),
             ),
+            Submenu(
+                "&Widget scale",
+                WidgetScale::ALL
+                    .into_iter()
+                    .zip(["&80%", "&90%", "10&0%", "1&10%", "1&20%"])
+                    .map(|(scale, label)| (Scale(scale), label, prefs.widget_scale == scale))
+                    .collect(),
+            ),
             Separator,
             Action((Lock, "Lock position", prefs.locked)),
             Action((Reset, "Reset position", false)),
@@ -737,7 +753,7 @@ impl Ui {
     }
 
     fn scale(&self) -> f32 {
-        self.monitor.scale()
+        self.monitor.scale() * self.state.prefs.widget_scale.factor()
     }
 
     fn hover(&mut self, command: Option<Command>) {
@@ -817,17 +833,14 @@ impl Ui {
 
     fn pointer(&mut self, action: Pointer, point: POINT) {
         let scale = self.scale();
-        let local = (
-            (point.x - self.bounds.left) as f32 / scale,
-            (point.y - self.bounds.top) as f32 / scale,
-        );
+        let local = (point.x - self.bounds.left, point.y - self.bounds.top);
         let hit = self.layout.hit(local, scale).and_then(|t| t.command);
 
         match action {
             Pointer::Down => {
                 self.set_keyboard_cues(false);
                 self.host.dismiss_tooltip();
-                if !self.state.prefs.locked && self.layout.drag.contains(local) {
+                if !self.state.prefs.locked && self.layout.drag.contains_pixel(local, scale) {
                     self.dispatch(Event::Hold(true));
                     self.drag = Some(Drag::begin(point, self.bounds, &self.monitor));
                 }
@@ -870,7 +883,7 @@ impl Ui {
                     // Suppression must still be able to cancel the preview.
                     self.resample();
                 }
-                let size = (self.layout.width, self.layout.height);
+                let size = pixel_size(self.layout.width, self.layout.height, self.scale());
                 let anchor = self
                     .drag
                     .take()
@@ -1057,14 +1070,15 @@ impl Ui {
         }
 
         let shape = self.motion.shape(layout);
+        let scale = self.scale();
+        let pixels = pixel_size(shape.width, shape.height, scale);
         let anchor = self
             .drag
             .as_mut()
-            .and_then(|drag| drag.destination(&self.monitor, (layout.width, layout.height)))
+            .and_then(|drag| drag.destination(&self.monitor, pixels))
             .unwrap_or(&self.state.prefs.anchor);
-        let bounds = self.monitor.place(anchor, shape.width, shape.height);
+        let bounds = self.monitor.place(anchor, pixels);
         let size = (bounds.right - bounds.left, bounds.bottom - bounds.top);
-        let scale = self.scale();
         let radius = shape.outline(size, scale).radius;
         let moved = bounds != self.bounds;
         let resized = size

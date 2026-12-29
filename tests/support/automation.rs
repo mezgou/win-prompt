@@ -96,7 +96,7 @@ fn focused_footer_stays_visible_when_the_work_area_shrinks() -> Result<()> {
             assert_eq!(cost.bounds.bottom, (visible.y + visible.h).round() as i32);
             assert_eq!(
                 layout
-                    .hit((visible.x + 2.0, visible.y + 2.0), 1.0)
+                    .hit((cost.bounds.left + 2, cost.bounds.top + 2), 1.0)
                     .unwrap()
                     .command,
                 view.focus

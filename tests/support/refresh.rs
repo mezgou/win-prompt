@@ -322,6 +322,72 @@ fn quota_fill_cancellation() -> Result<()> {
 }
 
 #[test]
+#[ignore = "uses a private Windows desktop, synthetic DPI and native Direct2D bitmaps"]
+fn widget_scale_settles_an_expansion_and_reflows_large_text() -> Result<()> {
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let raster = Frame::rasterizer()?;
+        let mut ui = Ui::new(Some(Sample::Standard), false)?;
+        ui.monitor = ui.monitor.with_dpi(120);
+        ui.display.text = 1.0;
+        ui.display.contrast = false;
+        ui.display.animations = true;
+        ui.frame_interval = ms(16);
+        assert!(submit(&mut ui, 0)?);
+        let compact = ui.bounds;
+        send(&mut ui, 1, Event::Command(Command::Open));
+        assert!(submit(&mut ui, 1)?);
+        assert!(submit(&mut ui, 65)?);
+        assert!(ui.motion.moving());
+
+        // The next frame is the final, newly measured card. No stale
+        // surface, pointer fade, wake or inaccessible intermediate targets.
+        let resize = |choice| Event::Command(Command::Scale(choice));
+        send(&mut ui, 66, resize(WidgetScale::Percent80));
+        assert!(submit(&mut ui, 66)?);
+        assert_eq!(frame(&ui).size, (376, 400));
+        assert_eq!(
+            (ui.bounds.right, ui.bounds.bottom),
+            (compact.right, compact.bottom)
+        );
+        assert_eq!(ui.motion.delay(ms(66)), None);
+        ui.host.access.assert_focus(2)?;
+        let reference = Frame {
+            motion: &Motion::default(),
+            scale: 1.0,
+            ..frame(&ui)
+        };
+        assert!(raster(&frame(&ui))? == raster(&reference)?);
+        assert!(!submit(&mut ui, 67)?);
+
+        // 480 x 351 px at 125% DPI and 120% widget scale leaves a short
+        // 320 x 234 layout. Text enlargement still gets measured separately.
+        ui.monitor.work.left = ui.monitor.work.right - 480;
+        ui.monitor.work.top = ui.monitor.work.bottom - 351;
+        ui.display.text = 2.0;
+        send(&mut ui, 68, resize(WidgetScale::Percent120));
+        send(&mut ui, 68, Event::Focus(Command::Cost));
+        assert!(submit(&mut ui, 68)?);
+        assert_eq!(ui.bounds, ui.monitor.work);
+        assert!(ui.layout.scrollable());
+        assert_eq!(
+            visible_command(&ui.layout, ui.state.focus),
+            Some(Command::Cost)
+        );
+        ui.host.access.assert_focus(5)?;
+        let offset = ui.layout.offset();
+        ui.handle(window::Event::Pan(-30));
+        assert_eq!(ui.layout.offset(), offset - 20.0);
+        assert!(submit(&mut ui, 69)?);
+        assert_eq!(
+            visible_command(&ui.layout, Some(Command::Collapse)),
+            Some(Command::Collapse)
+        );
+        Ok(())
+    })
+}
+
+#[test]
 #[ignore = "uses a private Windows desktop and native Direct2D bitmaps"]
 fn animation_preferences_interrupt_only_effective_motion() -> Result<()> {
     use AnimationMode::{Off, On, System};
@@ -342,11 +408,8 @@ fn animation_preferences_interrupt_only_effective_motion() -> Result<()> {
             assert_eq!(ui.motion.delay(ms(t)), None);
             assert!(submit(ui, t)?);
             assert_eq!(ui.motion.delay(ms(t)), None);
-            assert_eq!(
-                ui.bounds,
-                ui.monitor
-                    .place(&ui.state.prefs.anchor, ui.layout.width, ui.layout.height)
-            );
+            let size = pixel_size(ui.layout.width, ui.layout.height, ui.scale());
+            assert_eq!(ui.bounds, ui.monitor.place(&ui.state.prefs.anchor, size));
             let mut instant = Motion::default();
             instant.sample(ms(t), None, ui.hover, ui.pressed);
             let actual = frame(ui);
@@ -773,9 +836,8 @@ fn moving_replies() -> Result<()> {
                 }
                 control.sample(ms(offset), Some(ui.frame_interval), None, None);
                 let shape = control.shape(&destination);
-                let bounds = ui
-                    .monitor
-                    .place(&ui.state.prefs.anchor, shape.width, shape.height);
+                let size = pixel_size(shape.width, shape.height, ui.scale());
+                let bounds = ui.monitor.place(&ui.state.prefs.anchor, size);
                 assert!(submit(&mut ui, t)?);
                 assert_eq!(ui.bounds, bounds, "{reply:?} at {offset} ms");
                 assert_eq!(ui.motion.delay(ms(t)), control.delay(ms(offset)));

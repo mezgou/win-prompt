@@ -15,6 +15,14 @@ pub(crate) struct Presentation {
     pub(crate) interactive: bool,
 }
 
+/// Round the measured widget once, after combining display and widget scale.
+pub(crate) fn pixel_size(width: f32, height: f32, scale: f32) -> (i32, i32) {
+    (
+        (width * scale).round() as i32,
+        (height * scale).round() as i32,
+    )
+}
+
 /// Rounded widget bounds in physical pixels. A partially covered pixel belongs
 /// to the widget, even when its top-left corner falls outside the curve.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

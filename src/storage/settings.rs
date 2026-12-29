@@ -5,11 +5,12 @@ use serde_json::value::RawValue;
 
 use crate::app::preferences::ReadError;
 use crate::app::presentation::Anchor;
-use crate::app::{AnimationMode, Binding, Preferences};
+use crate::app::{AnimationMode, Binding, Preferences, WidgetScale};
 use crate::domain::period::Period;
 
 const V1: u32 = 1;
 const V2: u32 = 2;
+const V3: u32 = 3;
 
 #[derive(Deserialize)]
 struct Header<'a> {
@@ -44,6 +45,12 @@ struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     animations: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "read_override",
+        skip_serializing_if = "Option::is_none"
+    )]
+    widget_scale: Option<i64>,
     tray_only: bool,
     quiet: bool,
     locked: bool,
@@ -57,9 +64,11 @@ struct Settings {
     pending_cleanup: bool,
 }
 
-// Only absence selects System. Even a null field would break V1 readers.
-fn read_override<'de, D: Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
-    bool::deserialize(input).map(Some)
+// Omission and explicit null are distinct, including in older schemas.
+fn read_override<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -111,7 +120,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     }
 
     let header: Header<'_> = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
-    if header.version > V2 {
+    if header.version > V3 {
         return Err(ReadError::Newer);
     }
 
@@ -120,20 +129,31 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     }
 
     let stored: Settings = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
-    if !stored.valid() {
+    if !stored.valid()
+        || !matches!(
+            (stored.version, stored.animations, stored.widget_scale),
+            (V1, None, None) | (V2, Some(_), None) | (V3, _, _)
+        )
+    {
         return Err(ReadError::Invalid);
     }
-    let animations = match (stored.version, stored.animations) {
-        (V1, None) => AnimationMode::System,
-        (V2, Some(true)) => AnimationMode::On,
-        (V2, Some(false)) => AnimationMode::Off,
-        _ => return Err(ReadError::Invalid),
+    let animations = match stored.animations {
+        None => AnimationMode::System,
+        Some(true) => AnimationMode::On,
+        Some(false) => AnimationMode::Off,
     };
+    // An unsupported percentage affects only size. Never clamp to a nearby
+    // choice or rewrite an otherwise valid profile just because it was read.
+    let widget_scale = WidgetScale::ALL
+        .into_iter()
+        .find(|&scale| Some(scale as i64) == stored.widget_scale)
+        .unwrap_or_default();
 
     Ok(Preferences {
         tray_only: stored.tray_only,
         quiet: stored.quiet,
         animations,
+        widget_scale,
         locked: stored.locked,
         anchor: Anchor {
             monitor: stored.anchor.monitor,
@@ -159,15 +179,23 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
 }
 
 pub(crate) fn encode(prefs: &Preferences) -> Option<Vec<u8>> {
-    // Keep System byte-compatible with 1.0, including after removing an override.
-    let (version, animations) = match prefs.animations {
-        AnimationMode::System => (V1, None),
-        AnimationMode::On => (V2, Some(true)),
-        AnimationMode::Off => (V2, Some(false)),
+    // Returning to 100% restores the original V1 or V2 representation.
+    let animations = match prefs.animations {
+        AnimationMode::System => None,
+        AnimationMode::On => Some(true),
+        AnimationMode::Off => Some(false),
+    };
+    let widget_scale =
+        (prefs.widget_scale != WidgetScale::default()).then_some(prefs.widget_scale as i64);
+    let version = match (widget_scale, animations) {
+        (Some(_), _) => V3,
+        (None, Some(_)) => V2,
+        (None, None) => V1,
     };
     let stored = Settings {
         version,
         animations,
+        widget_scale,
         tray_only: prefs.tray_only,
         quiet: prefs.quiet,
         locked: prefs.locked,
@@ -244,7 +272,61 @@ mod tests {
     }
 
     #[test]
-    fn only_v2_accepts_and_requires_an_explicit_boolean_override() {
+    fn widget_scale_round_trips_and_restores_the_original_settings_format() {
+        for animations in [AnimationMode::System, AnimationMode::On, AnimationMode::Off] {
+            let mut prefs = Preferences {
+                animations,
+                locked: true,
+                history_paused: true,
+                ..consented()
+            };
+            let original = encode(&prefs).unwrap();
+            assert_eq!(
+                decode(&original).unwrap().widget_scale,
+                WidgetScale::Percent100
+            );
+
+            for scale in WidgetScale::ALL {
+                prefs.widget_scale = scale;
+                let saved = encode(&prefs).unwrap();
+                assert_eq!(decode(&saved).unwrap(), prefs);
+                if scale == WidgetScale::Percent100 {
+                    assert_eq!(saved, original);
+                } else {
+                    let fields: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+                    assert_eq!(fields["version"], 3);
+                    assert_eq!(fields["widget_scale"], scale as u8);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_well_formed_percentage_can_fall_back_to_default_size() {
+        let prefs = consented();
+        let mut fields: serde_json::Value =
+            serde_json::from_slice(&encode(&prefs).unwrap()).unwrap();
+        let read = |fields: &serde_json::Value| decode(&serde_json::to_vec(fields).unwrap());
+        fields["version"] = json!(3);
+        assert_eq!(read(&fields).unwrap(), prefs);
+        for percent in [-1, 0, 79, 85, 100, 121, 500] {
+            fields["widget_scale"] = json!(percent);
+            assert_eq!(read(&fields).unwrap(), prefs);
+        }
+        for invalid in [json!(null), json!("80"), json!(true), json!(90.5)] {
+            fields["widget_scale"] = invalid;
+            assert_eq!(read(&fields), Err(ReadError::Invalid));
+        }
+        fields["widget_scale"] = json!(80);
+        fields["version"] = json!(1);
+        assert_eq!(read(&fields), Err(ReadError::Invalid));
+        fields["version"] = json!(2);
+        fields["animations"] = json!(true);
+        assert_eq!(read(&fields), Err(ReadError::Invalid));
+    }
+
+    #[test]
+    fn v1_forbids_and_v2_requires_a_boolean_animation_override() {
         let bytes = encode(&consented()).unwrap();
         let base: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         for (version, value) in [
@@ -281,6 +363,7 @@ mod tests {
                     tray_only: true,
                     quiet: true,
                     animations: AnimationMode::System,
+                    widget_scale: WidgetScale::default(),
                     locked: true,
                     anchor: Anchor {
                         monitor: r"\\.\DISPLAY12".into(),
@@ -335,7 +418,7 @@ mod tests {
             Err(ReadError::Invalid)
         );
         assert_eq!(
-            decode(br#"{"version":3,"new_field":1}"#),
+            decode(br#"{"version":4,"new_field":1}"#),
             Err(ReadError::Newer)
         );
         assert_eq!(
@@ -377,10 +460,10 @@ mod tests {
 
     #[test]
     fn only_a_named_version_can_identify_a_newer_document() {
-        assert_eq!(decode(b"[3]"), Err(ReadError::Invalid));
-        assert_eq!(decode(b"[3,null,null,null]"), Err(ReadError::Invalid));
+        assert_eq!(decode(b"[4]"), Err(ReadError::Invalid));
+        assert_eq!(decode(b"[4,null,null,null]"), Err(ReadError::Invalid));
         assert_eq!(
-            decode(br#"{"version":3,"anchor":[],"account":false}"#),
+            decode(br#"{"version":4,"anchor":[],"account":false}"#),
             Err(ReadError::Newer)
         );
     }

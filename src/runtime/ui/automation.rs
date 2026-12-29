@@ -39,8 +39,7 @@ fn identifier(command: Option<Command>, order: usize) -> u32 {
 }
 
 fn projection(layout: &Layout, view: &View, bounds: RECT, scale: f32) -> Tree {
-    let x = |v: f32| bounds.left + (v * scale).round() as i32;
-    let y = |v: f32| bounds.top + (v * scale).round() as i32;
+    let origin = (bounds.left, bounds.top);
     let mut tree = Tree {
         bounds,
         radius: layout.radius * scale,
@@ -57,12 +56,7 @@ fn projection(layout: &Layout, view: &View, bounds: RECT, scale: f32) -> Tree {
     for (index, target) in layout.targets.iter().enumerate() {
         let bounds = layout
             .visible(target.bounds)
-            .map_or_else(RECT::default, |b| RECT {
-                left: x(b.x),
-                top: y(b.y),
-                right: x(b.x + b.w),
-                bottom: y(b.y + b.h),
-            });
+            .map_or_else(RECT::default, |b| b.pixels(scale, origin));
         let id = identifier(target.command, index);
         if view.focus.is_some() && target.command == view.focus {
             tree.focus = Some(id);
@@ -148,7 +142,9 @@ mod tests {
     use crate::app::connection::Location;
     use crate::app::history::Folder;
     use crate::app::preferences::{Operation, Outcome, Registration};
-    use crate::app::{AppState, Binding, Page, Preferences};
+    use crate::app::presentation::{Outline, pixel_size};
+    use crate::app::view::Sample;
+    use crate::app::{AppState, Binding, Page, Preferences, WidgetScale};
     use crate::domain::account::{AccountRead, Failure};
     use crate::platform::accessibility::desktop;
     use crate::render::Text;
@@ -163,6 +159,68 @@ mod tests {
             &[],
         );
         state
+    }
+
+    #[test]
+    fn scaled_pointer_and_automation_share_rounded_edges_and_scrolled_targets() -> Result<()> {
+        let mut text = Text::new()?;
+        for dpi in [96, 120, 144, 192] {
+            for choice in [
+                WidgetScale::Percent80,
+                WidgetScale::Percent100,
+                WidgetScale::Percent120,
+            ] {
+                let scale = dpi as f32 / 96.0 * choice.factor();
+                let mut state = AppState::new(Some(Sample::Standard), false);
+                let capsule = Layout::measure(&View::new(&state), &mut text)?;
+                let size = pixel_size(368.0, 60.0, scale);
+                let first = Outline::new(size, 30.0 * scale).inset(0);
+                assert!(capsule.hit((first - 1, 0), scale).is_none());
+                assert_eq!(
+                    capsule.hit((first, 0), scale).unwrap().command,
+                    Some(Command::Open)
+                );
+
+                state.update(Event::Command(Command::Open), &[]);
+                let mut view = View::new(&state);
+                view.focus = Some(Command::Cost);
+                for (work, text_scale) in [((1920.0, 1080.0), 1.0), ((320.0, 234.0), 2.0)] {
+                    let mut layout = Layout::measure_in(&view, &mut text, work, text_scale, true)?;
+                    layout.fit(work.1, 0.0, view.focus);
+                    assert_eq!(layout.scrollable(), text_scale == 2.0);
+                    let (w, h) = pixel_size(layout.width, layout.height, scale);
+                    let bounds = RECT {
+                        left: -1200,
+                        top: -400,
+                        right: w - 1200,
+                        bottom: h - 400,
+                    };
+                    let tree = projection(&layout, &view, bounds, scale);
+                    assert_eq!(tree.focus, Some(5));
+                    for (id, command) in [(3, Command::Collapse), (5, Command::Cost)] {
+                        let b = tree.items.iter().find(|item| item.id == id).unwrap().bounds;
+                        assert!(b.left >= bounds.left && b.right <= bounds.right);
+                        assert!(b.top >= bounds.top && b.bottom <= bounds.bottom);
+                        let y = (b.top + b.bottom) / 2 - bounds.top;
+                        let hit = |x| {
+                            layout
+                                .hit((x - bounds.left, y), scale)
+                                .and_then(|t| t.command)
+                        };
+                        assert_eq!(hit(b.left), Some(command));
+                        assert_eq!(hit(b.right - 1), Some(command));
+                        assert_ne!(hit(b.left - 1), Some(command));
+                        assert_ne!(hit(b.right), Some(command));
+                        if command == Command::Collapse {
+                            let x = b.left - bounds.left;
+                            assert!(layout.drag.contains_pixel((x - 1, y), scale));
+                            assert!(!layout.drag.contains_pixel((x, y), scale));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

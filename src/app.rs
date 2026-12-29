@@ -31,11 +31,36 @@ pub(crate) enum AnimationMode {
     Off,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WidgetScale {
+    Percent80 = 80,
+    Percent90 = 90,
+    #[default]
+    Percent100 = 100,
+    Percent110 = 110,
+    Percent120 = 120,
+}
+
+impl WidgetScale {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Percent80,
+        Self::Percent90,
+        Self::Percent100,
+        Self::Percent110,
+        Self::Percent120,
+    ];
+
+    pub(crate) fn factor(self) -> f32 {
+        f32::from(self as u8) / 100.0
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Preferences {
     pub(crate) tray_only: bool,
     pub(crate) quiet: bool,
     pub(crate) animations: AnimationMode,
+    pub(crate) widget_scale: WidgetScale,
     pub(crate) locked: bool,
     pub(crate) anchor: Anchor,
     pub(crate) period: Period,
@@ -76,6 +101,7 @@ pub(crate) enum Command {
     TrayOnly,
     Quiet,
     Animations(AnimationMode),
+    Scale(WidgetScale),
     Lock,
     Reset,
     Startup(StartupAction),
@@ -423,6 +449,7 @@ impl AppState {
                 }
             }
             Event::Command(Animations(mode)) => self.prefs.animations = mode,
+            Event::Command(Scale(scale)) => self.prefs.widget_scale = scale,
             Event::Command(Lock) => self.prefs.locked = !self.prefs.locked,
             Event::Command(Reset) => self.prefs.anchor = Anchor::default(),
             Event::Tab(forward) if self.visit && !tabs.is_empty() => {

@@ -23,7 +23,12 @@ impl Layout {
                 .remaining
                 .map_or_else(|| "—".into(), |n| format!("{n}%"));
             let style = if single { Style::Single } else { Style::Number };
-            let number = text.measure(&value, style, None)?;
+            let mut number = text.measure(&value, style, None)?;
+            if single && number.width > self.width - 20.0 {
+                // Drop only the extra emphasis of a single limit. Keep the
+                // normal figure style at the full Windows text scale.
+                number = text.measure(&value, Style::Number, None)?;
+            }
             if number.width > self.width - 20.0 {
                 return Err(E_BOUNDS.into());
             }
