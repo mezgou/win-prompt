@@ -86,7 +86,7 @@ fn check_navigation(layout: &mut Layout, height: f32) {
         layout.scroll(layout.reveal_offset(target) - layout.offset());
 
         let b = layout.visible(target).unwrap();
-        let mid = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+        let mid = ((b.x + b.w / 2.0) as i32, (b.y + b.h / 2.0) as i32);
         assert_eq!(
             layout.hit(mid, 1.0).and_then(|hit| hit.command),
             Some(command)
@@ -222,7 +222,8 @@ fn independent_text_size_reflows_meters_and_keeps_navigation_reachable() {
             text.use_fallback();
         }
         for scale in [1.0, 1.25, 1.5, 2.0, 2.25] {
-            for width in [320.0, 376.0, 540.0, 1920.0] {
+            // The narrowest case is a 320 DIP work area at 120% widget scale.
+            for width in [320.0 / 1.2, 320.0, 376.0, 540.0, 1920.0] {
                 for sample in [
                     Sample::Standard,
                     Sample::Weekly,
@@ -236,7 +237,9 @@ fn independent_text_size_reflows_meters_and_keeps_navigation_reachable() {
                     for logo in [false, true] {
                         let mut layout =
                             Layout::measure_in(&view, &mut text, (width, 188.0), scale, logo)
-                                .unwrap();
+                                .unwrap_or_else(|e| {
+                                    panic!("{width} {scale} {} rows {logo}: {e}", view.limits.len())
+                                });
 
                         assert!(layout.width <= width);
                         assert_eq!(

@@ -1,6 +1,6 @@
 # Layout and adaptation
 
-The measurements describe the visible outer shape at 100% Windows text size. All coordinates are DIP from its top-left corner. Shadows are outside that box. Use [the same measured geometry](../architecture/03-windows.md) for drawing, hit testing and accessibility. Determine dimensions from service evidence before laying out controls.
+The measurements describe the visible outer shape at 100% Windows text size and 100% widget scale. All coordinates are DIP from its top-left corner. Shadows are outside that box. Use [the same measured geometry](../architecture/03-windows.md) for drawing, hit testing and accessibility. Determine dimensions from service evidence before laying out controls.
 
 ## Select the form
 
@@ -76,10 +76,16 @@ Keep at least 8 DIP between groups. Reserve the trailing icon and read numbers b
 
 On first placement, use the primary monitor's work area and a bottom-right anchor 24 DIP from both edges. Prefer the user's saved anchor thereafter. Start snapping within 12 DIP of a work-area edge, leaving a 12 DIP inset. Release the snap beyond 20 DIP to avoid jitter. Use Windows' own drag threshold before evaluating snapping.
 
+## Widget scale
+
+[Widget scale](05-interaction.md#tray-and-context-menu) changes the entire surface, including details. Divide the physical work area by the product of monitor DPI / 96 and the selected widget factor. Measure the layout in that space, applying Windows text size to typography independently. Draw at the combined scale and round each shared edge once. At 96 DPI with standard text and enough space, the 376 DIP card measures 301, 376 or 451 px at 80%, 100% or 120%. At 120 DPI the same choices give 376, 470 or 564 px.
+
+Keep the saved corner, offsets and snap distances in monitor DIP. Use the final pixel size for both drag preview and release. Clamp the window to the work area without rewriting its anchor. A size change during motion settles immediately at the destination form. Use the new outline and scrolled bounds for the native region, pointer, keyboard focus and UI Automation.
+
 ## When content does not fit
 
-1. Measure the actual typeface, text scale, digits and labels. Quantize final edges once at the target DPI. Keep text scaling independent of display scaling. A 376 DIP width becomes 470 physical pixels at 125% display scale.
-2. Measure `100%` in the current typeface. Shift the labels as a group first. If they still do not fit, move supporting text below the value. Never reduce a user-requested text enlargement to force the original dimensions.
+1. Measure the actual typeface, text scale, digits and labels in the available layout space.
+2. Measure `100%` in the current typeface. Shift the labels as a group first. If they still do not fit, move supporting text below the value. If a single limit's larger figure cannot fit even on its own line, use the standard two-window figure style at the full Windows text size. Never reduce a user-requested text enlargement to force the original dimensions.
 3. Put long plan or bucket names on their own line before clipping. If a name must be shortened, truncate only descriptive text and expose the full version through detail and accessibility. Preserve signs, units, decimal digits and time qualifiers.
 4. Increase width within the available work area, then grow vertically. Stack footer values when necessary. Let the period group use equal full-width rows at large scale. For Compact, drop the decorative mark, widen the capsule, then allow an extra line. Keep limits, estimate context and the open action reachable.
 5. Constrain the final surface to the work area. In exceptional layouts keep Back or the header reachable and scroll the body with wheel, touch and keyboard. Ensure focus scrolls into view. Never leave targets outside the interactive shape.

@@ -6,12 +6,12 @@ mod viewport;
 
 use std::rc::Rc;
 
-use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::Foundation::{E_INVALIDARG, RECT};
 use windows::core::Result;
 
 use super::text::{Label, Style, Text};
 use crate::app::Command;
-use crate::app::presentation::{Form, Outline};
+use crate::app::presentation::{Form, Outline, pixel_size};
 use crate::app::view::{Limit, QuotaWindow, View};
 use crate::domain::period::Period;
 
@@ -37,11 +37,37 @@ impl Box2 {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn contains(self, point: (f32, f32)) -> bool {
         point.0 >= self.x
             && point.0 < self.x + self.w
             && point.1 >= self.y
             && point.1 < self.y + self.h
+    }
+
+    // Round shared edges, including after scrolling. A pointer and a UIA
+    // client must agree on which control owns a fractional boundary pixel.
+    pub(crate) fn pixels(self, scale: f32, (x, y): (i32, i32)) -> RECT {
+        let px = |value: f32| (value * scale).round() as i32;
+        let mut top = px(self.y);
+        let mut bottom = px(self.y + self.h);
+        if top == bottom && self.h > 0.0 {
+            // A scroll clip may leave less than half a pixel of a row.
+            // Keep the pixel covering its visible center available to both clients.
+            top = ((self.y + self.h / 2.0) * scale).floor() as i32;
+            bottom = top + 1;
+        }
+        RECT {
+            left: x + px(self.x),
+            top: y + top,
+            right: x + px(self.x + self.w),
+            bottom: y + bottom,
+        }
+    }
+
+    pub(crate) fn contains_pixel(self, (x, y): (i32, i32), scale: f32) -> bool {
+        let b = self.pixels(scale, (0, 0));
+        (b.left..b.right).contains(&x) && (b.top..b.bottom).contains(&y)
     }
 }
 
@@ -154,8 +180,8 @@ impl Layout {
         Self::measure_in(view, text, (1920.0, 1080.0), 1.0, true)
     }
 
-    /// The work area is in monitor DIP. Windows text size only affects type
-    /// and the space it needs, independently of pixel density.
+    /// The work area is in widget layout units. Windows text size only
+    /// affects type and the space it needs, independently of widget scale.
     pub(crate) fn measure_in(
         view: &View,
         text: &mut Text,
@@ -207,16 +233,17 @@ impl Layout {
         Ok(layout)
     }
 
-    pub(crate) fn hit(&self, point: (f32, f32), scale: f32) -> Option<&Target> {
+    pub(crate) fn hit(&self, point: (i32, i32), scale: f32) -> Option<&Target> {
         // A captured button-up can arrive beyond the window region.
-        let px = |value: f32| (value * scale).round() as i32;
-        let outline = Outline::new((px(self.width), px(self.height)), self.radius * scale);
-        if !outline.contains(px(point.0), px(point.1)) {
+        let size = pixel_size(self.width, self.height, scale);
+        let outline = Outline::new(size, self.radius * scale);
+        if !outline.contains(point.0, point.1) {
             return None;
         }
-        self.targets
-            .iter()
-            .find(|t| self.visible(t.bounds).is_some_and(|b| b.contains(point)))
+        self.targets.iter().find(|t| {
+            self.visible(t.bounds)
+                .is_some_and(|b| b.contains_pixel(point, scale))
+        })
     }
 
     fn item(&mut self, bounds: Box2, paint: Paint) {
@@ -282,13 +309,13 @@ mod tests {
             let capsule = Layout::measure(&View::new(&state), &mut text).unwrap();
             assert_eq!((capsule.width, capsule.height), (width, 60.0));
             assert_eq!(capsule.tabs, [Command::Open]);
-            assert!(capsule.hit((0.0, 0.0), 1.0).is_none());
-            assert!(capsule.hit((1.0, 30.0), 1.0).is_some());
-            for (scale, first) in [(1.0, 22.0), (1.25, 28.0)] {
-                for y in [0.0, 60.0 - 1.0 / scale] {
-                    let hit = |x| capsule.hit((x / scale, y), scale).and_then(|t| t.command);
+            assert!(capsule.hit((0, 0), 1.0).is_none());
+            assert!(capsule.hit((1, 30), 1.0).is_some());
+            for (scale, first) in [(1.0, 22), (1.25, 28)] {
+                for y in [0, (60.0 * scale) as i32 - 1] {
+                    let hit = |x| capsule.hit((x, y), scale).and_then(|t| t.command);
                     assert_eq!(hit(first), Some(Command::Open));
-                    assert_eq!(hit(first - 1.0), None);
+                    assert_eq!(hit(first - 1), None);
                 }
             }
 
@@ -305,13 +332,13 @@ mod tests {
                     Command::Cost,
                 ]
             );
-            assert!(card.drag.contains((260.0, 32.0)));
+            assert!(card.drag.contains_pixel((260, 32), 1.0));
             assert_eq!(
-                card.hit((340.0, 36.0), 1.0).unwrap().command,
+                card.hit((340, 36), 1.0).unwrap().command,
                 Some(Command::Collapse)
             );
             assert_eq!(
-                card.hit((176.0, height - 122.0), 1.0).unwrap().command,
+                card.hit((176, height as i32 - 122), 1.0).unwrap().command,
                 Some(Command::Select(Period::SevenDays))
             );
         }

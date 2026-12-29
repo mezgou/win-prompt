@@ -72,6 +72,7 @@ fn settings_review_round_trip() -> Result<()> {
         let next = Preferences {
             locked: true,
             animations: AnimationMode::On,
+            widget_scale: WidgetScale::Percent110,
             ..Default::default()
         };
         let bytes = settings::encode(&next).unwrap();
@@ -81,6 +82,7 @@ fn settings_review_round_trip() -> Result<()> {
         })?;
         assert!(!ui.state.prefs.locked);
         assert_eq!(ui.state.prefs.animations, AnimationMode::System);
+        assert_eq!(ui.state.prefs.widget_scale, WidgetScale::Percent100);
         assert_eq!(ui.dispatch(Event::Command(Command::Open)), Effect::Activate);
         ui.present()?;
         for expected in [Command::Collapse, Command::ReloadPreferences] {

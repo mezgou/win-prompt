@@ -99,6 +99,10 @@ fn display_notification_keeps_the_captured_monitor() -> Result<()> {
     desktop::create(|_| {
         let _dispatcher = Dispatcher::new()?;
         let mut ui = Ui::new(Some(Sample::Partial), false)?;
+        println!(
+            "text={} animations={} contrast={}",
+            ui.display.text, ui.display.animations, ui.display.contrast
+        );
         ui.display.animations = false;
         ui.present()?;
         let primary = ui.monitor.clone();
@@ -118,8 +122,15 @@ fn display_notification_keeps_the_captured_monitor() -> Result<()> {
         .find(|screen| screen.bounds != area)
         .expect("a second display beside the midpoint of a primary edge");
 
-        for target in [&other, &primary] {
+        for (target, choice) in [
+            (&other, WidgetScale::Percent100),
+            (&primary, WidgetScale::Percent100),
+            (&other, WidgetScale::Percent80),
+            (&primary, WidgetScale::Percent120),
+        ] {
             let saved = ui.state.prefs.anchor.clone();
+            ui.dispatch(Event::Command(Command::Scale(choice)));
+            ui.present()?;
             input(&mut ui, WM_LBUTTONDOWN)?;
             let point = center(target.work);
             send_at(&mut ui, WM_MOUSEMOVE, point)?;
@@ -128,6 +139,16 @@ fn display_notification_keeps_the_captured_monitor() -> Result<()> {
 
             // Exercise the real callback even if the physical displays share one DPI.
             let dpi = (target.scale() * 96.0) as usize;
+            println!("dpi={dpi} widget={choice:?} work={:?}", target.work);
+            let size = pixel_size(
+                ui.layout.width,
+                ui.layout.height,
+                target.scale() * choice.factor(),
+            );
+            assert_eq!(
+                (preview.right - preview.left, preview.bottom - preview.top),
+                size
+            );
             let mut actual = RECT::default();
             // SAFETY: The widget belongs to this private desktop. The suggested
             // rectangle stays live through the synchronous message only.
@@ -354,6 +375,74 @@ fn drag_release_and_capture_loss() -> Result<()> {
         send(&mut ui, WM_LBUTTONUP, -64)?;
         assert_eq!(ui.state.presentation().form, Form::Expanded);
         assert_eq!(ui.state.prefs.anchor, saved.anchor);
+        settings::pump(&mut ui, &mut workers, |ui| ui.state.settled())?;
+        settings::shutdown(&mut ui, &mut workers);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "uses a private Windows desktop, native widget and disposable settings"]
+fn widget_scale_resizes_details_and_survives_restart() -> Result<()> {
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let folder = Fixture::new();
+        let directory = settings::private_directory(&folder);
+        let (mut ui, mut workers) = open_saved(&directory)?;
+        let original = ui.bounds;
+        let anchor = ui.state.prefs.anchor.clone();
+        let resize = |ui: &mut Ui, choice: WidgetScale| -> Result<()> {
+            ui.dispatch(Event::Command(Command::Scale(choice)));
+            ui.present()?;
+            assert_eq!(ui.state.prefs.anchor, anchor);
+            assert_eq!(
+                (ui.bounds.right, ui.bounds.bottom),
+                (original.right, original.bottom)
+            );
+            Ok(())
+        };
+
+        resize(&mut ui, WidgetScale::Percent80)?;
+        assert!(ui.bounds.left > original.left);
+        input(&mut ui, WM_LBUTTONDOWN)?;
+        input(&mut ui, WM_LBUTTONUP)?;
+        assert_eq!(ui.state.presentation().form, Form::Expanded);
+        input(&mut ui, WM_KEYDOWN)?;
+        assert_eq!(ui.state.page, Page::Account);
+
+        // The live provider and pointer must move together, even though
+        // neither the displayed facts nor the logical focus changed.
+        for choice in [WidgetScale::Percent80, WidgetScale::Percent120] {
+            resize(&mut ui, choice)?;
+            let back = ui.host.access.assert_focus(6)?;
+            // SAFETY: This test STA owns the widget and retains the live Back fragment.
+            let b = unsafe { back.BoundingRectangle()? };
+            let inset = (20.0 * ui.monitor.scale() * choice.factor()).round() as i32;
+            assert_eq!(b.left as i32, ui.bounds.left + inset);
+            let point = POINT {
+                x: b.left as i32,
+                y: (b.top + b.height / 2.0) as i32,
+            };
+            send_at(&mut ui, WM_MOUSEMOVE, point)?;
+            assert_eq!(ui.hover, Some(Command::Back));
+        }
+
+        ui.handle(window::Event::Key(Key::Escape));
+        ui.handle(window::Event::Key(Key::Escape));
+        settings::pump(&mut ui, &mut workers, |ui| ui.state.settled())?;
+        assert_eq!(ui.state.presentation().form, Form::Compact);
+        let enlarged = ui.bounds;
+        assert!(enlarged.left < original.left);
+        settings::shutdown(&mut ui, &mut workers);
+        drop(ui);
+
+        let (mut ui, mut workers) = open_saved(&directory)?;
+        assert_eq!(ui.state.prefs.widget_scale, WidgetScale::Percent120);
+        assert_eq!(ui.bounds, enlarged);
+        ui.drawing_error();
+        resize(&mut ui, WidgetScale::Percent100)?;
+        assert!(!ui.state.drawing_failed);
+        assert_eq!(ui.bounds, original);
         settings::pump(&mut ui, &mut workers, |ui| ui.state.settled())?;
         settings::shutdown(&mut ui, &mut workers);
         Ok(())

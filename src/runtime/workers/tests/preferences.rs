@@ -5,7 +5,6 @@ use std::sync::mpsc::TryRecvError;
 
 use super::*;
 use crate::account_fixture::snapshot;
-use crate::app::AnimationMode;
 use crate::app::connection::Clock;
 use crate::app::preferences::Registration::{Absent, Disabled, Enabled, Foreign, Unreadable};
 use crate::app::preferences::StartupAction::{Check, Disable, Enable};
@@ -14,6 +13,7 @@ use crate::app::preferences::{ReadError, SavedAccess, SavedHistory};
 use crate::app::presentation::Desktop;
 use crate::app::schedule::Now;
 use crate::app::view::View;
+use crate::app::{AnimationMode, WidgetScale};
 use crate::domain::account::Action;
 use crate::runtime::sync;
 
@@ -873,9 +873,11 @@ fn a_sharing_conflict_on_an_unchanged_file_keeps_save_retry_available() {
 
         state.update(Event::Command(Command::Quiet), &[]);
         state.update(Event::Command(Command::Animations(AnimationMode::Off)), &[]);
+        state.update(Event::Command(Command::Scale(WidgetScale::Percent90)), &[]);
         round_trip(&mut state, &mut workers);
         assert_eq!(state.persistence.problem, Some(Problem::Write));
         assert_eq!(state.prefs.animations, AnimationMode::Off);
+        assert_eq!(state.prefs.widget_scale, WidgetScale::Percent90);
         assert_eq!(load(&directory).unwrap(), original);
 
         drop(hold);
@@ -886,6 +888,7 @@ fn a_sharing_conflict_on_an_unchanged_file_keeps_save_retry_available() {
         let saved = Preferences {
             quiet: true,
             animations: AnimationMode::Off,
+            widget_scale: WidgetScale::Percent90,
             ..original
         };
         assert_eq!(load(&directory).unwrap(), saved);

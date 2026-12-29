@@ -47,10 +47,13 @@ Primary tray activation opens the summary. Right-clicking the tray icon or eithe
 | Recovery | Offer **Reload settings…** for conflicting or inaccessible settings, **Reset unreadable settings…** for damaged or newer data, **Retry saving settings** for an unchanged destination or **Retry cleanup** for unfinished removal. |
 | Visibility | **Hybrid** and **Tray only** are mutually exclusive. **Quiet mode** is independent. |
 | Animations | **System** follows Windows and is the default. **On** enables widget motion even when Windows animations are off. **Off** makes changes immediate. |
+| Widget scale | Choose **80%**, **90%**, **100%**, **110%** or **120%**. Select **100%** to restore the default size. |
 | Placement | **Lock position** and **Reset position**. |
 | Application | **Start with Windows** and **Exit WinPrompt**. Startup is off initially. Exit removes the tray icon. |
 
 Open **Animations** with the right arrow. Use the up and down arrows and Enter to select a mode. The check mark shows the current choice even when high contrast suppresses [motion](06-motion-and-accessibility.md#interruption-and-idle-behavior). The change applies immediately to WinPrompt alone. Windows settings and other applications are unchanged.
+
+Open **Widget scale** with the right arrow and select a percentage with the arrow keys and Enter. Only the active size is checked. Compact, Expanded and inline details [resize in place](02-layout.md#widget-scale) and remember the choice after a successful save. Use the same submenu in the tray to restore **100%** if the widget is hidden or fails to draw. **Reset position** leaves the size unchanged.
 
 Check **Start with Windows** only when Windows permits this installation’s exact command. If a write fails and the entry is unchanged, keep the current check mark and offer **Start with Windows (retry)**. **Recheck startup** reads the current state without making changes. It is the only startup action for a disabled, blocked, conflicting or unreadable entry. A change of command or Windows approval requires a new choice. **Retry saving settings** never changes startup.
 

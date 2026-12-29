@@ -80,6 +80,32 @@ fn animations_submenu_checks_the_preference_even_without_a_renderer() {
 }
 
 #[test]
+fn widget_scale_submenu_has_one_check_and_can_reset_without_a_renderer() {
+    use crate::app::WidgetScale;
+
+    let mut state = failed(Preferences::default());
+    for scale in WidgetScale::ALL {
+        choose(&mut state, Command::Scale(scale));
+        let menu = Ui::items(&state);
+        let options = menu
+            .iter()
+            .find_map(|entry| match entry {
+                MenuItem::Submenu("&Widget scale", options) => Some(options),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(options.len(), 5);
+        for (&(command, label, checked), choice) in options.iter().zip(WidgetScale::ALL) {
+            assert_eq!(command, Command::Scale(choice));
+            assert_eq!(label.replace('&', ""), format!("{}%", choice as u8));
+            assert_eq!(checked, choice == scale);
+        }
+    }
+    choose(&mut state, Command::Scale(WidgetScale::Percent100));
+    assert_eq!(state.prefs, Preferences::default());
+}
+
+#[test]
 fn tray_offers_each_applicable_command_without_bypassing_confirmation() {
     use Command::*;
 

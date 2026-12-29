@@ -109,11 +109,12 @@ impl Monitor {
         Duration::from_secs_f64(1.0 / f64::from(hz))
     }
 
-    pub(crate) fn place(&self, anchor: &Anchor, width: f32, height: f32) -> RECT {
+    // Widget dimensions arrive in pixels. Desktop offsets always use monitor DPI alone.
+    pub(crate) fn place(&self, anchor: &Anchor, (width, height): (i32, i32)) -> RECT {
         let area = self.work;
         let scale = self.scale();
-        let width = px(width, scale).clamp(1, (area.right - area.left).max(1));
-        let height = px(height, scale).clamp(1, (area.bottom - area.top).max(1));
+        let width = width.clamp(1, (area.right - area.left).max(1));
+        let height = height.clamp(1, (area.bottom - area.top).max(1));
         let x = place_axis(area.left, area.right - width, anchor.right, anchor.x, scale);
         let y = place_axis(
             area.top,
@@ -236,26 +237,24 @@ impl Drag {
 
     // Measure against the destination work area first. A DPI or layout change
     // can move the far edges without another mouse message.
-    pub(crate) fn destination(&mut self, monitor: &Monitor, size: (f32, f32)) -> Option<&Anchor> {
+    pub(crate) fn destination(&mut self, monitor: &Monitor, size: (i32, i32)) -> Option<&Anchor> {
         let point = self.point?;
         let scale = monitor.scale();
         let work = monitor.work;
         let left = point.x - px(self.offset.0, scale);
         let top = point.y - px(self.offset.1, scale);
-        (self.anchor.right, self.anchor.x) = self.horizontal.distance(
-            left - work.left,
-            work.right - left - px(size.0, scale),
-            scale,
-        );
+        (self.anchor.right, self.anchor.x) =
+            self.horizontal
+                .distance(left - work.left, work.right - left - size.0, scale);
         (self.anchor.bottom, self.anchor.y) =
             self.vertical
-                .distance(top - work.top, work.bottom - top - px(size.1, scale), scale);
+                .distance(top - work.top, work.bottom - top - size.1, scale);
 
         self.anchor.monitor.clone_from(&monitor.name);
         Some(&self.anchor)
     }
 
-    pub(crate) fn finish(mut self, monitor: &Monitor, size: (f32, f32)) -> Option<Anchor> {
+    pub(crate) fn finish(mut self, monitor: &Monitor, size: (i32, i32)) -> Option<Anchor> {
         self.destination(monitor, size)?;
         Some(self.anchor)
     }
@@ -264,7 +263,8 @@ impl Drag {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::Preferences;
+    use crate::app::presentation::pixel_size;
+    use crate::app::{Preferences, WidgetScale};
     use crate::storage::settings;
 
     impl Monitor {
@@ -307,8 +307,8 @@ mod tests {
     #[test]
     fn threshold_stays_crossed_after_returning_to_the_origin() {
         let screen = primary();
-        let size = (368.0, 60.0);
-        let bounds = screen.place(&Anchor::default(), size.0, size.1);
+        let size = (368, 60);
+        let bounds = screen.place(&Anchor::default(), size);
         let origin = POINT {
             x: bounds.left + 137,
             y: bounds.top + 21,
@@ -327,14 +327,14 @@ mod tests {
             }));
             assert!(drag.update(origin));
             let anchor = drag.destination(&screen, size).unwrap();
-            assert_eq!(screen.place(anchor, size.0, size.1), bounds);
+            assert_eq!(screen.place(anchor, size), bounds);
         }
     }
 
     #[test]
     fn cross_scale_drag_uses_the_final_layout_and_reopens_at_the_same_grip() {
         let source = primary();
-        let bounds = source.place(&Anchor::default(), 368.0, 60.0);
+        let bounds = source.place(&Anchor::default(), (368, 60));
         let origin = POINT {
             x: bounds.left + 137,
             y: bounds.top + 21,
@@ -345,10 +345,11 @@ mod tests {
 
         // A 137 x 21 DIP grip rounds to 206 x 32 px at 150%. The saved
         // integral DIP inset costs one additional pixel on the vertical axis.
-        let preview = drag.destination(&target, (368.0, 60.0)).unwrap();
+        let size = pixel_size(368.0, 60.0, target.scale());
+        let preview = drag.destination(&target, size).unwrap();
         assert!(preview.right && preview.bottom);
         assert_eq!((preview.x, preview.y), (189, 175));
-        let placed = target.place(preview, 368.0, 60.0);
+        let placed = target.place(preview, size);
         assert_eq!((placed.left, placed.top), (-836, 687));
 
         // No further pointer motion. Reflow and a reserved work area change
@@ -356,7 +357,8 @@ mod tests {
         target.dpi = 192;
         target.work.right = -80;
         target.work.bottom = 1000;
-        let anchor = drag.finish(&target, (336.0, 84.0)).unwrap();
+        let size = pixel_size(336.0, 84.0, target.scale());
+        let anchor = drag.finish(&target, size).unwrap();
         assert_eq!(anchor.monitor, target.name);
         assert!(anchor.right && anchor.bottom);
         assert_eq!((anchor.x, anchor.y), (76, 77));
@@ -367,7 +369,7 @@ mod tests {
         let saved = settings::encode(&prefs).unwrap();
         let reopened = settings::decode(&saved).unwrap();
         assert_eq!(reopened, prefs);
-        let placed = target.place(&reopened.anchor, 336.0, 84.0);
+        let placed = target.place(&reopened.anchor, size);
         assert_eq!((placed.left + 274, placed.top + 42), (-630, 720));
         assert_eq!((placed.right, placed.bottom), (-232, 846));
     }
@@ -375,14 +377,14 @@ mod tests {
     #[test]
     fn expanded_drag_scales_a_fractional_grip_back_to_the_primary_and_snaps() {
         let source = monitor(192);
-        let bounds = source.place(&Anchor::default(), 376.0, 400.0);
+        let bounds = source.place(&Anchor::default(), pixel_size(376.0, 400.0, source.scale()));
         let origin = POINT {
             x: bounds.left + 403,
             y: bounds.top + 65,
         };
         let mut drag = Drag::begin(origin, bounds, &source);
         let target = primary();
-        let size = (376.0, 400.0);
+        let size = (376, 400);
 
         assert!(drag.update(POINT { x: 610, y: 337 }));
         let anchor = drag.destination(&target, size).unwrap();
@@ -394,7 +396,7 @@ mod tests {
         assert!(drag.update(POINT { x: 1, y: 1060 }));
         let anchor = drag.destination(&target, size).unwrap();
         assert!(!anchor.right && anchor.bottom);
-        let placed = target.place(anchor, size.0, size.1);
+        let placed = target.place(anchor, size);
         assert_eq!((placed.left, placed.bottom), (12, 1028));
     }
 
@@ -404,13 +406,89 @@ mod tests {
             let screen = monitor(dpi);
             let anchor = Anchor::default();
 
-            let small = screen.place(&anchor, 368.0, 60.0);
-            let large = screen.place(&anchor, 376.0, 400.0);
+            let small = screen.place(&anchor, pixel_size(368.0, 60.0, screen.scale()));
+            let large = screen.place(&anchor, pixel_size(376.0, 400.0, screen.scale()));
 
             assert_eq!(small.right, large.right);
             assert_eq!(small.bottom, large.bottom);
             assert_eq!(large.right - large.left, (376 * dpi / 96) as i32);
             assert_eq!(small.top - large.top, (340 * dpi / 96) as i32);
+        }
+    }
+
+    #[test]
+    fn widget_resizing_preserves_the_monitor_inset_and_round_trips_without_drift() {
+        use WidgetScale::{Percent80, Percent100, Percent120};
+
+        for (dpi, widths) in [
+            (96, [301, 376, 451]),
+            (120, [376, 470, 564]),
+            (144, [451, 564, 677]),
+            (192, [602, 752, 902]),
+        ] {
+            let screen = monitor(dpi);
+            for far in [false, true] {
+                let anchor = Anchor {
+                    right: far,
+                    bottom: !far,
+                    ..Default::default()
+                };
+                let place = |w, h, choice: WidgetScale| {
+                    screen.place(&anchor, pixel_size(w, h, screen.scale() * choice.factor()))
+                };
+                let original = place(376.0, 400.0, Percent100);
+                let inset = (dpi / 4) as i32;
+                for (choice, width) in [Percent80, Percent100, Percent120].into_iter().zip(widths) {
+                    let card = place(376.0, 400.0, choice);
+                    assert_eq!(card.right - card.left, width);
+                    for bounds in [card, place(368.0, 60.0, choice)] {
+                        if far {
+                            assert_eq!(screen.work.right - bounds.right, inset);
+                            assert_eq!(bounds.top - screen.work.top, inset);
+                        } else {
+                            assert_eq!(bounds.left - screen.work.left, inset);
+                            assert_eq!(screen.work.bottom - bounds.bottom, inset);
+                        }
+                    }
+                }
+                assert_eq!(place(376.0, 400.0, Percent100), original);
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_drag_snaps_the_rendered_edge_in_destination_monitor_units() {
+        let source = primary();
+        let target = monitor(120);
+        for choice in [WidgetScale::Percent80, WidgetScale::Percent120] {
+            let bounds = source.place(&Anchor::default(), pixel_size(368.0, 60.0, choice.factor()));
+            let mut drag = Drag::begin(
+                POINT {
+                    x: bounds.left + 80,
+                    y: bounds.top + 20,
+                },
+                bounds,
+                &source,
+            );
+            let size = pixel_size(368.0, 60.0, target.scale() * choice.factor());
+            // Grip is 100 x 25 physical pixels at 125% DPI. The 12/20 DIP
+            // thresholds are 15/25 pixels at either widget size.
+            for (gap, inset) in [(16, 13), (15, 12), (25, 12), (26, 21)] {
+                let point = POINT {
+                    x: target.work.right - size.0 - gap + 100,
+                    y: 125,
+                };
+                assert!(drag.update(point));
+                let anchor = drag.destination(&target, size).unwrap();
+                assert!(anchor.right && !anchor.bottom);
+                assert_eq!((anchor.x, anchor.y), (inset, 80));
+                let placed = target.place(anchor, size);
+                assert_eq!(placed.top + 25, point.y);
+                assert_eq!(
+                    placed.right,
+                    target.work.right - px(inset as f32, target.scale())
+                );
+            }
         }
     }
 
@@ -425,7 +503,7 @@ mod tests {
 
         let fallback = monitor(192);
         for (width, height) in [(368.0, 60.0), (376.0, 400.0), (500.0, 600.0)] {
-            let placed = fallback.place(&anchor, width, height);
+            let placed = fallback.place(&anchor, pixel_size(width, height, fallback.scale()));
             assert_eq!((placed.left, placed.top), (-1920, 0));
             assert_eq!(placed.right, -1920 + (width * 2.0) as i32);
             assert_eq!(placed.bottom, ((height * 2.0) as i32).min(1040));
