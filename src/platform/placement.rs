@@ -244,6 +244,13 @@ mod tests {
     use crate::app::Preferences;
     use crate::storage::settings;
 
+    impl Monitor {
+        pub(crate) fn with_dpi(mut self, dpi: u32) -> Self {
+            self.dpi = dpi;
+            self
+        }
+    }
+
     fn monitor(dpi: u32) -> Monitor {
         let area = RECT {
             left: -1920,

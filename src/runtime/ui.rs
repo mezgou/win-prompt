@@ -215,9 +215,7 @@ impl Ui {
         {
             let clock = self.state.clock.clone();
             let started = workers.begin(request, binding);
-            self.refresh_view = true;
-            self.state
-                .update_at(Event::Started(request), &self.layout.tabs, clock);
+            self.dispatch_at(Event::Started(request), clock);
             if !started {
                 self.dispatch(Event::Observed(request, Err(Failure::Transport).into()));
             }
@@ -245,17 +243,6 @@ impl Ui {
     }
 
     fn dispatch(&mut self, event: Event) -> Effect {
-        let open = matches!(event, Event::Command(Command::Open));
-        let before = self.state.page;
-        let had_usage = self.state.history.latest.is_some();
-        let previous = self.state.persistence.warning();
-        let forget = matches!(
-            event,
-            Event::Observed(..)
-                | Event::Command(Command::Disconnect)
-                | Event::Completed(Outcome::Changed | Outcome::Failed)
-        );
-        self.refresh_view |= !matches!(event, Event::Tick | Event::Accepted(_) | Event::Moved(_));
         let clock = Clock {
             now: Now {
                 unix: Timestamp::now().as_second(),
@@ -263,13 +250,31 @@ impl Ui {
             },
             zone: self.zone.clone(),
         };
+        self.dispatch_at(event, clock)
+    }
+
+    fn dispatch_at(&mut self, event: Event, clock: Clock) -> Effect {
+        let open = matches!(event, Event::Command(Command::Open));
+        let before = self.state.page;
+        let owner = self.state.connection.account.generation();
+        let had_usage = self.state.history.latest.is_some();
+        let previous = self.state.persistence.warning();
+        let forget = matches!(
+            event,
+            Event::Command(Command::Disconnect)
+                | Event::Completed(Outcome::Changed | Outcome::Failed)
+        );
+        self.refresh_view |= !matches!(event, Event::Tick | Event::Accepted(_) | Event::Moved(_));
         self.refresh_view |= clock.now.unix < self.state.clock.now.unix
             || self.next_label.is_some_and(|at| clock.now.unix >= at);
         let effect = self.state.update_at(event, &self.layout.tabs, clock);
         if had_usage != self.state.history.latest.is_some() {
             self.refresh_view = true;
         }
-        if forget || before != self.state.page || (had_usage && self.state.history.latest.is_none())
+        if forget
+            || owner != self.state.connection.account.generation()
+            || before != self.state.page
+            || (had_usage && self.state.history.latest.is_none())
         {
             self.finish_motion();
             if let Some(text) = &mut self.text {
@@ -771,7 +776,8 @@ impl Ui {
                 // The button-up itself may cross a monitor boundary. Use the
                 // held form's final size before saving its nearest corner.
                 let moved = self.update_drag(point);
-                if moved && self.refresh_layout().is_err() {
+                let start = self.start;
+                if moved && self.refresh_layout(|| start.elapsed()).is_err() {
                     self.drawing_error();
                     return;
                 }
@@ -803,7 +809,7 @@ impl Ui {
             && (self.state.persistence.loading() || self.state.persistence.reviewed().is_some())
     }
 
-    fn refresh_layout(&mut self) -> Result<bool> {
+    fn refresh_layout(&mut self, elapsed: impl FnOnce() -> Duration) -> Result<bool> {
         let work = self.monitor.work;
         let width = (work.right - work.left) as f32 / self.scale();
         let height = (work.bottom - work.top) as f32 / self.scale();
@@ -821,9 +827,6 @@ impl Ui {
 
         let changed = projection.is_some();
         if let Some(mut view) = projection {
-            if self.hover == Some(Command::Open) {
-                self.hover(None);
-            }
             if let Some(warning) = self.state.persistence.warning() {
                 self.tray.update(warning);
             } else {
@@ -835,6 +838,7 @@ impl Ui {
                     && last.form == view.form
                     && last.page_index == view.page_index
             });
+            let period_changed = previous.is_some_and(|old| old.period != view.period);
             let offset = if same { self.layout.offset() } else { 0.0 };
             let text = match &mut self.text {
                 Some(text) => text,
@@ -855,41 +859,80 @@ impl Ui {
                 height.min(480.0)
             };
             fit_view(&mut self.state, &mut view, &mut next, limit, offset);
+            self.paint |= area_changed
+                || !same
+                || self.motion.moving()
+                || previous.is_some_and(|old| old.focus != view.focus)
+                || !self.layout.same_paint(&next);
+            if self.hover == Some(Command::Open) {
+                self.host.dismiss_tooltip();
+                if area_changed || !same || period_changed || next.drag != self.layout.drag {
+                    self.hover = None;
+                    self.paint = true;
+                }
+            }
             self.pressed = if same {
                 visible_command(&next, self.pressed)
             } else {
                 None
             };
 
+            let now = elapsed();
+            let expanding = view.form == Form::Expanded;
             if animate && previous.is_some_and(|old| old.changes_form(&view)) {
                 let anchor = &self.state.prefs.anchor;
                 self.motion.change_form(
-                    self.start.elapsed(),
+                    now,
                     std::mem::take(&mut self.layout),
                     &next,
-                    view.form == Form::Expanded,
+                    expanding,
                     (anchor.right, anchor.bottom),
                 );
                 self.host.access.update(Default::default());
                 self.hover = None;
-            } else if same && animate && !self.motion.moving() {
-                if previous.is_some_and(|old| old.period != view.period) {
-                    self.motion
-                        .select(self.start.elapsed(), &self.layout, &next);
-                }
-            } else {
+            } else if !same || area_changed {
                 self.motion = Motion::default();
                 self.hover = None;
+            } else if animate && !self.motion.moving() && period_changed {
+                self.motion.select(now, &self.layout, &next);
+            }
+
+            // Keep the submitted geometry, including on a simultaneous reversal.
+            // Rebuild only the side of the fade that could still show old facts.
+            if animate
+                && self.motion.moving()
+                && !previous.is_some_and(|old| old.can_reuse_outgoing(&view))
+                && let Some(old) = self.motion.refresh_form(now, &next)
+            {
+                let form = if expanding {
+                    Form::Compact
+                } else {
+                    Form::Expanded
+                };
+                let mut other = Layout::measure_form(
+                    &view,
+                    form,
+                    text,
+                    self.available,
+                    self.display.text,
+                    !self.display.contrast,
+                )?;
+                other.fit(height, old.offset(), None);
+                *old = other;
             }
             self.layout = next;
             self.view = Some(view);
             self.host.scrolling(self.layout.scrollable());
-            self.paint = true;
         }
         Ok(changed)
     }
 
     fn present(&mut self) -> Result<()> {
+        let start = self.start;
+        self.present_at(|| start.elapsed()).map(drop)
+    }
+
+    fn present_at(&mut self, elapsed: impl Fn() -> Duration) -> Result<bool> {
         let policy = self.state.presentation();
         // A display change may allow recovery. Finish a pending native review
         // before restoring the widget, even if a retry is already scheduled.
@@ -912,10 +955,10 @@ impl Ui {
                 self.status_tip();
             }
             self.refresh_view = false;
-            return Ok(());
+            return Ok(false);
         }
 
-        let changed = self.refresh_layout()?;
+        let changed = self.refresh_layout(&elapsed)?;
         let view = self.view.as_ref().ok_or(E_FAIL)?;
         let layout = &self.layout;
         let anchor = self
@@ -923,7 +966,7 @@ impl Ui {
             .as_mut()
             .and_then(|drag| drag.destination(&self.monitor, (layout.width, layout.height)))
             .unwrap_or(&self.state.prefs.anchor);
-        let now = self.start.elapsed();
+        let now = elapsed();
         let moving = self.motion.moving();
         let due = self.motion.delay(now) == Some(Duration::ZERO);
         if self.paint || due {
@@ -943,7 +986,8 @@ impl Ui {
                 self.bounds.bottom - self.bounds.top,
             );
 
-        if self.paint || resized || due {
+        let submit = self.paint || resized || due;
+        if submit {
             let frame = Frame {
                 layout,
                 size,
@@ -972,7 +1016,7 @@ impl Ui {
             self.retry_render = false;
             self.dispatch(Event::DrawingFailed(false));
         }
-        Ok(())
+        Ok(submit)
     }
 }
 
@@ -1008,6 +1052,10 @@ mod compact;
 #[cfg(test)]
 #[path = "../../tests/support/first_frame.rs"]
 mod first_frame;
+
+#[cfg(test)]
+#[path = "../../tests/support/refresh.rs"]
+mod refresh;
 
 #[cfg(test)]
 #[path = "../../tests/support/settings.rs"]

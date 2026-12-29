@@ -50,6 +50,36 @@ fn the_clip_grows_inward_without_scaling_either_layout() {
 }
 
 #[test]
+fn a_reflow_uses_the_remaining_curve_without_restarting_the_fade() {
+    let mut next = form(false);
+    let mut motion = Motion::default();
+    motion.change_form(ms(0), form(true), &next, true, (true, true));
+    motion.sample(ms(44), true, None, None);
+    let before = motion.shape(&next);
+
+    // A longer amount can stack the footer while the capsule is still visible.
+    next.height += 68.0;
+    let outgoing = motion.refresh_form(ms(44), &next).unwrap();
+    outgoing.width += 10.0;
+    assert_eq!(motion.shape(&next), before);
+    assert_eq!(motion.content(&next).0.width, 378.0);
+    motion.sample(ms(120), true, None, None);
+    let height = motion.shape(&next).height;
+    assert!(height > before.height && height < next.height);
+    assert!((motion.content(&next).1 - 0.5).abs() < 0.0001);
+
+    // Another measurement after the old form is gone must not bring it back.
+    next.height -= 20.0;
+    assert!(motion.refresh_form(ms(120), &next).is_none());
+    assert_eq!(motion.shape(&next).height, height);
+    motion.sample(ms(219), true, None, None);
+    assert_eq!(motion.delay(ms(219)), Some(ms(1)));
+    motion.sample(ms(220), true, None, None);
+    assert_eq!(motion.shape(&next).height, next.height);
+    assert_eq!(motion.delay(ms(220)), None);
+}
+
+#[test]
 fn collapse_has_a_gap_between_fades_and_stops_when_motion_is_disabled() {
     let next = form(true);
     let mut motion = Motion::default();

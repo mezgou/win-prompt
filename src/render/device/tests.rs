@@ -417,6 +417,13 @@ fn draw(device: &ID2D1Device, frame: &Frame<'_>, contrast: bool) -> Result<Vec<u
     Ok(rgb)
 }
 
+impl Frame<'_> {
+    pub(crate) fn rasterizer() -> Result<impl Fn(&Frame<'_>) -> Result<Vec<u8>>> {
+        let (_gpu, device) = graphics()?;
+        Ok(move |frame: &Frame<'_>| draw(&device, frame, false))
+    }
+}
+
 /// Read only initialized BGRA pixels. The row borrow cannot escape the bitmap mapping.
 pub(super) fn read_pixels(
     device: &ID2D1Device,

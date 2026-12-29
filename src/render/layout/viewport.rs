@@ -5,7 +5,7 @@ use crate::app::Command;
 
 const BOTTOM: f32 = 16.0;
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(super) struct Viewport {
     pub(super) top: f32,
     pub(super) offset: f32,

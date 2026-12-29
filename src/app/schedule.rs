@@ -380,6 +380,10 @@ impl Account {
         self.snapshot.as_ref()
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(crate) fn stale(&self) -> bool {
         self.stale
     }
