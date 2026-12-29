@@ -4,13 +4,13 @@ WinPrompt should stay legible in the corner of a busy editor. The first glance r
 
 Use a single **black surface** in both forms. Keep the center dark, the rim narrow and the progress fills restrained. This leaves the numbers visible even on the 60 DIP capsule.
 
-Apply glass at the perimeter, the period selector and the Collapse disc when Windows permits transparency and the clipped blur is ready. The opaque fallback keeps the same silhouette, information hierarchy, geometry and hit targets. There is no appearance preference to store.
+The [Transparency submenu](05-interaction.md#tray-and-context-menu) controls glass at the perimeter, the period selector and the Collapse disc. **System** follows Windows by default. **On** keeps these highlights even without a live backdrop. **Off** uses opaque Black. All three modes share the same silhouette, geometry and hit targets.
 
 ## Color roles
 
 Values below are sRGB design targets at rest. Apply alpha to an individual layer. Never fade the parent of a text or focus layer.
 
-| Role | Opaque | With system transparency | Use |
+| Role | Opaque | With live glass | Use |
 | --- | --- | --- | --- |
 | `surface.base` | `#000000` | `#000000` over blurred backdrop | Primary body and opaque fallback |
 | `surface.edge` | `#17171A` to `#49494B` | Varying white reflection | 1 DIP perimeter |
@@ -53,7 +53,9 @@ Within the controls, replace the black body tint locally. Let about 12% of the s
 
 **Native boundary.** One [Windows host backdrop](../architecture/03-windows.md) sits behind the foreground. Composition smooths the outer silhouette. The visible reflection stays 1 DIP inside it. The native controls and [browser preview](preview.html) simulate depth with tint, shadow and highlights. Neither bends the background image. See the [matched material samples](07-review.md#material-tests) for the distinction between synthetic pixels and live backdrop checks.
 
-Force opaque Black when transparency is disabled, contrast settings require it, sampling fails, or the shaped-input fallback removes live backdrop support. Never enable the effect at the expense of click accuracy or [idle power](../architecture/07-verification.md).
+With **System** or **On**, use live glass only when Windows permits it and the clipped blur is ready. While the blur loads or is unavailable, **System** uses opaque Black. **On** draws the same curved reflections, inner shading, raised thumb and Collapse disc as translucent layers over solid black. This local treatment keeps the whole surface opaque. Wallpaper color cannot show through it, and it needs no desktop sampling.
+
+High contrast always uses system colors. Recover the chosen treatment in place when conditions change. Keep [motion](06-motion-and-accessibility.md#interruption-and-idle-behavior) independent and preserve click accuracy and [idle power](../architecture/07-verification.md).
 
 ## Type and rhythm
 

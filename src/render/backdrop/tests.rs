@@ -26,6 +26,34 @@ use crate::render::{Layout, activate};
 
 const MATERIAL: u32 = WM_APP + 4;
 
+#[test]
+fn transparency_follows_live_availability_without_overriding_contrast() {
+    use EffectMode::{Off, On, System};
+    use Material::{Live, Local, Opaque};
+
+    let mut backdrop = Backdrop {
+        environment: None,
+        layer: None,
+        failed: false,
+    };
+    for form in [Glass::Compact, Glass::Expanded] {
+        // Off and contrast must skip even the attempt to bind the host.
+        for (ready, expected) in [
+            (true, [Live(form), Live(form), Opaque]),
+            (false, [Opaque, Local, Opaque]),
+        ] {
+            for (mode, material) in [System, On, Off].into_iter().zip(expected) {
+                let selected = backdrop.select(mode, false, |_| {
+                    assert_ne!(mode, Off);
+                    ready.then_some(form)
+                });
+                assert_eq!(selected, material);
+                assert_eq!(backdrop.select(mode, true, |_| unreachable!()), Opaque);
+            }
+        }
+    }
+}
+
 fn pump(hwnd: HWND, mut done: impl FnMut(u32) -> bool) {
     let start = Instant::now();
     let mut msg = MSG::default();
@@ -95,6 +123,9 @@ fn hidden_clipped_host_loads_and_commits_without_exposing_pixels() -> Result<()>
 }
 
 fn exercise_host() -> Result<()> {
+    use EffectMode::{Off, On, System};
+    use Material::{Live, Local, Opaque};
+
     let _dispatcher = Dispatcher::new()?;
 
     // SAFETY: The system's STATIC class needs no application procedure. No
@@ -183,6 +214,7 @@ fn exercise_host() -> Result<()> {
     let mut backdrop = Backdrop {
         environment: Some(environment),
         layer: None,
+        failed: false,
     };
     let mut layout = Layout::default();
     (layout.width, layout.height, layout.radius) = (376.0, 400.0, 36.0);
@@ -193,15 +225,22 @@ fn exercise_host() -> Result<()> {
         motion: &Default::default(),
         focus: None,
     };
-    let tint = backdrop.update(&compositor, &root, &frame, false);
+    let update =
+        |backdrop: &mut Backdrop, mode| backdrop.update(&compositor, &root, &frame, false, mode);
+    let recover = |backdrop: &mut Backdrop| {
+        assert!(matches!(
+            update(backdrop, On),
+            Local | Live(Glass::Expanded)
+        ));
+        pump(*hwnd, |count| count >= 1);
+        assert_eq!(update(backdrop, On), Live(Glass::Expanded));
+    };
+    let tint = update(&mut backdrop, System);
     if allowed {
         // The first pass may still be opaque while the system compiles the
         // effects. The native completion message must make both forms usable.
         pump(*hwnd, |count| count >= 1);
-        assert_eq!(
-            backdrop.update(&compositor, &root, &frame, false),
-            Some(Glass::Expanded)
-        );
+        assert_eq!(update(&mut backdrop, System), Live(Glass::Expanded));
         let mut compact = Layout::default();
         (compact.width, compact.height, compact.radius) = (368.0, 60.0, 30.0);
         let summary = Frame {
@@ -210,19 +249,54 @@ fn exercise_host() -> Result<()> {
             ..frame
         };
         assert_eq!(
-            backdrop.update(&compositor, &root, &summary, false),
-            Some(Glass::Compact)
+            backdrop.update(&compositor, &root, &summary, false, On),
+            Live(Glass::Compact)
         );
         let action = compositor.RequestCommitAsync()?;
         pump(*hwnd, |_| action.Status() != Ok(AsyncStatus::Started));
         action.GetResults()?;
         assert_eq!(root.Children()?.Count()?, 1);
         eprintln!("native glass active in expanded and compact");
+
+        // Simulate loss of the sprite before changing forms. A failed
+        // binding must stay dormant, retain its observers and recover.
+        let layer = backdrop.layer.as_ref().unwrap();
+        layer.children.Remove(&layer.sprite)?;
+        layer.sprite.Close()?;
+        assert_eq!(update(&mut backdrop, On), Local);
+        assert!(backdrop.failed && backdrop.environment.is_some());
+        assert_eq!(update(&mut backdrop, System), Opaque);
+        assert!(backdrop.layer.is_none());
+        backdrop.retry();
+        recover(&mut backdrop);
+
+        // A device without a hardware environment must release the live
+        // layer even though the saved On preference has not changed.
+        let hardware = backdrop.environment.take();
+        assert_eq!(update(&mut backdrop, On), Local);
+        assert_eq!(update(&mut backdrop, System), Opaque);
+        assert_eq!(root.Children()?.Count()?, 0);
+        backdrop.environment = hardware;
+        recover(&mut backdrop);
     } else {
-        assert_eq!(tint, None);
+        assert_eq!(tint, Opaque);
         assert!(backdrop.layer.is_none());
     }
-    assert_eq!(backdrop.update(&compositor, &root, &frame, true), None);
+    assert_eq!(update(&mut backdrop, Off), Opaque);
+    assert!(backdrop.layer.is_none());
+    assert_eq!(root.Children()?.Count()?, 0);
+
+    if allowed {
+        recover(&mut backdrop);
+        assert_eq!(root.Children()?.Count()?, 1);
+    } else {
+        assert_eq!(update(&mut backdrop, On), Local);
+        assert_eq!(root.Children()?.Count()?, 0);
+    }
+    assert_eq!(
+        backdrop.update(&compositor, &root, &frame, true, On),
+        Opaque
+    );
     assert!(backdrop.layer.is_none());
     assert_eq!(root.Children()?.Count()?, 0);
     drop(backdrop);

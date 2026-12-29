@@ -14,7 +14,7 @@ use crate::app::preferences::{Outcome, Problem, ReadError, Registration, Startup
 use crate::app::presentation::{Form, pixel_size};
 use crate::app::schedule::Now;
 use crate::app::view::{Sample, View};
-use crate::app::{AnimationMode, AppState, Command, Effect, Event, WidgetScale};
+use crate::app::{AppState, Command, Effect, EffectMode, Event, WidgetScale};
 use crate::domain::account::Failure;
 use crate::platform::Display;
 use crate::platform::desktop::DesktopObserver;
@@ -261,6 +261,7 @@ impl Ui {
         let open = matches!(event, Event::Command(Command::Open));
         let before = self.state.page;
         let animations = self.state.prefs.animations;
+        let transparency = self.state.prefs.transparency;
         let widget_scale = self.state.prefs.widget_scale;
         let owner = self.state.connection.account.generation();
         let had_usage = self.state.history.latest.is_some();
@@ -283,6 +284,10 @@ impl Ui {
         }
         if animations != self.state.prefs.animations {
             self.apply_motion_policy();
+        }
+        // The material can change without altering a single layout element.
+        if transparency != self.state.prefs.transparency {
+            self.retry();
         }
         if self.state.focus.is_none() {
             self.keyboard_cues = false;
@@ -660,21 +665,22 @@ impl Ui {
                 false,
             )));
         }
+        let effect_menu = |name, selected, command: fn(EffectMode) -> Command| {
+            let choices = [
+                (EffectMode::System, "&System"),
+                (EffectMode::On, "&On"),
+                (EffectMode::Off, "O&ff"),
+            ];
+            let actions = choices.map(|(mode, label)| (command(mode), label, selected == mode));
+            Submenu(name, actions.into())
+        };
         items.extend([
             Separator,
             Action((Hybrid, "Hybrid", !prefs.tray_only)),
             Action((TrayOnly, "Tray only", prefs.tray_only)),
             Action((Quiet, "Quiet mode", prefs.quiet)),
-            Submenu(
-                "&Animations",
-                [
-                    (AnimationMode::System, "&System"),
-                    (AnimationMode::On, "&On"),
-                    (AnimationMode::Off, "O&ff"),
-                ]
-                .map(|(mode, label)| (Animations(mode), label, prefs.animations == mode))
-                .into(),
-            ),
+            effect_menu("&Animations", prefs.animations, Animations),
+            effect_menu("&Transparency", prefs.transparency, Transparency),
             Submenu(
                 "&Widget scale",
                 WidgetScale::ALL
@@ -1044,6 +1050,7 @@ impl Ui {
             self.motion = Motion::default();
             self.host.hide();
             if self.view.take().is_some() {
+                self.renderer.hide();
                 self.layout = Layout::default();
                 if let Some(text) = &mut self.text {
                     text.clear();
@@ -1096,8 +1103,12 @@ impl Ui {
                 motion: &self.motion,
                 focus: self.focus_cue(),
             };
-            self.renderer
-                .present(self.host.widget(), &frame, self.display.contrast)?;
+            self.renderer.present(
+                self.host.widget(),
+                &frame,
+                self.display.contrast,
+                self.state.prefs.transparency,
+            )?;
             #[cfg(test)]
             {
                 self.submitted_focus = frame.focus;

@@ -24,11 +24,29 @@ pub(crate) struct Binding {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum AnimationMode {
+pub(crate) enum EffectMode {
     #[default]
     System,
     On,
     Off,
+}
+
+impl EffectMode {
+    pub(crate) fn from_override(enabled: Option<bool>) -> Self {
+        match enabled {
+            None => Self::System,
+            Some(true) => Self::On,
+            Some(false) => Self::Off,
+        }
+    }
+
+    pub(crate) fn as_override(self) -> Option<bool> {
+        match self {
+            Self::System => None,
+            Self::On => Some(true),
+            Self::Off => Some(false),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,7 +77,8 @@ impl WidgetScale {
 pub(crate) struct Preferences {
     pub(crate) tray_only: bool,
     pub(crate) quiet: bool,
-    pub(crate) animations: AnimationMode,
+    pub(crate) animations: EffectMode,
+    pub(crate) transparency: EffectMode,
     pub(crate) widget_scale: WidgetScale,
     pub(crate) locked: bool,
     pub(crate) anchor: Anchor,
@@ -100,7 +119,8 @@ pub(crate) enum Command {
     Hybrid,
     TrayOnly,
     Quiet,
-    Animations(AnimationMode),
+    Animations(EffectMode),
+    Transparency(EffectMode),
     Scale(WidgetScale),
     Lock,
     Reset,
@@ -449,6 +469,7 @@ impl AppState {
                 }
             }
             Event::Command(Animations(mode)) => self.prefs.animations = mode,
+            Event::Command(Transparency(mode)) => self.prefs.transparency = mode,
             Event::Command(Scale(scale)) => self.prefs.widget_scale = scale,
             Event::Command(Lock) => self.prefs.locked = !self.prefs.locked,
             Event::Command(Reset) => self.prefs.anchor = Anchor::default(),

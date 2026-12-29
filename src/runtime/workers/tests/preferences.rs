@@ -13,7 +13,7 @@ use crate::app::preferences::{ReadError, SavedAccess, SavedHistory};
 use crate::app::presentation::Desktop;
 use crate::app::schedule::Now;
 use crate::app::view::View;
-use crate::app::{AnimationMode, WidgetScale};
+use crate::app::{EffectMode, WidgetScale};
 use crate::domain::account::Action;
 use crate::runtime::sync;
 
@@ -872,11 +872,13 @@ fn a_sharing_conflict_on_an_unchanged_file_keeps_save_retry_available() {
         let hold = directory.settings().unwrap();
 
         state.update(Event::Command(Command::Quiet), &[]);
-        state.update(Event::Command(Command::Animations(AnimationMode::Off)), &[]);
+        state.update(Event::Command(Command::Animations(EffectMode::Off)), &[]);
+        state.update(Event::Command(Command::Transparency(EffectMode::On)), &[]);
         state.update(Event::Command(Command::Scale(WidgetScale::Percent90)), &[]);
         round_trip(&mut state, &mut workers);
         assert_eq!(state.persistence.problem, Some(Problem::Write));
-        assert_eq!(state.prefs.animations, AnimationMode::Off);
+        assert_eq!(state.prefs.animations, EffectMode::Off);
+        assert_eq!(state.prefs.transparency, EffectMode::On);
         assert_eq!(state.prefs.widget_scale, WidgetScale::Percent90);
         assert_eq!(load(&directory).unwrap(), original);
 
@@ -887,7 +889,8 @@ fn a_sharing_conflict_on_an_unchanged_file_keeps_save_retry_available() {
         assert_eq!(state.persistence.problem, None);
         let saved = Preferences {
             quiet: true,
-            animations: AnimationMode::Off,
+            animations: EffectMode::Off,
+            transparency: EffectMode::On,
             widget_scale: WidgetScale::Percent90,
             ..original
         };

@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface, RuntimeName, w};
 
-use crate::app::AnimationMode;
+use crate::app::EffectMode;
 
 pub(crate) struct Display {
     pub(crate) text: f32,
@@ -31,13 +31,8 @@ pub(crate) struct Display {
 }
 
 impl Display {
-    pub(crate) fn allows_motion(&self, mode: AnimationMode) -> bool {
-        !self.contrast
-            && match mode {
-                AnimationMode::System => self.animations,
-                AnimationMode::On => true,
-                AnimationMode::Off => false,
-            }
+    pub(crate) fn allows_motion(&self, mode: EffectMode) -> bool {
+        !self.contrast && mode.as_override().unwrap_or(self.animations)
     }
 
     pub(crate) fn read() -> Self {
@@ -112,7 +107,7 @@ mod tests {
 
     #[test]
     fn only_system_tracks_windows_and_high_contrast_always_disables_motion() {
-        use AnimationMode::{Off, On, System};
+        use EffectMode::{Off, On, System};
 
         for animations in [false, true] {
             for contrast in [false, true] {

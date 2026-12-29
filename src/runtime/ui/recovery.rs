@@ -268,6 +268,7 @@ impl Ui {
         self.activate = false;
         self.retry_render = false;
         self.host.hide();
+        self.renderer.hide();
         self.motion = Default::default();
         self.layout = Layout::default();
         self.view = None;

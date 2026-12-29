@@ -57,25 +57,32 @@ fn commands(state: &AppState) -> Vec<Command> {
 }
 
 #[test]
-fn animations_submenu_checks_the_preference_even_without_a_renderer() {
-    use crate::app::AnimationMode::{Off, On, System};
+fn effect_submenus_check_independent_choices_even_without_a_renderer() {
+    use crate::app::EffectMode::{Off, On, System};
 
     let mut state = failed(Preferences::default());
-    for mode in [System, On, Off] {
-        choose(&mut state, Command::Animations(mode));
-        let menu = Ui::items(&state);
-        let options = menu.iter().find_map(|entry| match entry {
-            MenuItem::Submenu("&Animations", options) => Some(options),
-            _ => None,
-        });
-        assert_eq!(
-            options.unwrap().as_slice(),
-            [
-                (Command::Animations(System), "&System", mode == System),
-                (Command::Animations(On), "&On", mode == On),
-                (Command::Animations(Off), "O&ff", mode == Off),
-            ]
-        );
+    for animation in [System, On, Off] {
+        choose(&mut state, Command::Animations(animation));
+        for transparency in [System, On, Off] {
+            choose(&mut state, Command::Transparency(transparency));
+            let menu = Ui::items(&state);
+            let check = |title: &str, action: fn(_) -> Command, selected| {
+                let options = menu.iter().find_map(|entry| match entry {
+                    MenuItem::Submenu(name, options) if *name == title => Some(options),
+                    _ => None,
+                });
+                assert_eq!(
+                    options.unwrap().as_slice(),
+                    [
+                        (action(System), "&System", selected == System),
+                        (action(On), "&On", selected == On),
+                        (action(Off), "O&ff", selected == Off),
+                    ]
+                );
+            };
+            check("&Animations", Command::Animations, animation);
+            check("&Transparency", Command::Transparency, transparency);
+        }
     }
 }
 

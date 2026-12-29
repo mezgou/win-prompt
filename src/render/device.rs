@@ -31,9 +31,10 @@ use windows_numerics::Vector2;
 use super::backdrop::Backdrop;
 use super::scene::{Canvas, Images};
 use super::{Frame, Theme, activate};
+use crate::app::EffectMode;
 
 pub(super) struct Device {
-    backdrop: Backdrop,
+    pub(super) backdrop: Backdrop,
     target: DesktopWindowTarget,
     root: ContainerVisual,
     clip: CompositionRoundedRectangleGeometry,
@@ -96,7 +97,12 @@ impl Device {
         })
     }
 
-    pub(super) fn present(&mut self, frame: &Frame<'_>, theme: &Theme) -> Result<()> {
+    pub(super) fn present(
+        &mut self,
+        frame: &Frame<'_>,
+        contrast: bool,
+        transparency: EffectMode,
+    ) -> Result<()> {
         let size = frame.motion.surface(frame.size, frame.scale);
         // SAFETY: D3D and the interop surface are live, STA-owned objects. Resize
         // runs outside any drawing session and only accepts positive pixel sizes.
@@ -133,12 +139,10 @@ impl Device {
             self.radius = radius;
         }
 
-        let theme = Theme {
-            glass: self
-                .backdrop
-                .update(&self.compositor, &self.root, frame, theme.contrast),
-            ..*theme
-        };
+        let mut theme = Theme::resolve(contrast);
+        theme.material =
+            self.backdrop
+                .update(&self.compositor, &self.root, frame, contrast, transparency);
         let mut offset = POINT::default();
         // SAFETY: A successful BeginDraw returns an owned device context and atlas
         // offset. EndDraw is balanced even on failure. No context escapes this scope.
