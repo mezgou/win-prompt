@@ -1,6 +1,7 @@
 mod gestures;
 mod input;
 mod review;
+mod tooltip;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -70,6 +71,7 @@ pub(crate) enum Event {
 pub(crate) enum Pointer {
     Down,
     Move,
+    Hover,
     Up,
 }
 
@@ -165,6 +167,7 @@ impl Drop for Window {
 
 pub(crate) struct Host {
     review: Option<review::Dialog>,
+    tooltip: Option<tooltip::Tooltip>,
     widget: Window,
     host: Window,
     pub(crate) access: Accessibility,
@@ -186,6 +189,7 @@ impl Host {
         ACCESS.set(Some(access.clone()));
         Ok(Self {
             review: None,
+            tooltip: None,
             widget,
             host,
             access,
@@ -210,6 +214,7 @@ impl Host {
     }
 
     pub(crate) fn hide(&mut self) {
+        self.dismiss_tooltip();
         if self.placement.take().is_some() {
             self.capture(false);
             INTERACTIVE.set(false);

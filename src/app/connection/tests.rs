@@ -4,7 +4,7 @@ use crate::app::preferences::{Operation, Outcome, Registration};
 use crate::app::presentation::Desktop;
 use crate::app::view::{Block, View};
 use crate::app::{Event, Preferences};
-use crate::domain::account::{AccountSnapshot, Credits, Identity};
+use crate::domain::account::{AccountSnapshot, Credits, Identity, Slot, Window};
 
 const PATH: &str = r"C:\test\private-folder-sentinel";
 
@@ -52,6 +52,7 @@ fn the_cli_is_ineligible_until_the_visible_permission_is_durable() {
             .any(|b| matches!(b,Block::Pair(_,name) if name==PATH))
     );
     assert!(!consent.description().contains(PATH));
+    assert!(!consent.tray_summary().contains(PATH));
     state.update(Event::Command(Command::Grant), &[]);
     let save = state.pending().unwrap();
     assert!(matches!(save, Operation::Save(_)));
@@ -304,25 +305,99 @@ fn changed_home_revokes_the_binding_and_never_schedules_a_retry() {
 
 #[test]
 fn credit_only_is_distinct_from_no_limits_and_unlimited_is_not_a_percentage() {
+    for (balance, unlimited, expected) in [
+        (Some("123.450"), false, "123.450"),
+        (Some("0"), false, "0"),
+        (Some("0"), true, "Unlimited"),
+        (None, false, "No limits"),
+    ] {
+        let mut state = loaded(Some(BINDING));
+        let mut data = snapshot("private-workspace");
+        let bucket = &mut data.limits.as_mut().unwrap().buckets[1];
+        bucket.windows.clear();
+        bucket.credits = Some(Credits {
+            balance: balance.map(str::to_owned),
+            unlimited: Some(unlimited),
+            available: balance.map(|_| true),
+        });
+        let first = begin(&mut state);
+        state.update(Event::Observed(first, Ok(data).into()), &[]);
+        state.update(Event::Command(Command::Bucket(1)), &[]);
+
+        let view = View::new(&state);
+        let fact = if balance.is_some() {
+            assert_eq!(view.notice.title, "Credits remaining");
+            format!("Credits remaining · {expected}")
+        } else {
+            "No limits reported".into()
+        };
+        assert_eq!(view.notice.compact, expected);
+        assert!(view.limits.is_empty());
+        assert_eq!(state.label_tick(), None);
+        for text in [view.description(), view.tray_summary()] {
+            assert!(text.contains("other") && text.contains(&fact));
+            for absent in [USER, "private-workspace", "%", "percent", "Reset"] {
+                assert!(!text.contains(absent));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_oversized_balance_keeps_its_precision_in_compact_help_and_account() {
     let mut state = loaded(Some(BINDING));
     let mut data = snapshot("A");
-    let limits = data.limits.as_mut().unwrap();
-    limits.buckets.truncate(1);
-    let bucket = &mut limits.buckets[0];
-    bucket.windows.clear();
-    bucket.credits = Some(Credits {
-        balance: Some("123.450".into()),
-        unlimited: Some(false),
-        available: Some(true),
+    let buckets = &mut data.limits.as_mut().unwrap().buckets;
+    buckets.truncate(1);
+    buckets[0].windows.clear();
+    let amount = format!("0.{}1", "0".repeat(128));
+    buckets[0].credits = Some(Credits {
+        balance: Some(amount.clone()),
+        ..Default::default()
     });
     let first = begin(&mut state);
     state.update(Event::Observed(first, Ok(data).into()), &[]);
 
     let view = View::new(&state);
-    assert_eq!(view.notice.title, "Credits remaining");
-    assert_eq!(view.notice.compact, "123.450");
-    assert!(view.limits.is_empty());
+    assert_eq!(view.notice.compact, "Details");
+    assert!(view.description().contains(&amount));
+    let tray = view.tray_summary();
+    assert!(tray.contains("Credits · See Account details"));
+    assert!(!tray.contains("0."));
+
+    state.update(Event::Command(Command::Account), &[]);
+    let details = View::new(&state).details;
+    assert!(details.contains(&Block::Pair("Credits remaining".into(), amount)));
+}
+
+#[test]
+fn matching_durations_keep_their_slots_and_hidden_resets_use_fixed_instants() {
+    let mut state = loaded(Some(BINDING));
+    let first = begin(&mut state);
+    let mut data = snapshot("A");
+    let windows = &mut data.limits.as_mut().unwrap().buckets[0].windows;
+    windows.push(Window {
+        slot: Slot::Secondary,
+        remaining: None,
+        resets_at: Some(3601),
+        ..windows[0]
+    });
+    state.update(Event::Observed(first, Ok(data).into()), &[]);
+    let view = View::new(&state);
+    let summary = view.tray_summary();
+    assert!(summary.contains("Primary 74% left · Resets in 10m"));
+    assert!(summary.contains("Secondary — · Resets in 1h"));
+    assert!(
+        view.description()
+            .contains("Weekly limit · Secondary, unavailable")
+    );
+
+    state.update(Event::Command(Command::TrayOnly), &[]);
+    let tray = View::new(&state).tray_summary();
     assert_eq!(state.label_tick(), None);
+    assert!(tray.contains("Last known"));
+    assert!(tray.contains("Jan 1, 1970 · 12:10:01 AM"));
+    assert!(!tray.contains("Resets in"));
 }
 
 #[test]

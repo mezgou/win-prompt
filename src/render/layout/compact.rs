@@ -60,6 +60,8 @@ fn groups(view: &View, text: &mut Text) -> Result<Vec<Group>> {
             (72.0, "Limits", "Stale")
         } else if view.restriction.is_some() {
             (72.0, "Limits", "Restricted")
+        } else if view.balance.is_some() {
+            (64.0, "Credits", view.notice.compact.as_str())
         } else {
             (64.0, view.service.label(), view.notice.compact.as_str())
         };
