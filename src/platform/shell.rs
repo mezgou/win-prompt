@@ -72,6 +72,13 @@ impl Tray {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn current_tip(&self) -> String {
+        let tip = self.data.szTip;
+        let end = tip.iter().position(|&unit| unit == 0).unwrap();
+        String::from_utf16(&tip[..end]).unwrap()
+    }
+
     pub(crate) fn menu(&self, mut point: POINT, entries: &[MenuItem]) -> Result<Option<Command>> {
         let hwnd = self.data.hWnd;
 
@@ -148,9 +155,42 @@ impl Drop for Tray {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::AppState;
+    use crate::app::view::{Sample, View};
+
+    #[test]
+    fn a_long_selection_cannot_displace_either_limit_or_its_reset() {
+        let mut view = View::new(&AppState::new(Some(Sample::Partial), false));
+        view.bucket = Some((1, "Project 🕓 ".repeat(14)));
+        let full = view.description();
+        assert!(full.encode_utf16().count() > 127);
+
+        let summary = view.tray_summary();
+        let payload = tooltip(&summary);
+        let end = payload.iter().position(|&unit| unit == 0).unwrap();
+        let tip = String::from_utf16(&payload[..end]).unwrap();
+        assert_eq!(tip, summary);
+        for fact in [
+            "Limits #2",
+            "5h",
+            "74%",
+            "2h 43m",
+            "Week",
+            "38%",
+            "3d 12h",
+            "Partial",
+        ] {
+            assert!(tip.contains(fact), "missing {fact} in {tip:?}");
+        }
+    }
 
     #[test]
     fn tip_is_terminated_and_never_splits_a_surrogate_pair() {
+        let exact = format!("{}🕓", "x".repeat(125));
+        let tip = tooltip(&exact);
+        assert_eq!(String::from_utf16(&tip[..127]).unwrap(), exact);
+        assert_eq!(tip[127], 0);
+
         let tip = tooltip(&format!("{}🕓", "x".repeat(126)));
 
         assert_eq!(tip[126], 0);

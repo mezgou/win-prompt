@@ -1,6 +1,6 @@
 use windows::Win32::Foundation::RECT;
 
-use super::Ui;
+use super::{Form, Ui};
 use crate::app::view::View;
 use crate::app::{Command, Event};
 use crate::platform::accessibility::{Action, Item, Role, Ticket, Tree, Viewport};
@@ -44,7 +44,7 @@ fn projection(layout: &Layout, view: &View, bounds: RECT, radius: i32, scale: f3
     let mut tree = Tree {
         bounds,
         radius,
-        page: (!view.compact).then_some((view.page, view.page_index)),
+        page: (view.form == Form::Expanded).then_some((view.page, view.page_index)),
         status: view.announcement(),
         viewport: layout.viewport().map(|(range, height)| Viewport {
             offset: layout.offset(),
@@ -185,12 +185,12 @@ mod tests {
                 assert!(state.pending().is_none());
 
                 let view = View::new(state);
-                let tray = view.description();
+                let tray = view.tray_summary();
                 let layout = Layout::measure(&view, &mut text)?;
                 let tree = projection(&layout, &view, RECT::default(), 36, 1.0);
                 let open = identifier(Some(Command::Open), 0);
                 let button = tree.items.iter().find(|item| item.id == open).unwrap();
-                assert_eq!(button.description, tray);
+                assert_eq!(button.description, view.description());
                 for private in [USER, FIRST, SECOND] {
                     assert!(!tray.contains(private));
                     assert!(!tree_contains(&tree, private));
@@ -209,7 +209,8 @@ mod tests {
             let (tray, tree) = observe(&mut state, Ok(first).into())?;
             assert!(tray.contains(BUCKET));
             assert!(tree_contains(&tree, BUCKET));
-            assert!(tray.contains("74 percent remaining"));
+            assert!(tray.contains("Week 74% left"));
+            assert!(tree_contains(&tree, "74 percent remaining"));
             assert!(tree.status.unwrap().contains("Spending limit reached"));
 
             // Same user and plan, but a failed read in another workspace cannot
@@ -219,7 +220,12 @@ mod tests {
             next.limits = Err(Failure::Service);
             let (tray, tree) = observe(&mut state, Ok(next.clone()).into())?;
             assert_eq!(state.connection.account.snapshot(), Some(&next));
-            for old in [BUCKET, "74 percent remaining", "Spending limit reached"] {
+            for old in [
+                BUCKET,
+                "74%",
+                "74 percent remaining",
+                "Spending limit reached",
+            ] {
                 assert!(!tray.contains(old));
                 assert!(!tree_contains(&tree, old));
             }

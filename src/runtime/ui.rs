@@ -282,8 +282,12 @@ impl Ui {
                 .update("WinPrompt · Cleanup incomplete. Choose Retry cleanup.");
         } else if self.state.drawing_failed {
             self.tray.update(recovery::tip(&self.state));
+        } else if self.state.desktop.suppressed() || self.settings_busy() || self.state.exiting {
+            self.tray.update("WinPrompt");
         } else if let Some(view) = &self.view {
-            self.tray.update(&view.description());
+            self.tray.update(&view.tray_summary());
+        } else if self.state.prefs.tray_only && !self.state.prefs.quiet {
+            self.tray.update(&View::new(&self.state).tray_summary());
         } else {
             self.tray.update("WinPrompt");
         }
@@ -618,6 +622,12 @@ impl Ui {
 
     fn hover(&mut self, command: Option<Command>) {
         if self.hover != command {
+            self.host.dismiss_tooltip();
+            if let Some(target) = command {
+                self.host.track_pointer(
+                    target == Command::Open && self.drag.is_none() && self.pressed.is_none(),
+                );
+            }
             self.hover = command;
             self.paint = true;
         }
@@ -648,6 +658,9 @@ impl Ui {
     }
 
     fn cancel(&mut self) {
+        if self.hover == Some(Command::Open) {
+            self.hover(None);
+        }
         if self.drag.take().is_some() {
             self.dispatch(Event::Hold(false));
             self.resolve_monitor();
@@ -663,19 +676,21 @@ impl Ui {
             (point.y - self.bounds.top) as f32 / scale,
         );
         let hit = self.layout.hit(local).and_then(|t| t.command);
-        self.hover(hit);
 
         match action {
             Pointer::Down => {
+                self.host.dismiss_tooltip();
                 if !self.state.prefs.locked && self.layout.drag.contains(local) {
                     self.dispatch(Event::Hold(true));
                     self.drag = Some(Drag::begin(point, self.bounds, &self.monitor));
                 }
                 self.pressed = hit;
+                self.hover(hit);
                 self.paint = true;
                 self.host.capture(true);
             }
             Pointer::Move => {
+                self.hover(hit);
                 if let Some(drag) = &mut self.drag
                     && let Some(monitor) = Monitor::at(point)
                 {
@@ -687,7 +702,19 @@ impl Ui {
                     }
                 }
             }
+            Pointer::Hover => {
+                // A queued hover cannot reopen a retired target or interrupt a press.
+                if self.hover == hit
+                    && hit == Some(Command::Open)
+                    && self.drag.is_none()
+                    && self.pressed.is_none()
+                    && let Some(view) = &self.view
+                {
+                    self.host.show_tooltip(point, &view.description());
+                }
+            }
             Pointer::Up => {
+                self.hover(hit);
                 let pressed = self.pressed;
                 let anchor = self.drag.take().and_then(|drag| drag.destination);
                 self.dispatch(Event::Hold(false));
@@ -752,15 +779,18 @@ impl Ui {
 
         let changed = projection.is_some();
         if let Some(mut view) = projection {
+            if self.hover == Some(Command::Open) {
+                self.hover(None);
+            }
             if let Some(warning) = self.state.persistence.warning() {
                 self.tray.update(warning);
             } else {
-                self.tray.update(&view.description());
+                self.tray.update(&view.tray_summary());
             }
             let previous = self.view.as_ref();
             let same = previous.is_some_and(|last| {
                 last.page == view.page
-                    && last.compact == view.compact
+                    && last.form == view.form
                     && last.page_index == view.page_index
             });
             let offset = if same { self.layout.offset() } else { 0.0 };
@@ -795,7 +825,7 @@ impl Ui {
                     self.start.elapsed(),
                     std::mem::take(&mut self.layout),
                     &next,
-                    !view.compact,
+                    view.form == Form::Expanded,
                     (anchor.right, anchor.bottom),
                 );
                 self.host.access.update(Default::default());
@@ -895,6 +925,10 @@ fn fit_view(state: &mut AppState, view: &mut View, layout: &mut Layout, height: 
 fn system_zone() -> TimeZone {
     TimeZone::try_system_with_tz_env(None).unwrap_or_else(|_| TimeZone::unknown())
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/compact.rs"]
+mod compact;
 
 #[cfg(test)]
 #[path = "../../tests/support/settings.rs"]

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use super::{AppState, Block, Limit, Page, View};
+use super::{AppState, Block, Form, Limit, Page, View};
 use crate::app::connection::Clock;
 use crate::domain::account::{Bucket, Cap, Slot, SpendingLimit, Window};
 
@@ -27,21 +27,24 @@ pub(super) fn when(clock: &Clock, unix: i64, exact: bool) -> Option<String> {
     Some(label)
 }
 
-fn labels(window: &Window) -> (String, String) {
-    match window.duration_mins {
+fn labels(window: &Window, windows: &[Window]) -> (String, String) {
+    let slot = match window.slot {
+        Slot::Primary => "Primary",
+        Slot::Secondary => "Secondary",
+    };
+    let (label, short) = match window.duration_mins {
         Some(10_080) => ("Weekly limit".into(), "Week".into()),
         Some(n) if n > 0 && n.is_multiple_of(60) => {
             (format!("{}-hour limit", n / 60), format!("{}h", n / 60))
         }
         Some(n) if n > 0 => (format!("{n}-minute limit"), format!("{n}m")),
-        _ => {
-            let slot = if window.slot == Slot::Primary {
-                "Primary"
-            } else {
-                "Secondary"
-            };
-            (format!("{slot} limit"), slot.into())
-        }
+        _ => return (format!("{slot} limit"), slot.into()),
+    };
+    // Two different service slots can have the same duration.
+    if matches!(windows, [a, b] if a.duration_mins == b.duration_mins) {
+        (format!("{label} · {slot}"), slot.into())
+    } else {
+        (label, short)
     }
 }
 
@@ -117,21 +120,18 @@ pub(super) fn name(bucket: &Bucket) -> &str {
     bucket.name.as_deref().unwrap_or(&bucket.id)
 }
 
-pub(super) fn credits(bucket: &Bucket) -> Option<(String, String)> {
+pub(super) fn credits(bucket: &Bucket) -> Option<(&'static str, &str)> {
     let credits = bucket.credits.as_ref()?;
     let value = if credits.unlimited == Some(true) {
-        "Unlimited".into()
+        "Unlimited"
     } else if let Some(balance) = &credits.balance {
-        balance.clone()
+        balance
     } else {
-        return credits.available.map(|a| {
-            (
-                "Credits".into(),
-                if a { "Available" } else { "Unavailable" }.into(),
-            )
-        });
+        return credits
+            .available
+            .map(|a| ("Credits", if a { "Available" } else { "Unavailable" }));
     };
-    Some(("Credits remaining".into(), value))
+    Some(("Credits remaining", value))
 }
 
 fn units(amount: &str, unit: Option<&str>) -> String {
@@ -167,9 +167,12 @@ impl View {
         let checking = account.active().is_some();
         let stale = account.stale();
         self.stale = stale;
+        // Only a visible summary schedules countdown ticks. Use a fixed
+        // instant in the tray while details are open or the widget is hidden.
+        let exact = self.form == Form::Hidden || self.page != Page::Summary;
         let mut push = |label: String, short: String, remaining, at: Option<i64>| {
             let passed = at.is_some_and(|at| at <= clock.now.unix);
-            let mut description = reset(clock, at, checking, false);
+            let mut description = reset(clock, at, checking, exact);
             if stale && !passed {
                 description = account
                     .last_success()
@@ -187,7 +190,7 @@ impl View {
         };
 
         for window in &bucket.windows {
-            let (label, short) = labels(window);
+            let (label, short) = labels(window, &bucket.windows);
             push(label, short, window.remaining, window.resets_at);
         }
         if bucket.windows.is_empty()
@@ -201,13 +204,20 @@ impl View {
                 spend.resets_at,
             );
         }
+        // A failed refresh can replace the notice with a retry action while
+        // the verified, same-scope balance is still available as stale data.
+        if self.limits.is_empty()
+            && let Some((label, value)) = credits(bucket)
+        {
+            self.balance = Some(format!("{label} · {value}"));
+        }
     }
 
     pub(super) fn allowance_details(&mut self, state: &AppState, bucket: &Bucket) {
         let checking = state.connection.account.active().is_some();
         let exact_reset = |at| reset(&state.clock, at, checking, true);
         for window in &bucket.windows {
-            let (label, _) = labels(window);
+            let (label, _) = labels(window, &bucket.windows);
             let value = window
                 .remaining
                 .map_or_else(|| "—".into(), |n| format!("{n}% remaining"));
@@ -223,7 +233,7 @@ impl View {
                 .push(Block::Pair("Reported restriction".into(), reached.clone()));
         }
         if let Some((label, value)) = credits(bucket) {
-            self.details.push(Block::Pair(label, value));
+            self.details.push(Block::Pair(label.into(), value.into()));
         }
         if let Some(spend) = &bucket.spend {
             spending(&mut self.details, spend);
@@ -281,7 +291,7 @@ mod tests {
                 remaining: None,
                 resets_at: None,
             };
-            assert_eq!(labels(&window), (long.into(), short.into()));
+            assert_eq!(labels(&window, &[window]), (long.into(), short.into()));
         }
     }
 }

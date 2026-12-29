@@ -9,6 +9,7 @@ use windows::core::Result;
 
 use super::text::{Label, Style, Text};
 use crate::app::Command;
+use crate::app::presentation::Form;
 use crate::app::view::View;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -118,7 +119,7 @@ impl Layout {
         }
         text.set_scale(text_scale);
         let mut layout = Layout::default();
-        if view.compact {
+        if view.form == Form::Compact {
             layout.compact(view, text, work, provider_logo)?;
         } else {
             layout.expanded(view, text, work, provider_logo)?;

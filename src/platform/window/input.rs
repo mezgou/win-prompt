@@ -1,17 +1,36 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Controls::{HOVER_DEFAULT, WM_MOUSEHOVER, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_APPS, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_APPS,
+    VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     MA_ACTIVATE, MA_NOACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSKEYDOWN,
 };
 
-use super::{Event, INTERACTIVE, Key, Pointer, post};
+use super::{Event, Host, INTERACTIVE, Key, Pointer, post};
+
+impl Host {
+    pub(crate) fn track_pointer(&self, hover: bool) {
+        // SAFETY: Windows copies the one-shot request for this STA's live
+        // widget. If tracking fails, explicit activation is still available.
+        let _ = unsafe {
+            TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: if hover {
+                    TME_LEAVE | TME_HOVER
+                } else {
+                    TME_LEAVE
+                },
+                hwndTrack: self.widget(),
+                dwHoverTime: HOVER_DEFAULT,
+            })
+        };
+    }
+}
 
 pub(super) fn unpack(word: usize) -> POINT {
     POINT {
@@ -34,28 +53,18 @@ pub(super) fn translate(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<
         WM_CANCELMODE | WM_CAPTURECHANGED => Event::Cancel,
         WM_MOUSELEAVE => Event::Leave,
         WM_MOUSEWHEEL => Event::Wheel((wp.0 >> 16) as i16),
-        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE => {
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_MOUSEHOVER => {
             let action = match msg {
                 WM_LBUTTONDOWN => Pointer::Down,
                 WM_LBUTTONUP => Pointer::Up,
+                WM_MOUSEHOVER => Pointer::Hover,
                 _ => Pointer::Move,
             };
             let mut point = unpack(lp.0 as usize);
 
-            // SAFETY: hwnd is the recipient of this callback. Windows updates the
-            // local point in place and retains no pointer to the leave request.
-            unsafe {
-                if !ClientToScreen(hwnd, &mut point).as_bool() {
-                    return Some(LRESULT(0));
-                }
-                if action == Pointer::Move {
-                    let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    });
-                }
+            // SAFETY: The recipient HWND is live. Windows updates the local point in place.
+            if !unsafe { ClientToScreen(hwnd, &mut point) }.as_bool() {
+                return Some(LRESULT(0));
             }
             Event::Pointer(action, point)
         }

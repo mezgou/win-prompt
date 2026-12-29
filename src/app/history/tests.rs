@@ -53,6 +53,7 @@ fn consent(state: &mut AppState, scope: Digest) {
             .any(|b| matches!(b, Block::Pair(_, v) if v == path))
     );
     assert!(!preview.description().contains(path));
+    assert!(!preview.tray_summary().contains(path));
     assert!(!preview.announcement().is_some_and(|s| s.contains(path)));
     state.update(Event::Command(Command::GrantHistory), &[]);
     assert!(state.history.preview.is_none());

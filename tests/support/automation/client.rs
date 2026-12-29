@@ -11,10 +11,10 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation6, IUIAutomationCondition, IUIAutomationElement,
-    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationScrollItemPattern,
-    IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern, IUIAutomationSelectionPattern,
-    ScrollAmount_NoAmount, ScrollAmount_SmallIncrement, TreeScope_Children,
-    UIA_ButtonControlTypeId, UIA_E_ELEMENTNOTAVAILABLE, UIA_InvokePatternId,
+    IUIAutomationElement6, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
+    IUIAutomationScrollItemPattern, IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationSelectionPattern, ScrollAmount_NoAmount, ScrollAmount_SmallIncrement,
+    TreeScope_Children, UIA_ButtonControlTypeId, UIA_E_ELEMENTNOTAVAILABLE, UIA_InvokePatternId,
     UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
     UIA_ScrollItemPatternId, UIA_ScrollPatternId, UIA_ScrollPatternNoScroll,
     UIA_SelectionItemPatternId, UIA_SelectionPatternId, UIA_TextControlTypeId,
@@ -22,11 +22,15 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
 };
-use windows::core::Result;
+use windows::core::{Interface, Result};
 
 const SUMMARY: &[u32] = &[2, 3, 100_002, 100_003, 10, 11, 12, 4, 5];
 const ACCOUNT: &[u32] = &[6, 100_001, 100_002, 100_003, 100_004, 100_005];
 const USAGE: &[u32] = &[6, 100_001, 33, 34, 100_004, 100_005];
+const ALLOWANCES: [&str; 2] = [
+    "5-hour limit, 74 percent remaining. Resets in 2h 43m",
+    "Weekly limit, 38 percent remaining. Resets in 3d 12h",
+];
 
 pub(super) fn inspect(pid: u32, hwnd: HWND) -> Result<()> {
     // SAFETY: This process has a separate MTA thread. Verify both the process
@@ -59,8 +63,17 @@ pub(super) fn inspect(pid: u32, hwnd: HWND) -> Result<()> {
         let button = &compact[0];
         assert_eq!(button.CurrentControlType()?, UIA_ButtonControlTypeId);
         assert_eq!(button.CurrentName()?, "Open WinPrompt");
-        let text = button.CurrentHelpText()?.to_string();
-        assert!(text.contains("74 percent remaining") && text.contains("38 percent remaining"));
+        // The shell's 127-unit limit must not shorten either UIA property.
+        let description = button
+            .cast::<IUIAutomationElement6>()?
+            .CurrentFullDescription()?;
+        assert!(description.len() > 127);
+        assert_eq!(description, button.CurrentHelpText()?);
+        let text = description.to_string();
+        for allowance in ALLOWANCES {
+            assert!(text.contains(allowance));
+        }
+        assert!(text.contains("API · Today · ≈ $12.84"));
         assert_eq!(
             button.CurrentBoundingRectangle()?,
             RECT {
@@ -121,6 +134,9 @@ pub(super) fn inspect(pid: u32, hwnd: HWND) -> Result<()> {
             if opener == 2 {
                 assert_eq!(details[1].CurrentName()?, "Account details");
                 assert_eq!(details[2].CurrentName()?, "Plan, Plus");
+                for (detail, allowance) in details[3..5].iter().zip(ALLOWANCES) {
+                    assert_eq!(detail.CurrentName()?, allowance);
+                }
             } else {
                 assert_eq!(details[1].CurrentName()?, "Usage details · 7 days");
                 assert!(details[2].CurrentName()?.to_string().contains("6,830,000"));
@@ -151,7 +167,9 @@ pub(super) fn inspect(pid: u32, hwnd: HWND) -> Result<()> {
     // disconnected provider must reject actions even when the numeric ID recurs.
     unsafe {
         assert!(open.Invoke().is_err());
-        assert!(compact[0].CurrentHelpText()?.to_string().contains("$70.15"));
+        let text = compact[0].CurrentHelpText()?.to_string();
+        assert!(text.contains("API · 7 days · ≈ $70.15"));
+        assert!(!text.contains("$12.84"));
     }
 
     invoke(&compact[0])?;

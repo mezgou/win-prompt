@@ -3,9 +3,10 @@
 mod account;
 mod allowance;
 mod history;
+mod summary;
 mod usage;
 
-use super::{AppState, Command, Page};
+use super::{AppState, Command, Form, Page};
 use crate::domain::period::Period;
 
 const RELOAD: (Command, &str) = (Command::ReloadPreferences, "Reload settings…");
@@ -105,7 +106,7 @@ pub(crate) struct Notice {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct View {
-    pub(crate) compact: bool,
+    pub(crate) form: Form,
     pub(crate) sample: bool,
     pub(crate) stale: bool,
     pub(crate) service: Service,
@@ -115,6 +116,7 @@ pub(crate) struct View {
     pub(crate) restriction: Option<String>,
     pub(crate) plan: Option<String>,
     pub(crate) limits: Vec<Limit>,
+    pub(crate) balance: Option<String>,
     pub(crate) period: Period,
     pub(crate) usage: Option<Usage>,
     pub(crate) page: Page,
@@ -127,7 +129,7 @@ impl View {
     pub(crate) fn new(state: &AppState) -> Self {
         let period = state.prefs.period;
         let mut view = Self {
-            compact: state.presentation().form == super::Form::Compact,
+            form: state.presentation().form,
             sample: state.sample.is_some(),
             stale: false,
             service: Service::WinPrompt,
@@ -137,6 +139,7 @@ impl View {
             restriction: None,
             plan: None,
             limits: Vec::new(),
+            balance: None,
             period,
             usage: None,
             page: state.page,
@@ -162,7 +165,10 @@ impl View {
     pub(crate) fn changes_form(&self, other: &Self) -> bool {
         self.page == Page::Summary
             && other.page == Page::Summary
-            && self.compact != other.compact
+            && matches!(
+                (self.form, other.form),
+                (Form::Expanded, Form::Compact) | (Form::Compact, Form::Expanded)
+            )
             && self.sample == other.sample
             && self.stale == other.stale
             && self.service == other.service
@@ -172,6 +178,7 @@ impl View {
             && self.restriction == other.restriction
             && self.plan == other.plan
             && self.limits == other.limits
+            && self.balance == other.balance
             && self.period == other.period
             && self.usage == other.usage
     }
@@ -274,42 +281,6 @@ impl View {
             "Local history available"
         };
         Some(format!("{limits}. {local}"))
-    }
-
-    pub(crate) fn description(&self) -> String {
-        let mut title = String::from("WinPrompt");
-        if self.sample {
-            title.push_str(" · Sample");
-        }
-        if self.service != Service::WinPrompt {
-            title.push_str(" · ");
-            title.push_str(self.service.label());
-        }
-
-        let mut parts = vec![title];
-        if let Some((_, name)) = &self.bucket {
-            parts.push(format!("Limits · {name}"));
-        }
-        if let Some(status) = &self.restriction {
-            parts.push(status.clone());
-        }
-        if self.limits.is_empty() {
-            parts.push(self.notice.title.clone());
-        } else if self.stale {
-            parts.push("Limits · Stale".into());
-        }
-        parts.extend(self.limits.iter().map(Limit::description));
-        if let Some(usage) = &self.usage {
-            let cost = if usage.partial {
-                "Partial"
-            } else {
-                usage.cost.as_str()
-            };
-            parts.push(format!("{} · {cost}", self.period.caption()));
-        } else if !self.local.title.is_empty() {
-            parts.push(self.local.title.clone());
-        }
-        parts.join("\n")
     }
 }
 

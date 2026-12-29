@@ -116,9 +116,9 @@ fn notice(state: &AppState) -> Notice {
                     return Notice::new(format!("Credits {}", value.to_lowercase()), value);
                 }
                 let compact = if value.chars().count() > 14 {
-                    "Credits".to_owned()
+                    "Details"
                 } else {
-                    value.clone()
+                    value
                 };
                 return Notice::new(label, compact).with(value, None);
             }
