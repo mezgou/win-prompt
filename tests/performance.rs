@@ -5,10 +5,11 @@
 //!     --ignored --exact --nocapture --test-threads=1
 //! ```
 //!
+//! Use sample_transition_smoke for 20 settled pairs on the standard sample.
 //! Allow about 22 minutes for sample_transitions. Defer sample_idle (100 minutes) until
-//! the owner schedules it. Record the candidate, OS, monitor scale and refresh, power mode,
-//! GPU driver and background with each run. Repeat with moving content. Keep display
-//! settings, foreground and pointer position fixed.
+//! the owner schedules it. Keep display settings, foreground and pointer position fixed.
+//! For performance measurements, record the candidate, OS, monitor scale and refresh,
+//! power mode, GPU driver and background with each run. Repeat with moving content.
 //!
 //! The sample never opens an account or a history index. These observations cover the
 //! WinPrompt process only. Tray readiness requires Explorer and a message reply. Idle
@@ -166,6 +167,50 @@ fn sample_smoke() {
         after.report(fixture, 1, "smoke");
         sample.close();
     }
+}
+
+#[test]
+#[ignore = "short release transition check on an interactive Windows 11 desktop with Explorer"]
+fn sample_transition_smoke() {
+    const PAIRS: usize = 20;
+
+    let _session = release_session();
+    let start = Instant::now();
+    let sample = Sample::launch(false);
+    let compact = sample.compact();
+    let mut first_expanded = None;
+
+    for pair in 1..=PAIRS {
+        sample.transition(true);
+        let expanded = sample.bounds().expect("expected visible Expanded sample");
+        if let Some(expected) = first_expanded {
+            assert_eq!(expanded, expected, "Expanded drift on pair {pair}");
+        } else {
+            assert!(
+                expanded.bottom - expanded.top > expanded.right - expanded.left,
+                "expected Expanded geometry, got {expanded:?}"
+            );
+            assert_eq!(
+                (expanded.right, expanded.bottom),
+                (compact.right, compact.bottom),
+                "Expanded anchor drift"
+            );
+            first_expanded = Some(expanded);
+        }
+
+        sample.transition(false);
+        assert_eq!(
+            sample.bounds(),
+            Some(compact),
+            "Compact drift on pair {pair}"
+        );
+    }
+
+    sample.close();
+    println!(
+        "transition_smoke pairs={PAIRS} elapsed_s={:.3}",
+        start.elapsed().as_secs_f64()
+    );
 }
 
 #[test]

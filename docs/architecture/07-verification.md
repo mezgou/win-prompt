@@ -68,6 +68,8 @@ cargo test --release --locked --lib runtime::response::loaded_tray -- --ignored 
 python -B -m unittest discover -s tools -p test_check_pricing.py
 ```
 
+For focused widget fixes, use [`sample_transition_smoke`](../CHECKS.md#compact-and-expanded-smoke-check) to check settled window bounds. The 5,000-transition `sample_transitions` workload tracks resource trends. Its `geometry_ms` measures time to the first observed change in window height, including polling delay. It cannot tell when a frame reached the display.
+
 Exercise retention on disposable histories. In the first command include both a real local worker opening an old index and quarantine expiry. Each must wait at least five seconds. The second command exercises the actual worker deadline in a generated 50,000-response import. Record the initial inventory and clock hold (`hold_us`) separately from the confirmed reconciliation and deletion (`prune_us`). Keep coverage pending through repeat clock and time zone signals and verify that rolling back before confirmation restores previously observed usage.
 
 ```powershell
