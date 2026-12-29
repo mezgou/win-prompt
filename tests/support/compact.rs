@@ -361,6 +361,74 @@ fn drag_release_and_capture_loss() -> Result<()> {
 }
 
 #[test]
+#[ignore = "uses a private Windows desktop, native widget and UI Automation provider"]
+fn keyboard_and_pointer_focus() -> Result<()> {
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let mut ui = Ui::new(Some(Sample::Standard), false)?;
+        ui.display.animations = false;
+        ui.display.contrast = false;
+        ui.display.always_show_focus = false;
+        ui.present()?;
+
+        input(&mut ui, WM_LBUTTONDOWN)?;
+        input(&mut ui, WM_LBUTTONUP)?;
+        input(&mut ui, WM_MOUSELEAVE)?;
+        assert_eq!(ui.submitted_focus, None);
+        let account = ui.host.access.assert_focus(2)?;
+
+        // Even SetFocus on the current button must paint, with no layout change.
+        // SAFETY: This live fragment belongs to the test widget on this STA.
+        unsafe { account.SetFocus()? };
+        loop {
+            let event = ui.host.next(None, Some(Duration::ZERO), None).unwrap();
+            let accepted = matches!(event, window::Event::Automation(_));
+            assert!(!matches!(event, window::Event::Wake));
+            assert_eq!(ui.handle(event), Effect::None);
+            ui.present()?;
+            if accepted {
+                break;
+            }
+        }
+        assert_eq!(ui.submitted_focus, Some(Command::Account));
+        let header = POINT {
+            x: ui.bounds.left + (36.0 * ui.scale()) as i32,
+            y: ui.bounds.top + (36.0 * ui.scale()) as i32,
+        };
+        send_at(&mut ui, WM_MOUSEMOVE, header)?;
+        input(&mut ui, WM_MOUSELEAVE)?;
+        assert_eq!(ui.submitted_focus, Some(Command::Account));
+
+        // Account and Back overlap here. The pointer must retire the cue
+        // without dropping the new page's accessible focus or its opener.
+        for id in [6, 2] {
+            send_at(&mut ui, WM_LBUTTONDOWN, header)?;
+            send_at(&mut ui, WM_LBUTTONUP, header)?;
+            input(&mut ui, WM_MOUSELEAVE)?;
+            ui.host.access.assert_focus(id)?;
+            assert_eq!(ui.submitted_focus, None);
+        }
+
+        let mut key = |key, command, id| -> Result<()> {
+            ui.handle(window::Event::Key(key));
+            ui.present()?;
+            assert_eq!(ui.submitted_focus, Some(command));
+            ui.host.access.assert_focus(id)?;
+            Ok(())
+        };
+        key(Key::Tab(true), Command::Collapse, 3)?;
+        key(Key::Tab(false), Command::Account, 2)?;
+        key(Key::Invoke, Command::Back, 6)?;
+        key(Key::Escape, Command::Account, 2)?;
+        key(Key::Tab(true), Command::Collapse, 3)?;
+        key(Key::Tab(true), Command::Select(Period::Today), 10)?;
+        key(Key::Arrow(true), Command::Select(Period::SevenDays), 11)?;
+        assert_eq!(ui.state.prefs.period, Period::SevenDays);
+        Ok(())
+    })
+}
+
+#[test]
 #[ignore = "uses a private Windows desktop, native widget and common control"]
 fn passive_hover_and_dismissal() -> Result<()> {
     desktop::create(|_| {

@@ -48,12 +48,15 @@ pub(super) struct Ui {
     drag: Option<Drag>,
     hover: Option<Command>,
     pressed: Option<Command>,
+    keyboard_cues: bool,
     paint: bool,
     scrolled: bool,
     available: (f32, f32),
     activate: bool,
     retry_render: bool,
     recovery: recovery::Recovery,
+    #[cfg(test)]
+    submitted_focus: Option<Command>,
     #[cfg(test)]
     frame_probe: Option<first_frame::Probe>,
 }
@@ -89,12 +92,15 @@ impl Ui {
             drag: None,
             hover: None,
             pressed: None,
+            keyboard_cues: false,
             paint: true,
             scrolled: false,
             available: (0.0, 0.0),
             activate: false,
             retry_render: false,
             recovery: recovery::Recovery::default(),
+            #[cfg(test)]
+            submitted_focus: None,
             #[cfg(test)]
             frame_probe: None,
         })
@@ -266,6 +272,9 @@ impl Ui {
         self.refresh_view |= clock.now.unix < self.state.clock.now.unix
             || self.next_label.is_some_and(|at| clock.now.unix >= at);
         let effect = self.state.update_at(event, &self.layout.tabs, clock);
+        if self.state.focus.is_none() {
+            self.keyboard_cues = false;
+        }
         if had_usage != self.state.history.latest.is_some() {
             self.refresh_view = true;
         }
@@ -323,6 +332,20 @@ impl Ui {
         }
     }
 
+    // Logical focus still drives keyboard navigation, scrolling and UI Automation.
+    fn focus_cue(&self) -> Option<Command> {
+        self.state.focus.filter(|_| {
+            self.keyboard_cues || self.display.always_show_focus || self.display.contrast
+        })
+    }
+
+    fn set_keyboard_cues(&mut self, visible: bool) {
+        // A key or UIA SetFocus can reveal the already focused target.
+        let previous = self.focus_cue();
+        self.keyboard_cues = visible;
+        self.paint |= previous != self.focus_cue();
+    }
+
     fn handle(&mut self, event: window::Event) -> Effect {
         use window::Event as Input;
 
@@ -333,9 +356,7 @@ impl Ui {
             return Effect::None;
         }
         #[cfg(test)]
-        if super::response::active()
-            && matches!(event, Input::Menu(_) | Input::Command(Command::Open))
-        {
+        if super::response::active() && matches!(event, Input::Menu(_) | Input::TrayOpen { .. }) {
             return Effect::None;
         }
 
@@ -399,21 +420,25 @@ impl Ui {
                 self.observe(next);
             }
             Input::Menu(point) => return self.menu(point),
-            Input::Command(command) => {
-                if command == Command::Open {
-                    self.session.resolve_unknown();
-                }
+            Input::TrayOpen { keyboard } => {
+                self.session.resolve_unknown();
                 self.resample();
-                return self.dispatch(Event::Command(command));
+                self.set_keyboard_cues(keyboard);
+                return self.dispatch(Event::Command(Command::Open));
+            }
+            Input::Exit => {
+                self.resample();
+                return self.dispatch(Event::Command(Command::Exit));
             }
             Input::Pointer(action, point) => self.pointer(action, point),
-            Input::Wheel(delta) => self.scroll(-f32::from(delta) * 0.5),
-            Input::Pan(pixels) => self.scroll(pixels as f32 / self.scale()),
+            Input::Wheel(delta) => self.pointer_scroll(-f32::from(delta) * 0.5),
+            Input::Pan(pixels) => self.pointer_scroll(pixels as f32 / self.scale()),
             Input::Leave => self.hover(None),
             Input::Cancel => self.cancel(),
             Input::Key(Key::Escape) if self.drag.is_some() => self.cancel(),
             Input::Automation(action) => self.automation(action),
             Input::Key(key) => {
+                self.set_keyboard_cues(true);
                 let event = match key {
                     Key::Page(forward) | Key::Edge(forward) => {
                         let amount = if matches!(key, Key::Edge(_)) {
@@ -630,7 +655,8 @@ impl Ui {
         }
         self.cancel();
         self.dispatch(Event::Hold(true));
-        if point.x == -1 && point.y == -1 && self.state.focus.is_some() {
+        let keyboard = point.x == -1 && point.y == -1;
+        if keyboard && self.state.focus.is_some() {
             point = POINT {
                 x: self.bounds.left + 24,
                 y: self.bounds.top + 44,
@@ -642,6 +668,7 @@ impl Ui {
             self.session.resolve_unknown();
         }
         self.resample();
+        self.set_keyboard_cues(keyboard);
         match selection {
             Ok(Some(command @ (Command::SignIn | Command::RecoverPreferences))) => {
                 self.request_confirmation(command);
@@ -678,6 +705,11 @@ impl Ui {
             self.hover = command;
             self.paint = true;
         }
+    }
+
+    fn pointer_scroll(&mut self, amount: f32) {
+        self.set_keyboard_cues(false);
+        self.scroll(amount);
     }
 
     fn scroll(&mut self, amount: f32) {
@@ -746,6 +778,7 @@ impl Ui {
 
         match action {
             Pointer::Down => {
+                self.set_keyboard_cues(false);
                 self.host.dismiss_tooltip();
                 if !self.state.prefs.locked && self.layout.drag.contains(local) {
                     self.dispatch(Event::Hold(true));
@@ -801,6 +834,7 @@ impl Ui {
                 } else if let Some(command) = hit
                     && pressed == Some(command)
                 {
+                    self.set_keyboard_cues(false);
                     self.dispatch(Event::Command(command));
                 }
             }
@@ -996,13 +1030,16 @@ impl Ui {
                 size,
                 scale,
                 motion: &self.motion,
-                focus: view.focus,
+                focus: self.focus_cue(),
             };
             self.renderer
                 .present(self.host.widget(), &frame, self.display.contrast)?;
             #[cfg(test)]
-            if let Some(probe) = &mut self.frame_probe {
-                probe.rendered(frame.focus);
+            {
+                self.submitted_focus = frame.focus;
+                if let Some(probe) = &mut self.frame_probe {
+                    probe.rendered(frame.focus);
+                }
             }
             self.paint = false;
         }

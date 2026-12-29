@@ -63,7 +63,9 @@ Hide the underlying widget during confirmation and application. Dismiss an uncon
 
 ## Keyboard and interruptions
 
-Keyboard activation of the tray icon opens Expanded and focuses the Account button. Tab follows Account, Collapse, any account action, the selected period, Tokens · This PC and API equivalent. Skip absent controls. Shift+Tab reverses direction. Arrow keys move and select within the period group. Enter or Space activates a button. Shift+F10 opens the native menu.
+Clicking Compact or activating the tray icon opens Expanded with logical focus on Account. Keyboard activation shows its focus outline immediately once the header is actionable. A mouse click leaves the outline hidden under normal display settings. Automatic expansion takes no focus.
+
+Tab follows Account, Collapse, any account action, the selected period, Tokens · This PC and API equivalent. Skip absent controls. Shift+Tab reverses direction. Arrow keys move and select within the period group. Enter or Space activates a button. Shift+F10 opens the native menu.
 
 In Account details, focus Back first, then the selector if present and available actions in reading order. Escape closes one level at a time, starting with a menu or confirmation, then details, then the visit. Return focus to the opener when available. Follow [keyboard and accessibility guidance](06-motion-and-accessibility.md).
 

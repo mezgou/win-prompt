@@ -16,13 +16,15 @@ use windows::UI::ViewManagement::UISettings;
 use windows::Win32::System::WinRT::RoActivateInstance;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
+    MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETHIGHCONTRAST, SPI_GETKEYBOARDCUES,
+    SPI_GETKEYBOARDPREF, SystemParametersInfoW,
 };
-use windows::core::{HSTRING, Interface, RuntimeName, w};
+use windows::core::{BOOL, HSTRING, Interface, RuntimeName, w};
 
 pub(crate) struct Display {
     pub(crate) text: f32,
     pub(crate) contrast: bool,
+    pub(crate) always_show_focus: bool,
     pub(crate) animations: bool,
 }
 
@@ -55,9 +57,27 @@ impl Display {
             )
         };
         let contrast = high.dwFlags.contains(HCF_HIGHCONTRASTON);
+        let always_show_focus =
+            [SPI_GETKEYBOARDCUES, SPI_GETKEYBOARDPREF]
+                .into_iter()
+                .any(|action| {
+                    let mut enabled = BOOL::default();
+                    // SAFETY: Both read-only actions write one BOOL to this local buffer
+                    // before returning on the UI thread.
+                    let result = unsafe {
+                        SystemParametersInfoW(
+                            action,
+                            0,
+                            Some(std::ptr::from_mut(&mut enabled).cast()),
+                            Default::default(),
+                        )
+                    };
+                    result.is_ok() && enabled.as_bool()
+                });
         Self {
             text: text.max(1.0),
             contrast,
+            always_show_focus,
             animations: animations && !contrast,
         }
     }

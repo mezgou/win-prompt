@@ -35,7 +35,6 @@ use windows::core::{Error, PCWSTR, Result, w};
 use super::accessibility::{Accessibility, Ticket};
 use super::session::Change;
 use super::signal::{Signal, millis};
-use crate::app::Command;
 
 pub(super) const TRAY: u32 = WM_APP + 1;
 pub(crate) const DESKTOP: u32 = WM_APP + 2;
@@ -45,14 +44,16 @@ pub(crate) const MATERIAL: u32 = WM_APP + 4;
 pub(super) const ICON: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
 const CLASS: PCWSTR = w!("WinPrompt.Host");
 const WIDGET: PCWSTR = w!("WinPrompt.Widget");
-const KEY_SELECT: u32 = NIN_SELECT | 1;
+// The SDK defines NIN_KEYSELECT as a macro, absent from the generated bindings.
+pub(crate) const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 
 pub(crate) enum Event {
     Wake,
     TaskbarCreated,
     Menu(POINT),
     Review(usize, bool),
-    Command(Command),
+    TrayOpen { keyboard: bool },
+    Exit,
     Desktop,
     Display,
     Repaint,
@@ -342,7 +343,7 @@ impl Host {
                 if PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                     if message.message == WM_QUIT {
                         return if message.wParam.0 == 0 {
-                            Ok(Event::Command(Command::Exit))
+                            Ok(Event::Exit)
                         } else {
                             Err("WinPrompt stopped unexpectedly.")
                         };
@@ -412,8 +413,8 @@ fn fail(_: Box<dyn std::any::Any + Send>) -> LRESULT {
 extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     catch_unwind(|| {
         let event = match msg {
-            WM_CLOSE => Event::Command(Command::Exit),
-            WM_ENDSESSION if wp.0 != 0 => Event::Command(Command::Exit),
+            WM_CLOSE => Event::Exit,
+            WM_ENDSESSION if wp.0 != 0 => Event::Exit,
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_THEMECHANGED => Event::Display,
             WM_TIMECHANGE => Event::Clock,
             WM_WTSSESSION_CHANGE => match Change::from_message(wp.0 as u32) {
@@ -426,7 +427,8 @@ extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                 _ => return LRESULT(1),
             },
             TRAY => match (lp.0 & 0xffff) as u32 {
-                NIN_SELECT | KEY_SELECT => Event::Command(Command::Open),
+                NIN_SELECT => Event::TrayOpen { keyboard: false },
+                NIN_KEYSELECT => Event::TrayOpen { keyboard: true },
                 WM_CONTEXTMENU => Event::Menu(input::unpack(wp.0)),
                 _ => return LRESULT(0),
             },
@@ -451,7 +453,7 @@ extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 extern "system" fn widget_callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     catch_unwind(|| {
         match msg {
-            WM_CLOSE => return post(Event::Command(Command::Exit)),
+            WM_CLOSE => return post(Event::Exit),
             WM_DPICHANGED => return post(Event::Display),
             MATERIAL => return post(Event::Repaint),
             WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE => {
@@ -495,6 +497,25 @@ mod tests {
 
     use super::*;
     use crate::platform::session::Session;
+
+    #[test]
+    fn tray_activation_preserves_the_input_source() {
+        // Version 4 places the icon ID in the high word of lParam.
+        for (code, keyboard) in [(NIN_SELECT, false), (NIN_SELECT | 1, true)] {
+            callback(
+                HWND::default(),
+                TRAY,
+                WPARAM(0),
+                LPARAM(((1 << 16) | code) as isize),
+            );
+            let Some(Event::TrayOpen { keyboard: actual }) =
+                EVENTS.with_borrow_mut(VecDeque::pop_front)
+            else {
+                panic!("missing tray activation");
+            };
+            assert_eq!(actual, keyboard);
+        }
+    }
 
     #[test]
     fn reconnect_must_not_clear_a_lock() {
