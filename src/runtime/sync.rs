@@ -142,4 +142,4 @@ impl Drop for Connection<'_> {
 mod tests;
 
 #[cfg(test)]
-pub(super) use tests::{held, with_peer};
+pub(super) use tests::{checked_read, held, with_peer};

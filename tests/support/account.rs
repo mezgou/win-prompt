@@ -268,7 +268,7 @@ fn installed_cli_signed_out() {
     );
 }
 
-fn checked_read(exe: &Path, home: &Path, mode: &str) -> (AccountRead, u128) {
+pub(in crate::runtime) fn checked_read(exe: &Path, home: &Path, mode: &str) -> (AccountRead, u128) {
     let limit = budget(REFRESH);
     let mut connection = connect(exe, home, mode, &limit);
     let witness = Witness::new(connection.process.as_ref().unwrap());

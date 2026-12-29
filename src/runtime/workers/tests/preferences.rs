@@ -1,13 +1,20 @@
 //! Public worker operations against a disposable settings file.
 
 use std::os::windows::fs::OpenOptionsExt;
+use std::sync::mpsc::TryRecvError;
 
 use super::*;
 use crate::account_fixture::snapshot;
+use crate::app::connection::Clock;
 use crate::app::preferences::Registration::{Absent, Disabled, Enabled, Foreign, Unreadable};
 use crate::app::preferences::StartupAction::{Check, Disable, Enable};
 use crate::app::preferences::StartupResult::{Applied, Denied, Observed};
 use crate::app::preferences::{ReadError, SavedAccess, SavedHistory};
+use crate::app::presentation::Desktop;
+use crate::app::schedule::Now;
+use crate::app::view::View;
+use crate::domain::account::Action;
+use crate::runtime::sync;
 
 const NEWER: &[u8] = br#"{"version":50,"new-data":"fixture-sentinel"}"#;
 
@@ -311,6 +318,120 @@ fn startup_registration_cannot_delay_publication_of_a_stale_grant() {
     });
 }
 
+// Inspect accepted queries without starting Codex or consulting the user's profile.
+fn capture_queries(workers: &mut Workers) -> Receiver<Query> {
+    let (queries, inbox) = mailbox::channel(mailbox::COMMANDS).unwrap();
+    workers.queries = Some(queries);
+    inbox
+}
+
+#[test]
+fn local_activity_dispatches_one_peer_per_permitted_refresh() {
+    fixture("activity", |directory| {
+        assert!(save(&directory, &authorized()));
+        let mut workers = Workers::isolated(&directory);
+        sync::with_peer("activity", |exe, home| {
+            replay_activity(&mut workers, exe, home)
+        });
+        stop(workers);
+    });
+}
+
+fn replay_activity(workers: &mut Workers, exe: &Path, home: &Path) {
+    let mut state = AppState::default();
+    round_trip(&mut state, workers);
+
+    let inbox = capture_queries(workers);
+    let clock = |at| Clock {
+        now: Now {
+            unix: at as i64,
+            elapsed: Duration::from_secs(at),
+        },
+        ..Clock::default()
+    };
+    let mut scheduled = Vec::new();
+    let mut reaped = Vec::new();
+    let mut modes = ["storm", "stale", "read", "burst"].into_iter();
+    let mut dispatch = |state: &mut AppState, workers: &mut Workers, at: u64| {
+        state.update_at(Event::Tick, &[], clock(at));
+        let Some(request) = state.connection.account.due(state.clock.now) else {
+            return;
+        };
+        scheduled.push((at, request.id));
+        let binding = state.connection.bound.unwrap();
+        assert!(workers.begin(request, binding));
+        assert!(!workers.begin(request, binding));
+        state.update(Event::Started(request), &[]);
+
+        let query = inbox.try_recv().unwrap();
+        assert_eq!(query.request, request);
+        assert_eq!(query.request.action, Action::Refresh);
+        assert!(matches!(inbox.try_recv(), Err(TryRecvError::Empty)));
+        let mode = modes.next().expect("unexpected extra child");
+        let (read, _) = sync::checked_read(exe, home, mode);
+        reaped.push(query.request.id);
+        assert!(workers.out.complete(Reply::Account(query.request, read)));
+    };
+
+    dispatch(&mut state, workers, 0);
+    round_trip(&mut state, workers);
+    assert_eq!(View::new(&state).limits[0].remaining, Some(74));
+
+    for at in [150, 151] {
+        state.connection.account.local_activity(clock(at).now);
+        dispatch(&mut state, workers, at);
+    }
+    dispatch(&mut state, workers, 152);
+    dispatch(&mut state, workers, 153);
+
+    // The t=153 reply stayed queued during the last write. Its 180-second
+    // server delay starts on delivery and survives hiding and revealing.
+    state.connection.account.local_activity(clock(154).now);
+    dispatch(&mut state, workers, 154);
+    round_trip(&mut state, workers);
+    assert!(View::new(&state).stale);
+    assert_eq!(state.connection.account.last_success(), Some(0));
+    for (at, fullscreen) in [(160, true), (300, false)] {
+        state.update_at(
+            Event::Desktop {
+                observation: Desktop {
+                    fullscreen,
+                    ..Default::default()
+                },
+                external_change: true,
+            },
+            &[],
+            clock(at),
+        );
+        assert_eq!(
+            state.connection.account.next(state.clock.now).is_none(),
+            fullscreen
+        );
+        dispatch(&mut state, workers, at);
+    }
+    state.connection.account.local_activity(clock(333).now);
+    dispatch(&mut state, workers, 333);
+    dispatch(&mut state, workers, 334);
+    round_trip(&mut state, workers);
+    let view = View::new(&state);
+    assert!(!view.stale);
+    assert_eq!(view.limits[0].remaining, Some(38));
+
+    // The peer exited successfully but permission disappears before delivery.
+    state.connection.account.local_activity(clock(454).now);
+    dispatch(&mut state, workers, 456);
+    state.update(Event::Command(Command::Disconnect), &[]);
+    workers.cancel_unless(state.connection.account.active());
+    round_trip(&mut state, workers);
+    dispatch(&mut state, workers, 600);
+
+    assert_eq!(scheduled, [(0, 1), (153, 2), (334, 3), (456, 4)]);
+    assert_eq!(reaped, [1, 2, 3, 4]);
+    assert!(workers.idle());
+    assert!(View::new(&state).limits.is_empty());
+    assert!(state.history.plan().is_some());
+}
+
 #[test]
 fn conflicts_cancel_account_work_even_when_the_ui_is_not_draining() {
     fixture("pending-account", |directory| {
@@ -319,9 +440,7 @@ fn conflicts_cancel_account_work_even_when_the_ui_is_not_draining() {
         let mut state = AppState::default();
         round_trip(&mut state, &mut workers);
 
-        // Hold the real query queue without starting Codex or consulting the user's profile.
-        let (queries, held) = mailbox::channel(mailbox::COMMANDS).unwrap();
-        workers.queries = Some(queries);
+        let held = capture_queries(&mut workers);
         let binding = state.connection.bound.unwrap();
         let start = |state: &mut AppState, workers: &mut Workers| {
             let request = state.connection.account.due(state.clock.now).unwrap();
