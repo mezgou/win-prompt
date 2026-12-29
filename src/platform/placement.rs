@@ -2,7 +2,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MONITORINFOEXW,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL, MONITORINFOEXW,
     MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
@@ -11,7 +11,7 @@ use windows::core::BOOL;
 
 use crate::app::presentation::Anchor;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Monitor {
     name: String,
     pub(crate) bounds: RECT,
@@ -46,8 +46,17 @@ impl Monitor {
     }
 
     pub(crate) fn at(point: POINT) -> Option<Self> {
+        // A missing drag target must not silently become the primary display.
         // SAFETY: Returns a borrowed display handle. No allocation or lifetime transfer.
-        Self::read(unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY) })
+        let handle = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) };
+        if handle.is_invalid() {
+            return None;
+        }
+        Self::read(handle)
+    }
+
+    pub(crate) fn same_device(&self, other: &Self) -> bool {
+        self.name == other.name
     }
 
     pub(crate) fn resolve(anchor: &Anchor) -> Option<Self> {
@@ -154,10 +163,11 @@ impl Snap {
 pub(crate) struct Drag {
     origin: POINT,
     offset: (f32, f32),
-    threshold: (i32, i32),
+    threshold: (u32, u32),
     horizontal: Snap,
     vertical: Snap,
-    pub(crate) destination: Option<Anchor>,
+    pub(crate) point: Option<POINT>,
+    anchor: Anchor,
 }
 
 impl Drag {
@@ -165,8 +175,12 @@ impl Drag {
         // SAFETY: Both metrics are value queries using the current monitor's DPI.
         let threshold = unsafe {
             (
-                GetSystemMetricsForDpi(SM_CXDRAG, monitor.dpi),
-                GetSystemMetricsForDpi(SM_CYDRAG, monitor.dpi),
+                GetSystemMetricsForDpi(SM_CXDRAG, monitor.dpi)
+                    .unsigned_abs()
+                    .max(1),
+                GetSystemMetricsForDpi(SM_CYDRAG, monitor.dpi)
+                    .unsigned_abs()
+                    .max(1),
             )
         };
         let offset = (
@@ -180,44 +194,55 @@ impl Drag {
             threshold,
             horizontal: Snap::default(),
             vertical: Snap::default(),
-            destination: None,
+            point: None,
+            anchor: Anchor::default(),
         }
     }
 
-    pub(crate) fn update(&mut self, point: POINT, monitor: &Monitor, size: (f32, f32)) {
-        if self.destination.is_none()
-            && (point.x - self.origin.x).abs() < self.threshold.0
-            && (point.y - self.origin.y).abs() < self.threshold.1
+    pub(crate) fn update(&mut self, point: POINT) -> bool {
+        if self.point.is_none()
+            && point.x.abs_diff(self.origin.x) < self.threshold.0
+            && point.y.abs_diff(self.origin.y) < self.threshold.1
         {
-            return;
+            return false;
         }
 
+        self.point = Some(point);
+        true
+    }
+
+    // Measure against the destination work area first. A DPI or layout change
+    // can move the far edges without another mouse message.
+    pub(crate) fn destination(&mut self, monitor: &Monitor, size: (f32, f32)) -> Option<&Anchor> {
+        let point = self.point?;
         let scale = monitor.scale();
         let work = monitor.work;
         let left = point.x - px(self.offset.0, scale);
         let top = point.y - px(self.offset.1, scale);
-        let (right, x) = self.horizontal.distance(
+        (self.anchor.right, self.anchor.x) = self.horizontal.distance(
             left - work.left,
             work.right - left - px(size.0, scale),
             scale,
         );
-        let (bottom, y) =
+        (self.anchor.bottom, self.anchor.y) =
             self.vertical
                 .distance(top - work.top, work.bottom - top - px(size.1, scale), scale);
 
-        self.destination = Some(Anchor {
-            monitor: monitor.name.clone(),
-            right,
-            bottom,
-            x,
-            y,
-        });
+        self.anchor.monitor.clone_from(&monitor.name);
+        Some(&self.anchor)
+    }
+
+    pub(crate) fn finish(mut self, monitor: &Monitor, size: (f32, f32)) -> Option<Anchor> {
+        self.destination(monitor, size)?;
+        Some(self.anchor)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Preferences;
+    use crate::storage::settings;
 
     fn monitor(dpi: u32) -> Monitor {
         let area = RECT {
@@ -227,11 +252,120 @@ mod tests {
             bottom: 1040,
         };
         Monitor {
-            name: "test".into(),
-            bounds: area,
+            name: r"\\.\DISPLAY2".into(),
+            bounds: RECT {
+                bottom: 1080,
+                ..area
+            },
             work: area,
             dpi,
         }
+    }
+
+    fn primary() -> Monitor {
+        let mut screen = monitor(96);
+        screen.name = r"\\.\DISPLAY1".into();
+        screen.bounds.left = 0;
+        screen.bounds.right = 1920;
+        screen.work = RECT {
+            bottom: 1040,
+            ..screen.bounds
+        };
+        screen
+    }
+
+    #[test]
+    fn threshold_stays_crossed_after_returning_to_the_origin() {
+        let screen = primary();
+        let size = (368.0, 60.0);
+        let bounds = screen.place(&Anchor::default(), size.0, size.1);
+        let origin = POINT {
+            x: bounds.left + 137,
+            y: bounds.top + 21,
+        };
+        for (dx, dy) in [(-4, 0), (0, 6)] {
+            let mut drag = Drag::begin(origin, bounds, &screen);
+            drag.threshold = (4, 6);
+            assert!(!drag.update(POINT {
+                x: origin.x - 3,
+                y: origin.y + 5
+            }));
+            assert!(drag.destination(&screen, size).is_none());
+            assert!(drag.update(POINT {
+                x: origin.x + dx,
+                y: origin.y + dy
+            }));
+            assert!(drag.update(origin));
+            let anchor = drag.destination(&screen, size).unwrap();
+            assert_eq!(screen.place(anchor, size.0, size.1), bounds);
+        }
+    }
+
+    #[test]
+    fn cross_scale_drag_uses_the_final_layout_and_reopens_at_the_same_grip() {
+        let source = primary();
+        let bounds = source.place(&Anchor::default(), 368.0, 60.0);
+        let origin = POINT {
+            x: bounds.left + 137,
+            y: bounds.top + 21,
+        };
+        let mut drag = Drag::begin(origin, bounds, &source);
+        let mut target = monitor(144);
+        assert!(drag.update(POINT { x: -630, y: 720 }));
+
+        // A 137 x 21 DIP grip rounds to 206 x 32 px at 150%. The saved
+        // integral DIP inset costs one additional pixel on the vertical axis.
+        let preview = drag.destination(&target, (368.0, 60.0)).unwrap();
+        assert!(preview.right && preview.bottom);
+        assert_eq!((preview.x, preview.y), (189, 175));
+        let placed = target.place(preview, 368.0, 60.0);
+        assert_eq!((placed.left, placed.top), (-836, 687));
+
+        // No further pointer motion. Reflow and a reserved work area change
+        // both far edges, but the original logical grip stays at (-630, 720).
+        target.dpi = 192;
+        target.work.right = -80;
+        target.work.bottom = 1000;
+        let anchor = drag.finish(&target, (336.0, 84.0)).unwrap();
+        assert_eq!(anchor.monitor, target.name);
+        assert!(anchor.right && anchor.bottom);
+        assert_eq!((anchor.x, anchor.y), (76, 77));
+        let prefs = Preferences {
+            anchor,
+            ..Default::default()
+        };
+        let saved = settings::encode(&prefs).unwrap();
+        let reopened = settings::decode(&saved).unwrap();
+        assert_eq!(reopened, prefs);
+        let placed = target.place(&reopened.anchor, 336.0, 84.0);
+        assert_eq!((placed.left + 274, placed.top + 42), (-630, 720));
+        assert_eq!((placed.right, placed.bottom), (-232, 846));
+    }
+
+    #[test]
+    fn expanded_drag_scales_a_fractional_grip_back_to_the_primary_and_snaps() {
+        let source = monitor(192);
+        let bounds = source.place(&Anchor::default(), 376.0, 400.0);
+        let origin = POINT {
+            x: bounds.left + 403,
+            y: bounds.top + 65,
+        };
+        let mut drag = Drag::begin(origin, bounds, &source);
+        let target = primary();
+        let size = (376.0, 400.0);
+
+        assert!(drag.update(POINT { x: 610, y: 337 }));
+        let anchor = drag.destination(&target, size).unwrap();
+        assert_eq!(anchor.monitor, target.name);
+        assert!(!anchor.right && !anchor.bottom);
+        assert_eq!((anchor.x, anchor.y), (408, 304));
+
+        // The pointer is over the taskbar. Keep the whole card in the work area.
+        assert!(drag.update(POINT { x: 1, y: 1060 }));
+        let anchor = drag.destination(&target, size).unwrap();
+        assert!(!anchor.right && anchor.bottom);
+        let placed = target.place(anchor, size.0, size.1);
+        assert_eq!((placed.left, placed.bottom), (12, 1028));
     }
 
     #[test]
@@ -253,15 +387,20 @@ mod tests {
     #[test]
     fn fallback_clamps_without_changing_the_preference() {
         let anchor = Anchor {
+            monitor: primary().name,
             x: u32::MAX,
             y: 1200,
             ..Default::default()
         };
 
-        let placed = monitor(192).place(&anchor, 500.0, 600.0);
-
-        assert_eq!((placed.left, placed.top), (-1920, 0));
-        assert_eq!(placed.bottom, 1040);
+        let fallback = monitor(192);
+        for (width, height) in [(368.0, 60.0), (376.0, 400.0), (500.0, 600.0)] {
+            let placed = fallback.place(&anchor, width, height);
+            assert_eq!((placed.left, placed.top), (-1920, 0));
+            assert_eq!(placed.right, -1920 + (width * 2.0) as i32);
+            assert_eq!(placed.bottom, ((height * 2.0) as i32).min(1040));
+        }
+        assert_eq!(anchor.monitor, primary().name);
         assert_eq!(anchor.x, u32::MAX);
     }
 

@@ -70,7 +70,7 @@ pub(crate) enum Event {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Pointer {
     Down,
-    Move,
+    Move { left_down: bool },
     Hover,
     Up,
 }
@@ -367,8 +367,13 @@ impl Drop for Host {
 
 fn post(event: Event) -> LRESULT {
     EVENTS.with_borrow_mut(|events| {
-        if matches!(event, Event::Pointer(Pointer::Move, _))
-            && matches!(events.back(), Some(Event::Pointer(Pointer::Move, _)))
+        // A pressed move can cross the drag threshold and return before the
+        // pump runs. Only passive movement is replaceable.
+        if matches!(event, Event::Pointer(Pointer::Move { left_down: false }, _))
+            && matches!(
+                events.back(),
+                Some(Event::Pointer(Pointer::Move { left_down: false }, _))
+            )
         {
             events.pop_back();
         }

@@ -1,5 +1,6 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Controls::{HOVER_DEFAULT, WM_MOUSEHOVER, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_APPS,
@@ -58,13 +59,15 @@ pub(super) fn translate(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<
                 WM_LBUTTONDOWN => Pointer::Down,
                 WM_LBUTTONUP => Pointer::Up,
                 WM_MOUSEHOVER => Pointer::Hover,
-                _ => Pointer::Move,
+                _ => Pointer::Move {
+                    left_down: wp.0 & MK_LBUTTON.0 as usize != 0,
+                },
             };
             let mut point = unpack(lp.0 as usize);
 
             // SAFETY: The recipient HWND is live. Windows updates the local point in place.
             if !unsafe { ClientToScreen(hwnd, &mut point) }.as_bool() {
-                return Some(LRESULT(0));
+                return Some(post(Event::Cancel));
             }
             Event::Pointer(action, point)
         }

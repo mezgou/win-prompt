@@ -353,16 +353,7 @@ impl Ui {
                 self.observer.explorer_restarted();
                 self.resample();
             }
-            Input::Display => {
-                self.zone = system_zone();
-                self.display = Display::read();
-                self.motion = Motion::default();
-                self.refresh_view = true;
-                self.available = (0.0, 0.0);
-                self.resolve_monitor();
-                self.retry();
-                self.resample();
-            }
+            Input::Display => self.display_changed(),
             Input::Desktop => self.resample(),
             Input::Repaint => self.paint = true,
             Input::Clock => {
@@ -398,6 +389,7 @@ impl Ui {
             Input::Pan(pixels) => self.scroll(pixels as f32 / self.scale()),
             Input::Leave => self.hover(None),
             Input::Cancel => self.cancel(),
+            Input::Key(Key::Escape) if self.drag.is_some() => self.cancel(),
             Input::Automation(action) => self.automation(action),
             Input::Key(key) => {
                 let event = match key {
@@ -436,7 +428,13 @@ impl Ui {
     }
 
     fn resample(&mut self) {
+        let bounds = self.monitor.bounds;
         self.observe(self.state.desktop);
+        // Fullscreen suppression can cancel a drag back to another monitor.
+        // Recheck the restored location once, with capture already released.
+        if self.monitor.bounds != bounds {
+            self.observe(self.state.desktop);
+        }
     }
 
     fn observe(&mut self, mut observation: crate::app::presentation::Desktop) {
@@ -463,6 +461,31 @@ impl Ui {
         if let Some(monitor) = Monitor::resolve(&self.state.prefs.anchor) {
             self.monitor = monitor;
         }
+    }
+
+    fn display_changed(&mut self) {
+        self.zone = system_zone();
+        self.display = Display::read();
+        self.motion = Motion::default();
+        self.refresh_view = true;
+        self.available = (0.0, 0.0);
+
+        // Crossing a DPI boundary can itself trigger this notification. During
+        // capture the saved monitor still belongs to the previous placement.
+        if let Some(point) = self.drag.as_ref().and_then(|drag| drag.point) {
+            let current = Monitor::at(point).filter(|m| m.same_device(&self.monitor));
+            self.set_drag_monitor(current);
+        } else if let Some(monitor) = Monitor::resolve(&self.state.prefs.anchor) {
+            // A press on a relocated target is no longer a valid click.
+            if self.monitor != monitor && (self.drag.is_some() || self.pressed.is_some()) {
+                self.cancel();
+            }
+            self.monitor = monitor;
+        } else {
+            self.cancel();
+        }
+        self.retry();
+        self.resample();
     }
 
     fn items(state: &AppState) -> Vec<MenuItem> {
@@ -669,6 +692,23 @@ impl Ui {
         self.host.capture(false);
     }
 
+    fn update_drag(&mut self, point: POINT) -> bool {
+        if !self.drag.as_mut().is_some_and(|drag| drag.update(point)) {
+            return false;
+        }
+        self.set_drag_monitor(Monitor::at(point))
+    }
+
+    fn set_drag_monitor(&mut self, monitor: Option<Monitor>) -> bool {
+        let Some(monitor) = monitor else {
+            self.cancel();
+            return false;
+        };
+        self.paint |= self.pressed.take().is_some();
+        self.monitor = monitor;
+        true
+    }
+
     fn pointer(&mut self, action: Pointer, point: POINT) {
         let scale = self.scale();
         let local = (
@@ -689,17 +729,11 @@ impl Ui {
                 self.paint = true;
                 self.host.capture(true);
             }
-            Pointer::Move => {
+            Pointer::Move { .. } => {
                 self.hover(hit);
-                if let Some(drag) = &mut self.drag
-                    && let Some(monitor) = Monitor::at(point)
-                {
-                    let size = (self.layout.width, self.layout.height);
-                    drag.update(point, &monitor, size);
-                    if drag.destination.is_some() {
-                        self.monitor = monitor;
-                        self.paint |= self.pressed.take().is_some();
-                    }
+                let previous = self.monitor.bounds;
+                if self.update_drag(point) && self.monitor.bounds != previous {
+                    self.resample();
                 }
             }
             Pointer::Hover => {
@@ -715,13 +749,27 @@ impl Ui {
             }
             Pointer::Up => {
                 self.hover(hit);
+                // The button-up itself may cross a monitor boundary. Use the
+                // held form's final size before saving its nearest corner.
+                let moved = self.update_drag(point);
+                if moved && self.refresh_layout().is_err() {
+                    self.drawing_error();
+                    return;
+                }
                 let pressed = self.pressed;
-                let anchor = self.drag.take().and_then(|drag| drag.destination);
                 self.dispatch(Event::Hold(false));
+                if moved {
+                    // Suppression must still be able to cancel the preview.
+                    self.resample();
+                }
+                let size = (self.layout.width, self.layout.height);
+                let anchor = self
+                    .drag
+                    .take()
+                    .and_then(|drag| drag.finish(&self.monitor, size));
                 self.cancel();
                 if let Some(anchor) = anchor {
                     self.dispatch(Event::Moved(anchor));
-                    self.resample();
                 } else if let Some(command) = hit
                     && pressed == Some(command)
                 {
@@ -736,32 +784,7 @@ impl Ui {
             && (self.state.persistence.loading() || self.state.persistence.reviewed().is_some())
     }
 
-    fn present(&mut self) -> Result<()> {
-        let policy = self.state.presentation();
-        // A display change may allow recovery. Finish a pending native review
-        // before restoring the widget, even if a retry is already scheduled.
-        let failed = self.state.drawing_failed && (!self.retry_render || self.reviewing());
-        if policy.form == Form::Hidden || failed || self.settings_busy() {
-            if self.drag.is_some() || self.pressed.is_some() {
-                self.cancel();
-            }
-            self.motion = Motion::default();
-            self.host.hide();
-            if self.view.take().is_some() {
-                self.layout = Layout::default();
-                if let Some(text) = &mut self.text {
-                    text.clear();
-                }
-            }
-            self.next_label = None;
-            self.hover = None;
-            if self.refresh_view {
-                self.status_tip();
-            }
-            self.refresh_view = false;
-            return Ok(());
-        }
-
+    fn refresh_layout(&mut self) -> Result<bool> {
         let work = self.monitor.work;
         let width = (work.right - work.left) as f32 / self.scale();
         let height = (work.bottom - work.top) as f32 / self.scale();
@@ -844,13 +867,42 @@ impl Ui {
             self.host.scrolling(self.layout.scrollable());
             self.paint = true;
         }
+        Ok(changed)
+    }
 
+    fn present(&mut self) -> Result<()> {
+        let policy = self.state.presentation();
+        // A display change may allow recovery. Finish a pending native review
+        // before restoring the widget, even if a retry is already scheduled.
+        let failed = self.state.drawing_failed && (!self.retry_render || self.reviewing());
+        if policy.form == Form::Hidden || failed || self.settings_busy() {
+            if self.drag.is_some() || self.pressed.is_some() {
+                self.cancel();
+            }
+            self.motion = Motion::default();
+            self.host.hide();
+            if self.view.take().is_some() {
+                self.layout = Layout::default();
+                if let Some(text) = &mut self.text {
+                    text.clear();
+                }
+            }
+            self.next_label = None;
+            self.hover = None;
+            if self.refresh_view {
+                self.status_tip();
+            }
+            self.refresh_view = false;
+            return Ok(());
+        }
+
+        let changed = self.refresh_layout()?;
         let view = self.view.as_ref().ok_or(E_FAIL)?;
         let layout = &self.layout;
         let anchor = self
             .drag
-            .as_ref()
-            .and_then(|d| d.destination.as_ref())
+            .as_mut()
+            .and_then(|drag| drag.destination(&self.monitor, (layout.width, layout.height)))
             .unwrap_or(&self.state.prefs.anchor);
         let now = self.start.elapsed();
         let moving = self.motion.moving();
