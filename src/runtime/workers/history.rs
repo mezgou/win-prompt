@@ -654,9 +654,14 @@ mod tests {
     fn hints_coalesce_for_a_quiet_quarter_second_but_flush_within_two_seconds() {
         let mut batch = Batch::default();
         let start = Instant::now();
-        for n in 0..20 {
+        let hint = || Changes::Paths(vec![PathBuf::from("a")]);
+        batch.hint(hint(), start);
+        batch.hint(hint(), start + Duration::from_millis(100));
+        assert_eq!(batch.delay(start), Some(Duration::from_millis(350)));
+
+        for n in 2..20 {
             let now = start + Duration::from_millis(100 * n);
-            batch.hint(Changes::Paths(vec![PathBuf::from("a")]), now);
+            batch.hint(hint(), now);
         }
         assert_eq!(batch.paths.len(), 1);
         assert_eq!(batch.delay(start), Some(MAX_DELAY));

@@ -60,6 +60,10 @@ fn consent(state: &mut AppState, scope: Digest) {
 }
 
 fn sample(state: &AppState, sequence: u64) -> Observation {
+    sample_with_tokens(state, sequence, 14_600)
+}
+
+fn sample_with_tokens(state: &AppState, sequence: u64, tokens: u64) -> Observation {
     let day = state.history.day.unwrap();
     let summary = |period| UsageSnapshot {
         period,
@@ -67,8 +71,8 @@ fn sample(state: &AppState, sequence: u64) -> Observation {
         end: day,
         cutoff_ms: 0,
         totals: Some(Totals {
-            tokens: 14_600,
-            priced_tokens: 14_600,
+            tokens,
+            priced_tokens: tokens,
             trillionths: Some(46_300_000_000),
             ..Default::default()
         }),
@@ -143,10 +147,37 @@ fn connected_with_history() -> AppState {
 }
 
 #[test]
+fn only_settled_token_growth_moves_the_account_refresh_deadline() {
+    let mut state = connected_with_history();
+    let reset = state.connection.account.next(state.clock.now).unwrap();
+    let seconds = Duration::from_secs;
+
+    // A new sequence can report the same total or partial indexing progress.
+    // Neither starts a burst nor extends the quiet interval after real growth.
+    for (sequence, at, tokens, indexing, deadline) in [
+        (2, 130, 14_600, false, reset),
+        (3, 140, 14_601, true, reset),
+        (4, 150, 14_601, false, seconds(152)),
+        (5, 151, 14_602, false, seconds(153)),
+        (6, 152, 14_602, false, seconds(153)),
+    ] {
+        let mut update = sample_with_tokens(&state, sequence, tokens);
+        update.summaries[0].indexing = indexing;
+        let mut clock = state.clock.clone();
+        clock.now.unix = at as i64;
+        clock.now.elapsed = seconds(at);
+        state.update_at(Event::UsageObserved(update), &[], clock);
+
+        let wait = state.connection.account.next(state.clock.now).unwrap();
+        assert_eq!(seconds(at) + wait, deadline, "sequence {sequence}");
+    }
+}
+
+#[test]
 fn disconnect_preserves_visible_history_and_updates_in_the_same_home() {
     let mut state = connected_with_history();
     let ticket = state.history.plan().unwrap().ticket;
-    let update = sample(&state, 2);
+    let update = sample_with_tokens(&state, 2, 14_601);
 
     state.update(Event::Command(Command::Disconnect), &[]);
     assert!(state.connection.account.snapshot().is_none());
@@ -155,6 +186,7 @@ fn disconnect_preserves_visible_history_and_updates_in_the_same_home() {
     state.update(Event::UsageObserved(update), &[]);
 
     assert!(state.connection.bound.is_none());
+    assert_eq!(state.connection.account.next(state.clock.now), None);
     assert_eq!(state.history.plan().unwrap().ticket, ticket);
     assert_eq!(state.history.latest.as_ref().unwrap().sequence, 2);
 }
@@ -162,7 +194,8 @@ fn disconnect_preserves_visible_history_and_updates_in_the_same_home() {
 #[test]
 fn withdrawing_history_keeps_the_account_grant_and_quota() {
     let mut state = connected_with_history();
-    let late = sample(&state, 2);
+    let next = state.connection.account.next(state.clock.now);
+    let late = sample_with_tokens(&state, 2, 14_601);
 
     state.update(Event::Command(Command::DisableHistory), &[]);
     state.update(Event::Command(Command::ConfirmRemoval), &[]);
@@ -173,6 +206,7 @@ fn withdrawing_history_keeps_the_account_grant_and_quota() {
     assert!(state.history.latest.is_none());
     assert_eq!(state.pending(), Some(Operation::ClearIndex));
     assert_eq!(state.connection.bound, Some(BINDING));
+    assert_eq!(state.connection.account.next(state.clock.now), next);
     assert_eq!(
         state.connection.account.snapshot(),
         Some(&snapshot("workspace"))
