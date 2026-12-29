@@ -6,6 +6,7 @@ Start with [one issue](https://github.com/mezgou/win-prompt/milestone/1). Use th
 | --- | --- |
 | Which checks apply? | [Fast path and exceptions](CHECKS.md) |
 | What goes into a PR? | [Delivery](COMMITS.md) · [Version policy](VERSIONING.md) |
+| How do I install, recover or inspect the x64 build? | [Windows guide](DISTRIBUTION.md) · [Staging and dependencies](STAGING.md) |
 | Where does this code belong? | [Module map](architecture/01-codebase.md#module-ownership) · [Rust style](CODE_STYLE.md) |
 | Who owns state, cancellation and timing? | [Runtime](architecture/02-runtime.md) · [Windows host](architecture/03-windows.md) |
 | How do account reads and consent work? | [CLI protocol](architecture/04-codex.md) · [Persistence](architecture/06-storage.md) |
