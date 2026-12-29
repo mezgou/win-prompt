@@ -1,6 +1,6 @@
 # WinPrompt on Windows 11
 
-WinPrompt is an unpackaged x64 desktop app for a standard Windows account. The 1.0.0 candidate has no installer, service or automatic updater.
+WinPrompt is an unpackaged x64 desktop app for a standard Windows account. The [portable release](https://github.com/mezgou/win-prompt/releases/latest) has no installer, service or automatic updater.
 
 ## Before you start
 

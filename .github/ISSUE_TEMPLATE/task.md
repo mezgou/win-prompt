@@ -1,23 +1,23 @@
 ---
 name: WinPrompt task
-about: Define a single reviewable outcome and the evidence it needs
+about: One outcome, its boundaries and the smallest useful checks
 title: ''
 labels: ''
 assignees: ''
 ---
 
-<!-- Maintainer assigns the milestone, priority and execution label after triage. -->
+<!-- Assign an open milestone and priority. Use agent for queued work, lab or release for owner-directed work. Add actual blockers in GitHub. Leave future work out of the agent queue. -->
 
 ## Outcome
-Which user-visible behavior or engineering decision changes? Give a minimal reproducer or a measured baseline.
+<!-- Describe the current behavior, a reproducer or a baseline, and the expected result. -->
 
-## Scope
-- Start in the named files and relevant specification sections.
-- State the boundary, prerequisites, environment and exclusions.
+**Start here** · <!-- Relevant paths or sections only. -->
+
+**Limits** · <!-- Exclusions, environment, dependencies and data boundaries. -->
 
 ## Acceptance
-- [ ] Describe the expected result and one important failure or recovery case.
-- [ ] Protect existing consent, compatibility and performance requirements.
+- [ ] Verify the intended behavior.
+- [ ] Cover the important failure or recovery case.
 
-## Verification
-List the exact focused commands or manual steps and the expected observations. Identify any lab requirement. Use the repository checks for the changed files. Keep logs and real data private.
+## Verify
+<!-- Give the focused command or manual steps and the expected observation. Reference docs/CHECKS.md for shared checks. Name special equipment and explain any long run. -->

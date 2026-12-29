@@ -1,18 +1,17 @@
 # Release checkpoint
 
-Use [open issues](https://github.com/mezgou/win-prompt/milestone/1) for remaining work and [pull requests](https://github.com/mezgou/win-prompt/pulls) for work under review. [Cargo.toml](../Cargo.toml) on `main` determines the current version. Update this page at a version handoff only. Replace the summary instead of appending run logs.
+[Published releases](https://github.com/mezgou/win-prompt/releases) · [Open milestones](https://github.com/mezgou/win-prompt/milestones) · [Task selection](COMMITS.md#choose-one-task)
 
-## 1.0.0 · Windows 11 x64 release candidate
+## 1.0.0 · Published 29 December 2026
 
-[Owner review](https://github.com/mezgou/win-prompt/issues/13) · [Release criteria](ROADMAP.md#stable-release-checklist) · [Compatibility and recovery](DISTRIBUTION.md)
+[Portable Windows 11 x64 release](https://github.com/mezgou/win-prompt/releases/tag/v1.0.0) · [Tested tree and limitations](https://github.com/mezgou/win-prompt/pull/26) · [Upgrade and rollback](DISTRIBUTION.md#update-move-or-remove)
 
-### Changes since [0.3.1](https://github.com/mezgou/win-prompt/commit/99804ffedfb9c71628eebdaf6f65a92d12cafefe)
+WinPrompt discards queued replies when account access is revoked and rechecks ownership before changing startup. Compact and the tray show more detail. Dragging preserves the grip across displays. Local history rejects malformed positional records and adapts import and expiry batches. Settings V1 and schema 1 carry over. Decoder 2 requires a confirmed rebuild from available original sources. Prices did not change.
 
-- WinPrompt discards queued account replies after you revoke access. Local history keeps its own permission.
-- Startup retries recheck the registered command and Windows approval. Moving the app cannot take over an older startup entry.
-- Hover over Compact to read quota and balance details. The tray keeps whole values together. The widget keeps its place under the pointer when you drag it between displays.
-- History imports and expiry adapt their batch sizes to pending updates. Malformed positional records now leave a coverage gap instead of inflating totals. Prices are unchanged.
+The owner accepted documented gaps. Live sign-in and quotas, a clean VM, other Windows builds, physical accessibility and display changes, and long-duration traces still need evidence. The EXE is unsigned.
 
-V1 settings and SQLite schema 1 remain compatible. **Decoder 2 indexes need a confirmed rebuild.** Read the [upgrade and rollback instructions](DISTRIBUTION.md#update-move-or-remove) before replacing the package. Records missing from the source folder cannot be recovered.
+## Next review
 
-The version is proposed for review. Stable support and publication remain pending.
+[1.0.1](https://github.com/mezgou/win-prompt/milestone/2) targets history write costs, active refresh behavior and faster UI checks. Account and clean Windows validation need a dedicated environment. The owner selects the final scope.
+
+Keep current task status and measurements on GitHub. Replace this summary at release handoff.

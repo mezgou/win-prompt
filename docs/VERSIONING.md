@@ -1,21 +1,24 @@
 # Versioning WinPrompt
 
-Use [SemVer](https://semver.org/spec/v2.0.0.html) and assess the net public change. Include platform and CLI support, launch behavior, consent, data handling, accounting and settings compatibility. An internal API or rebuildable index alone is private.
-
-| Combined change | Beta 0.x | Stable |
-| --- | --- | --- |
-| Incompatible public change | Minor | Major |
-| New capability or public deprecation | Minor | Minor |
-| Compatible fix, security correction or measured performance improvement | Patch | Patch |
-| Documentation, tests, tooling or equivalent refactoring alone | Unchanged | Unchanged |
+[Latest published release](https://github.com/mezgou/win-prompt/releases/latest) · [Planned milestones](https://github.com/mezgou/win-prompt/milestones)
 
 ## Task PRs
 
-State the proposed impact and any migration in the PR. Keep version files unchanged unless the task specifically prepares a version. This lets several PRs share a base without competing version edits. A merged task closes its issue. A release decision is separate.
+Give one proposed impact for the combined public change. Keep the package version and [checkpoint](PROGRESS.md) unchanged on ordinary tasks. The root README requires explicit owner direction. Mention any migration, rollback risk and user-visible compatibility impact. A milestone is a plan. Reassess it when scope changes.
+
+| Net effect under [SemVer](https://semver.org/spec/v2.0.0.html) | Impact |
+| --- | --- |
+| Compatible correction, security fix or measured performance improvement | Patch |
+| New capability or public deprecation | Minor |
+| Incompatible public change | Major |
+| Docs, tests, tooling or equivalent refactoring alone | Unchanged |
+
+Consider Windows and CLI support, launch behavior, consent, data handling, accounting and settings. An internal API or rebuildable index alone is private. Document a required rebuild and what it can recover.
 
 ## Version PR
 
-1. From current `origin/main`, locate the last actual package version change using `git log --first-parent -p -- Cargo.toml`. Review all integrated changes since that point, including reverts. Increase the highest applicable component once and reset lower components. Do not bump twice after a retry.
-2. Open a dedicated topic branch under the same [review rules](COMMITS.md). Set only `[package].version` in `Cargo.toml`. Run `cargo check --offline` and review the local package entry in `Cargo.lock`. Keep dependency updates separate. Run `.\tools\Check-Version.ps1 -UpdateReadme` and confirm the adjacent phase. Preserve the README description and Features. Replace the short [checkpoint](PROGRESS.md) at handoff.
-3. Run the [Rust baseline](CHECKS.md#rust-baseline) on the final tree. Build with `cargo build --release --locked`. Run `.\tools\Check-Version.ps1`. Verify the Windows file and product strings, numeric `major.minor.patch.0` resources, x64 executable hash and relevant upgrade path. Include evidence and migration notes with `chore(release): prepare X.Y.Z`.
-4. Keep a proposed 1.0.0 in a draft PR until the [release checklist](ROADMAP.md#stable-release-checklist) has evidence for one candidate and the owner selects it. The owner reviews and merges. Reconcile the merged source, tested artifact and checksums before any separately authorized tag or GitHub Release. Approval of a PR alone gives no authority to publish.
+1. Only start on an explicit owner request. Compare current `origin/main` with the latest published tag and review all integrated changes, reversions and open blockers. Select the highest applicable change once. Avoid a bump for a retry or a documentation-only cycle.
+2. Follow [delivery](COMMITS.md). Reconcile any owner restrictions on README edits before preparing the version. Update `[package].version` in `Cargo.toml`, run `cargo check --offline` and check that only the local package entry changed in `Cargo.lock`. Keep dependency updates separate. Use `.\tools\Check-Version.ps1 -UpdateReadme` only when authorized. Preserve the description. Review phase wording separately because the tool verifies only the numeric label.
+3. Run the [Rust baseline](CHECKS.md#rust-baseline), locked release tests and applicable [acceptance checks](ROADMAP.md#stable-release-checklist). After integration builds run `cargo build --release --locked` and `.\tools\Check-Version.ps1`. Follow [staging](STAGING.md). Record the tested tree, EXE and package hashes. Use `chore(release): prepare X.Y.Z`.
+4. Keep an incomplete candidate in draft. Give the owner results for all seven criteria and explicit gaps. Stop at review. Before any separately authorized publication reconcile the merged tree, tested image, checksum list and notes. Approval alone never authorizes a tag or upload.
+5. At handoff replace the short checkpoint with the actual status. A published release must be identifiable without rewriting the task instructions. Do not edit shipped assets in place.
