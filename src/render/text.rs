@@ -57,7 +57,7 @@ impl Style {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Unit {
     Percent { left: f32 },
     Approximation { right: f32, bottom: f32 },
@@ -100,7 +100,7 @@ impl Unit {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Label {
     pub(super) layout: IDWriteTextLayout,
     pub(super) width: f32,

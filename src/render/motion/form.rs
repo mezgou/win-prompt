@@ -33,6 +33,7 @@ impl Shape {
 pub(super) struct Change {
     pub(super) timing: Timing,
     from: Shape,
+    from_progress: f32,
     to: Shape,
     expanding: bool,
     remaining: f32,
@@ -53,7 +54,12 @@ impl Change {
     }
 
     fn shape(&self, now: Duration) -> Shape {
-        self.from.between(self.to, self.progress(now))
+        let progress = self.progress(now);
+        if progress >= 1.0 {
+            return self.to;
+        }
+        let fraction = (progress - self.from_progress) / (1.0 - self.from_progress);
+        self.from.between(self.to, fraction)
     }
 
     /// Return the visible layout, its opacity and whether it is leaving.
@@ -115,6 +121,7 @@ impl Motion {
         self.form = Some(Change {
             timing: Timing { start: now, length },
             from,
+            from_progress: 0.0,
             to: Shape::from(next),
             expanding,
             remaining,
@@ -127,6 +134,23 @@ impl Motion {
 
     pub(crate) fn moving(&self) -> bool {
         self.form.is_some()
+    }
+
+    /// Preserve the last submitted shape and the original deadline on reflow.
+    /// Only a still-visible outgoing layout needs the new observation too.
+    pub(crate) fn refresh_form(&mut self, now: Duration, next: &Layout) -> Option<&mut Layout> {
+        let form = self.form.as_mut()?;
+        let to = Shape::from(next);
+        if form.to != to {
+            form.from = form.shape(self.now);
+            form.from_progress = form.progress(self.now);
+            form.to = to;
+        }
+        let (_, _, leaving) = form.content(next, now);
+        if !leaving {
+            form.outgoing = None;
+        }
+        form.outgoing.as_mut()
     }
 
     pub(crate) fn shape(&self, next: &Layout) -> Shape {

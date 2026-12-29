@@ -160,8 +160,6 @@ impl View {
         view
     }
 
-    // Only the form and focus may change while the outgoing summary is kept
-    // for a fade. Never animate through a replacement account or new totals.
     pub(crate) fn changes_form(&self, other: &Self) -> bool {
         self.page == Page::Summary
             && other.page == Page::Summary
@@ -169,6 +167,12 @@ impl View {
                 (self.form, other.form),
                 (Form::Expanded, Form::Compact) | (Form::Compact, Form::Expanded)
             )
+    }
+
+    // Keep an outgoing layout only when its facts still match the incoming
+    // summary. A simultaneous reply needs fresh labels on both sides.
+    pub(crate) fn can_reuse_outgoing(&self, other: &Self) -> bool {
+        self.changes_form(other)
             && self.sample == other.sample
             && self.stale == other.stale
             && self.service == other.service
@@ -297,21 +301,23 @@ mod tests {
         let before = View::new(&state);
         state.update(Event::Command(Command::Open), &[]);
         let after = View::new(&state);
-        assert!(before.changes_form(&after));
-        assert!(after.changes_form(&before));
+        assert!(before.can_reuse_outgoing(&after));
+        assert!(after.can_reuse_outgoing(&before));
 
         let mut changed = after.clone();
         changed.usage = None;
-        assert!(!before.changes_form(&changed));
+        assert!(before.changes_form(&changed));
+        assert!(!before.can_reuse_outgoing(&changed));
         changed = after.clone();
         changed.limits[0].remaining = None;
-        assert!(!before.changes_form(&changed));
+        assert!(!before.can_reuse_outgoing(&changed));
         changed = after.clone();
         changed.page = Page::Account;
         assert!(!before.changes_form(&changed));
+        assert!(!before.can_reuse_outgoing(&changed));
         changed = after;
         changed.service = Service::ApiKey;
-        assert!(!before.changes_form(&changed));
+        assert!(!before.can_reuse_outgoing(&changed));
     }
 
     #[test]

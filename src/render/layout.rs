@@ -49,7 +49,7 @@ pub(super) enum Ink {
     Selection,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Symbol {
     Lockup,
     Blossom,
@@ -60,6 +60,7 @@ pub(super) enum Symbol {
     Back,
 }
 
+#[derive(PartialEq)]
 pub(super) enum Paint {
     Text(Label, Ink),
     Symbol(Symbol),
@@ -71,6 +72,7 @@ pub(super) enum Paint {
     Period,
 }
 
+#[derive(PartialEq)]
 pub(super) struct Element {
     pub(super) bounds: Box2,
     pub(super) paint: Paint,
@@ -97,6 +99,22 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    /// Accessible names can change without changing the pixels, for example
+    /// an exact token count below the displayed precision or a Compact reset.
+    pub(crate) fn same_paint(&self, other: &Self) -> bool {
+        let target = |t: &Target| (t.command, t.bounds);
+        self.width == other.width
+            && self.height == other.height
+            && self.radius == other.radius
+            && self.viewport == other.viewport
+            && self.elements == other.elements
+            && self
+                .targets
+                .iter()
+                .map(target)
+                .eq(other.targets.iter().map(target))
+    }
+
     #[cfg(test)]
     pub(crate) fn measure(view: &View, text: &mut Text) -> Result<Self> {
         Self::measure_in(view, text, (1920.0, 1080.0), 1.0, true)
@@ -111,6 +129,17 @@ impl Layout {
         text_scale: f32,
         provider_logo: bool,
     ) -> Result<Self> {
+        Self::measure_form(view, view.form, text, work, text_scale, provider_logo)
+    }
+
+    pub(crate) fn measure_form(
+        view: &View,
+        form: Form,
+        text: &mut Text,
+        work: (f32, f32),
+        text_scale: f32,
+        provider_logo: bool,
+    ) -> Result<Self> {
         if [work.0, work.1, text_scale]
             .into_iter()
             .any(|v| !v.is_finite() || v < 1.0)
@@ -119,7 +148,7 @@ impl Layout {
         }
         text.set_scale(text_scale);
         let mut layout = Layout::default();
-        if view.form == Form::Compact {
+        if form == Form::Compact {
             layout.compact(view, text, work, provider_logo)?;
         } else {
             layout.expanded(view, text, work, provider_logo)?;
