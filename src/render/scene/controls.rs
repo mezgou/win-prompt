@@ -1,9 +1,9 @@
-//! Local tints for the one blurred host backdrop. All coordinates follow the
+//! Glass controls over black or the one blurred backdrop. Coordinates follow the
 //! control on the current frame, including a retargeted period transition.
 
 use windows::Win32::Graphics::Direct2D::D2D1_PRIMITIVE_BLEND_COPY;
 
-use super::{Box2, Canvas, Command, D2D1_GRADIENT_STOP, Glass, Motion, Paint, Result, color};
+use super::{Box2, Canvas, Command, D2D1_GRADIENT_STOP, Material, Motion, Paint, Result, color};
 
 impl Canvas<'_> {
     pub(super) fn glass_control(
@@ -29,7 +29,18 @@ impl Canvas<'_> {
         opacity: f32,
         stops: [(f32, u32, f32); N],
     ) -> Result<()> {
-        let body = self.theme.glass.map_or(1.0, Glass::body_opacity);
+        let Material::Live(form) = self.theme.material else {
+            // Source-over keeps the local black base opaque, even inside a form fade.
+            let stops = stops.map(|(position, rgb, alpha)| D2D1_GRADIENT_STOP {
+                position,
+                color: color(rgb, alpha),
+            });
+            let wash = self.gradient_brush(Box2 { w: 0.0, ..b }, &stops)?;
+            // SAFETY: The active STA target owns the brush and copies the geometry.
+            unsafe { self.dc.FillRoundedRectangle(&b.rounded(radius), &wash) };
+            return Ok(());
+        };
+        let body = form.body_opacity();
         let stops = stops.map(|(position, rgb, alpha)| {
             // Fade toward the black body in premultiplied space. The brush
             // itself takes straight RGBA, so undo premultiplication once.

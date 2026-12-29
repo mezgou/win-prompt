@@ -195,14 +195,14 @@ impl Drop for Tray {
 mod tests {
     use super::*;
     use crate::app::view::{Sample, View};
-    use crate::app::{AnimationMode, AppState};
+    use crate::app::{AppState, EffectMode};
 
     #[test]
     fn popup_ids_skip_separators_and_submenu_headers() {
         use Command::{Animations, Exit, Open};
 
-        let on = Animations(AnimationMode::On);
-        let off = Animations(AnimationMode::Off);
+        let on = Animations(EffectMode::On);
+        let off = Animations(EffectMode::Off);
         let menu = [
             MenuItem::Action((Open, "Open", false)),
             MenuItem::Separator,

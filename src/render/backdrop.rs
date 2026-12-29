@@ -20,6 +20,7 @@ use windows::core::{BOOL, Result};
 use windows_numerics::Vector2;
 
 use super::Frame;
+use crate::app::EffectMode;
 use blur::Effect;
 use environment::{Environment, Refresh};
 
@@ -29,9 +30,17 @@ pub(super) enum Glass {
     Expanded,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Material {
+    Opaque,
+    Local,
+    Live(Glass),
+}
+
 pub(super) struct Backdrop {
     environment: Option<Environment>,
     layer: Option<Layer>,
+    failed: bool,
 }
 
 impl Backdrop {
@@ -39,42 +48,72 @@ impl Backdrop {
         Self {
             environment: Environment::new(hwnd, message, device).ok(),
             layer: None,
+            failed: false,
         }
     }
 
-    /// Return a translucent tint only when a fully loaded blur is in the tree.
-    /// A failed device stays opaque until the renderer rebuilds it.
     pub(super) fn update(
         &mut self,
         compositor: &Compositor,
         root: &ContainerVisual,
         frame: &Frame<'_>,
         contrast: bool,
+        mode: EffectMode,
+    ) -> Material {
+        self.select(mode, contrast, |backdrop| {
+            backdrop.live(compositor, root, frame)
+        })
+    }
+
+    fn select(
+        &mut self,
+        mode: EffectMode,
+        contrast: bool,
+        live: impl FnOnce(&mut Self) -> Option<Glass>,
+    ) -> Material {
+        if contrast || mode == EffectMode::Off {
+            self.clear();
+            return Material::Opaque;
+        }
+        match live(self) {
+            Some(form) => Material::Live(form),
+            None if mode == EffectMode::On => Material::Local,
+            None => Material::Opaque,
+        }
+    }
+
+    fn live(
+        &mut self,
+        compositor: &Compositor,
+        root: &ContainerVisual,
+        frame: &Frame<'_>,
     ) -> Option<Glass> {
-        let environment = self.environment.as_ref()?;
-        if contrast || !environment.permits_glass() {
+        let Some(environment) = self.environment.as_ref().filter(|env| env.permits_glass()) else {
             self.clear();
             return None;
+        };
+        if self.failed {
+            return None;
         }
-
         let form = if frame.layout.radius * 2.0 >= frame.layout.height {
             Glass::Compact
         } else {
             Glass::Expanded
         };
-        let result = Layer::bind(
+        match Layer::bind(
             &mut self.layer,
             compositor,
             root,
             environment,
             frame.scale,
             form,
-        );
-        match result {
+        ) {
             Ok(ready) => ready.then_some(form),
             Err(_) => {
-                self.clear();
-                self.environment = None;
+                // Keep the subscriptions. Wait for a policy change or explicit
+                // retry instead of compiling again on every animation frame.
+                self.layer = None;
+                self.failed = true;
                 None
             }
         }
@@ -82,6 +121,11 @@ impl Backdrop {
 
     pub(super) fn clear(&mut self) {
         self.layer = None;
+        self.retry();
+    }
+
+    pub(super) fn retry(&mut self) {
+        self.failed = false;
     }
 }
 

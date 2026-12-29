@@ -14,7 +14,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::WinRT::RoActivateInstance;
 use windows::core::{HSTRING, Interface, Result, RuntimeName};
 
-use crate::app::Command;
+use crate::app::{Command, EffectMode};
+use backdrop::Material;
 use device::Device;
 pub(crate) use layout::Layout;
 pub(crate) use motion::Motion;
@@ -47,7 +48,7 @@ impl Frame<'_> {
 }
 
 struct Theme {
-    glass: Option<backdrop::Glass>,
+    material: Material,
     contrast: bool,
     base: u32,
     text: u32,
@@ -65,7 +66,7 @@ impl Theme {
                 let rgb = |value: u32| value.swap_bytes() >> 8;
                 let text = rgb(GetSysColor(COLOR_WINDOWTEXT));
                 Self {
-                    glass: None,
+                    material: Material::Opaque,
                     contrast,
                     text,
                     secondary: text,
@@ -77,7 +78,7 @@ impl Theme {
             }
         } else {
             Self {
-                glass: None,
+                material: Material::Opaque,
                 contrast,
                 base: 0,
                 text: 0xf7f8fb,
@@ -107,16 +108,30 @@ impl Renderer {
 
     pub(crate) fn retry(&mut self) {
         self.failed = false;
+        if let Some(device) = &mut self.device {
+            device.backdrop.retry();
+        }
     }
 
-    pub(crate) fn present(&mut self, hwnd: HWND, frame: &Frame<'_>, contrast: bool) -> Result<()> {
+    pub(crate) fn hide(&mut self) {
+        if let Some(device) = &mut self.device {
+            device.backdrop.clear();
+        }
+    }
+
+    pub(crate) fn present(
+        &mut self,
+        hwnd: HWND,
+        frame: &Frame<'_>,
+        contrast: bool,
+        transparency: EffectMode,
+    ) -> Result<()> {
         if self.failed {
             return Err(windows::Win32::Foundation::E_FAIL.into());
         }
 
-        let theme = Theme::resolve(contrast);
         for attempt in 0..2 {
-            match self.draw(hwnd, frame, &theme) {
+            match self.draw(hwnd, frame, contrast, transparency) {
                 Ok(()) => return Ok(()),
                 Err(error) => {
                     self.device = None;
@@ -130,7 +145,13 @@ impl Renderer {
         unreachable!("the second draw always returns")
     }
 
-    fn draw(&mut self, hwnd: HWND, frame: &Frame<'_>, theme: &Theme) -> Result<()> {
+    fn draw(
+        &mut self,
+        hwnd: HWND,
+        frame: &Frame<'_>,
+        contrast: bool,
+        transparency: EffectMode,
+    ) -> Result<()> {
         if self.device.is_none() {
             self.device = Some(Device::new(hwnd, self.material_message)?);
         }
@@ -138,6 +159,6 @@ impl Renderer {
         self.device
             .as_mut()
             .expect("device was created above")
-            .present(frame, theme)
+            .present(frame, contrast, transparency)
     }
 }

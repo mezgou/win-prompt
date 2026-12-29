@@ -256,11 +256,11 @@ fn quota_fill_cancellation() -> Result<()> {
 
         // Explicit On overrides the disabled system setting, never high contrast.
         let animations = |mode| Event::Command(Command::Animations(mode));
-        send(&mut ui, 2, animations(AnimationMode::On));
+        send(&mut ui, 2, animations(EffectMode::On));
         change(&mut ui, 5000, 60)?;
-        send(&mut ui, 5040, animations(AnimationMode::Off));
+        send(&mut ui, 5040, animations(EffectMode::Off));
         stopped(&mut ui, 5040)?;
-        send(&mut ui, 5050, animations(AnimationMode::On));
+        send(&mut ui, 5050, animations(EffectMode::On));
         change(&mut ui, 10000, 50)?;
         ui.update_display(
             Display {
@@ -390,7 +390,7 @@ fn widget_scale_settles_an_expansion_and_reflows_large_text() -> Result<()> {
 #[test]
 #[ignore = "uses a private Windows desktop and native Direct2D bitmaps"]
 fn animation_preferences_interrupt_only_effective_motion() -> Result<()> {
-    use AnimationMode::{Off, On, System};
+    use EffectMode::{Off, On, System};
 
     desktop::create(|_| {
         let _dispatcher = Dispatcher::new()?;
@@ -467,6 +467,59 @@ fn animation_preferences_interrupt_only_effective_motion() -> Result<()> {
         settled(&mut ui, 85)?;
         notify(&mut ui, true, false);
         settled(&mut ui, 90)
+    })
+}
+
+#[test]
+#[ignore = "uses a private Windows desktop and the native widget"]
+fn transparency_repaints_in_place_during_refresh_and_in_details() -> Result<()> {
+    use EffectMode::{Off, On, System};
+
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let mut ui = widget(false, 120, true)?;
+        let request = start(&mut ui, 0);
+        history(&mut ui, 1, 1000, 100);
+        let targets = |ui: &Ui| {
+            ui.layout
+                .targets
+                .iter()
+                .map(|t| (t.command, ui.layout.visible(t.bounds)))
+                .collect::<Vec<_>>()
+        };
+        let cycle = |ui: &mut Ui, start| -> Result<()> {
+            assert!(submit(ui, start)?);
+            let bounds = ui.bounds;
+            let hit_boxes = targets(ui);
+            let focus = ui.submitted_focus;
+            let anchor = ui.state.prefs.anchor.clone();
+            for (step, mode) in [(1, On), (3, Off), (5, System)] {
+                let t = start + step;
+                let change = || Event::Command(Command::Transparency(mode));
+                send(ui, t, change());
+                assert!(submit(ui, t)?);
+                assert_eq!(ui.bounds, bounds);
+                assert_eq!(ui.state.prefs.anchor, anchor);
+                assert_eq!(targets(ui), hit_boxes);
+                assert_eq!(ui.submitted_focus, focus);
+                assert_eq!(ui.motion.delay(ms(t)), None);
+                send(ui, t + 1, change());
+                assert!(!submit(ui, t + 1)?);
+            }
+            Ok(())
+        };
+
+        assert_eq!(ui.state.presentation().form, Form::Compact);
+        cycle(&mut ui, 2)?;
+        observe(&mut ui, 10, request, quota(74));
+        send(&mut ui, 11, Event::Command(Command::Open));
+        ui.set_keyboard_cues(true);
+        cycle(&mut ui, 11)?;
+        assert_eq!(ui.submitted_focus, Some(Command::Account));
+        send(&mut ui, 20, Event::Command(Command::Account));
+        cycle(&mut ui, 20)?;
+        assert_eq!(ui.state.page, crate::app::Page::Account);
+        Ok(())
     })
 }
 

@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use super::backdrop::Glass;
+use super::backdrop::{Glass, Material};
 use super::layout::{Box2, Ink, Paint, Symbol};
 use super::text::{Label, Unit};
 use super::{Frame, Layout, Motion, Theme};
@@ -201,7 +201,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn glass(&self, form: Glass, bounds: Box2, radius: f32) -> Result<ID2D1LinearGradientBrush> {
+    fn live_tint(&self, form: Glass, bounds: Box2, radius: f32) {
         // Black source-over bands follow the rounded clip. Each stop describes
         // the accumulated opacity, so only the rim reveals appreciable color.
         let (mut opacity, stops) = match form {
@@ -236,7 +236,9 @@ impl<'a> Canvas<'a> {
             self.fill(bounds.inset(inset), radius - inset, 0, alpha);
             opacity = target;
         }
+    }
 
+    fn reflections(&self, bounds: Box2) -> Result<ID2D1LinearGradientBrush> {
         let reflections = [
             (0.0, 0.10),
             (0.07, 0.28),
@@ -300,7 +302,7 @@ impl<'a> Canvas<'a> {
 
     pub(super) fn paint(&mut self, frame: &Frame<'_>) -> Result<()> {
         let theme = self.theme;
-        let glass = theme.glass.is_some() && !theme.contrast;
+        let glass = theme.material != Material::Opaque && !theme.contrast;
         // Match the physical Composition clip, including during a resize. Center
         // the stroke on its boundary: only the inner 1 DIP is visible. This lets
         // the clip antialias the outer edge once instead of multiplying coverage.
@@ -320,8 +322,13 @@ impl<'a> Canvas<'a> {
                 self.dc.Clear(Some(&color(theme.base, 1.0)));
                 self.dc
                     .DrawRoundedRectangle(&rim, self.solid(theme.text, 1.0), 2.0, None);
-            } else if let Some(form) = theme.glass {
-                let edge = self.glass(form, bounds, radius)?;
+            } else if glass {
+                if let Material::Live(form) = theme.material {
+                    self.live_tint(form, bounds, radius);
+                } else {
+                    self.dc.Clear(Some(&color(theme.base, 1.0)));
+                }
+                let edge = self.reflections(bounds)?;
                 self.dc.DrawRoundedRectangle(&rim, &edge, 2.0, None);
             } else {
                 self.dc.Clear(Some(&color(theme.base, 1.0)));
@@ -370,7 +377,9 @@ impl<'a> Canvas<'a> {
         // Only a form fade needs a separate pass. Replacing the tint inside
         // a source-over layer would hide the backdrop until the fade ends.
         let fading = opacity < 1.0;
-        if glass && fading {
+        let separate_tint =
+            fading && !theme.contrast && matches!(theme.material, Material::Live(_));
+        if separate_tint {
             elements(self.dc, layout, frame.motion, |b, paint| {
                 self.glass_control(paint, b, frame.motion, opacity)
             })?;
@@ -414,8 +423,8 @@ impl<'a> Canvas<'a> {
                     self.track(b, meter.percent, *stale, frame.motion.fraction(meter))?
                 }
                 Paint::Collapse | Paint::Period(_) | Paint::Selector if glass => {
-                    if !fading {
-                        self.glass_control(paint, b, frame.motion, opacity)?;
+                    if !separate_tint {
+                        self.glass_control(paint, b, frame.motion, 1.0)?;
                     }
                 }
                 Paint::Collapse | Paint::Period(_) | Paint::Action { selected: true } => {

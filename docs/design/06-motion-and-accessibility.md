@@ -55,7 +55,7 @@ If an action disappears, restore the first visible header control before handlin
 
 Recompute pixels, hit regions and screen bounds together after a monitor change. Apply [Windows text scaling](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/accessible-text-requirements) separately from DPI. Remeasure labels, wrap supporting text and grow inward before clipping values. Verify keyboard access at 200% text size and across monitors at 100%, 150% and 200% display scale.
 
-Use the [Black surface](01-foundations.md) throughout. Where native backdrop support and Windows transparency settings permit, add restrained glass at the perimeter, period selector and Collapse disc. Keep the surface opaque when the effect is unavailable. The same geometry, controls and focus order apply throughout.
+Follow the [Transparency preference](01-foundations.md#glass-at-the-perimeter) independently of Animations and Widget scale. Local highlights and opaque Black both block the background completely. Keep the same geometry, controls and focus order when the material changes.
 
 In [Windows high contrast](https://learn.microsoft.com/en-us/windows/apps/design/accessibility/high-contrast-themes) use system window and text colors plus the highlight and highlight-text pair for selection. Remove glow and blur. Preserve selection outlines, percentages and status words. Check Compact and Expanded against bright and dark backgrounds, aiming for at least 4.5:1 for text and 3:1 for essential graphics and focus indicators.
 

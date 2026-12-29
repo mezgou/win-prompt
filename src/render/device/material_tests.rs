@@ -8,7 +8,7 @@ use crate::app::view::{Sample, View};
 use crate::app::{AppState, Command, Event};
 use crate::domain::period::Period;
 use crate::platform::dispatcher::Dispatcher;
-use crate::render::backdrop::Glass;
+use crate::render::backdrop::{Glass, Material};
 use crate::render::layout::Paint;
 use crate::render::{Layout, Motion, Text};
 
@@ -39,7 +39,9 @@ fn synthetic_tint_retains_black_body_and_opaque_fallback() -> Result<()> {
             let black = sample_alpha(&device, &frame, &theme)?;
             assert_eq!(black, [255; 3]);
 
-            theme.glass = Some(form);
+            theme.material = Material::Local;
+            assert_eq!(sample_alpha(&device, &frame, &theme)?, black);
+            theme.material = Material::Live(form);
             let profile = sample_alpha(&device, &frame, &theme)?;
             eprintln!("{form:?} {scale}: {profile:?}");
             let (rim, center) = match form {
@@ -51,7 +53,7 @@ fn synthetic_tint_retains_black_body_and_opaque_fallback() -> Result<()> {
             assert!(profile[2].abs_diff(center) <= 2);
 
             let mut contrast = Theme::resolve(true);
-            contrast.glass = Some(form);
+            contrast.material = Material::Live(form);
             assert_eq!(sample_alpha(&device, &frame, &contrast)?, [255; 3]);
         }
     }
@@ -134,7 +136,7 @@ fn luminance(rgb: [u8; 3]) -> f32 {
 }
 
 #[test]
-fn local_glass_transmits_hue_without_tinting_ink_or_losing_contrast() -> Result<()> {
+fn only_live_glass_transmits_hue_and_both_treatments_preserve_contrast() -> Result<()> {
     let _dispatcher = Dispatcher::new()?;
     let (_gpu, device) = graphics()?;
     let mut state = AppState::new(Some(Sample::Standard), false);
@@ -157,9 +159,9 @@ fn local_glass_transmits_hue_without_tinting_ink_or_losing_contrast() -> Result<
     let mut theme = Theme::resolve(false);
     let opaque = draw(&layout, &motion, None, &theme)?;
     let mut contrast = Theme::resolve(true);
-    contrast.glass = Some(Glass::Expanded);
+    contrast.material = Material::Live(Glass::Expanded);
     let system = draw(&layout, &motion, None, &contrast)?;
-    theme.glass = Some(Glass::Expanded);
+    theme.material = Material::Live(Glass::Expanded);
     let ink = draw(&layout, &motion, Some(Command::Collapse), &theme)?;
 
     // Sample the identical material beneath actual DirectWrite glyphs, the
@@ -185,11 +187,35 @@ fn local_glass_transmits_hue_without_tinting_ink_or_losing_contrast() -> Result<
     }
     assert!(face.at(92, 570)[0] > face.at(308, 570)[0] + 16);
 
+    // On a local surface even the antialiased edges must cover black. The
+    // raised faces still stand out from the track and match each other.
+    let local = Theme {
+        material: Material::Local,
+        ..theme
+    };
+    let local_ink = draw(&layout, &motion, Some(Command::Collapse), &local)?;
+    let local_face = draw(&clear, &motion, None, &local)?;
+    assert!(local_ink.pixels.iter().all(|pixel| pixel[3] == 255));
+    assert_eq!(local_face.at(376, 506), [0, 0, 0, 255]);
+    assert!(local_face.at(92, 570)[0] > local_face.at(308, 570)[0] + 16);
+
+    // At 87% opacity the track beneath the thumb contributes up to two
+    // levels per channel. The disc sits directly on the black base.
+    let thumb = local_face.at(92, 570);
+    let disc = local_face.at(676, 76);
+    assert_eq!(disc[..3], face.at(676, 76)[..3]);
+    for (&base, &raised) in disc[..3].iter().zip(&thumb[..3]) {
+        assert!(raised >= base && raised - base <= 2);
+    }
+    assert_ne!(local_ink.at(92, 570), opaque.at(92, 570));
+
     let secondary = [184, 187, 197];
-    check_ink(&ink, &face, 58..270, 538..602, [255; 3], 4.5);
-    check_ink(&ink, &face, 270..694, 538..602, secondary, 4.5);
-    check_ink(&ink, &face, 660..692, 60..92, [255; 3], 3.0);
-    check_ink(&ink, &face, 634..718, 34..118, [197, 220, 255], 3.0);
+    for (ink, face) in [(&ink, &face), (&local_ink, &local_face)] {
+        check_ink(ink, face, 58..270, 538..602, [255; 3], 4.5);
+        check_ink(ink, face, 270..694, 538..602, secondary, 4.5);
+        check_ink(ink, face, 660..692, 60..92, [255; 3], 3.0);
+        check_ink(ink, face, 634..718, 34..118, [197, 220, 255], 3.0);
+    }
 
     // At 20 ms on the return from This month the left arc crosses 7 days.
     // Hold the pointer there through a keyboard change, including mid-press.
@@ -206,9 +232,11 @@ fn local_glass_transmits_hue_without_tinting_ink_or_losing_contrast() -> Result<
         slide.sample(ms(0), None, hover, pressed);
         slide.select(ms(0), &month, &layout);
         slide.sample(ms(20), Some(ms(5)), hover, pressed);
-        let moving = draw(&layout, &slide, None, &theme)?;
-        let behind = draw(&clear, &slide, None, &theme)?;
-        check_ink(&moving, &behind, 270..482, 538..602, color, 4.5);
+        for material in [&theme, &local] {
+            let moving = draw(&layout, &slide, None, material)?;
+            let behind = draw(&clear, &slide, None, material)?;
+            check_ink(&moving, &behind, 270..482, 538..602, color, 4.5);
+        }
     }
     Ok(())
 }
@@ -257,7 +285,11 @@ fn fading_controls_reveal_the_backdrop_without_fading_the_body() -> Result<()> {
     state.update(Event::Command(Command::Open), &[]);
     let expanded = Layout::measure(&View::new(&state), &mut text)?;
     let mut theme = Theme::resolve(false);
-    theme.glass = Some(Glass::Expanded);
+    theme.material = Material::Live(Glass::Expanded);
+    let local = Theme {
+        material: Material::Local,
+        ..theme
+    };
     let mut motion = Motion::default();
     motion.change_form(Duration::ZERO, compact, &expanded, true, (false, false));
     let ms = Duration::from_millis;
@@ -275,6 +307,8 @@ fn fading_controls_reveal_the_backdrop_without_fading_the_body() -> Result<()> {
         assert!(image.at(188, 253)[3] >= 250);
         assert!(range.contains(&image.at(46, 285)[3]), "{time} ms");
         assert!(range.contains(&image.at(338, 38)[3]), "{time} ms");
+        let fallback = Bitmap::draw(&device, &frame, &local)?;
+        assert!(fallback.pixels.iter().all(|pixel| pixel[3] == 255));
     }
     assert!(motion.delay(ms(220)).is_none());
     Ok(())

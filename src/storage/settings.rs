@@ -5,12 +5,13 @@ use serde_json::value::RawValue;
 
 use crate::app::preferences::ReadError;
 use crate::app::presentation::Anchor;
-use crate::app::{AnimationMode, Binding, Preferences, WidgetScale};
+use crate::app::{Binding, EffectMode, Preferences, WidgetScale};
 use crate::domain::period::Period;
 
 const V1: u32 = 1;
 const V2: u32 = 2;
 const V3: u32 = 3;
+const V4: u32 = 4;
 
 #[derive(Deserialize)]
 struct Header<'a> {
@@ -45,6 +46,12 @@ struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     animations: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "read_override",
+        skip_serializing_if = "Option::is_none"
+    )]
+    transparency: Option<bool>,
     #[serde(
         default,
         deserialize_with = "read_override",
@@ -120,7 +127,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     }
 
     let header: Header<'_> = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
-    if header.version > V3 {
+    if header.version > V4 {
         return Err(ReadError::Newer);
     }
 
@@ -129,19 +136,18 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     }
 
     let stored: Settings = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
-    if !stored.valid()
-        || !matches!(
-            (stored.version, stored.animations, stored.widget_scale),
-            (V1, None, None) | (V2, Some(_), None) | (V3, _, _)
-        )
-    {
+    let compatible = matches!(
+        (
+            stored.version,
+            stored.transparency,
+            stored.widget_scale,
+            stored.animations
+        ),
+        (V1, None, None, None) | (V2, None, None, Some(_)) | (V3, None, _, _) | (V4, Some(_), _, _)
+    );
+    if !stored.valid() || !compatible {
         return Err(ReadError::Invalid);
     }
-    let animations = match stored.animations {
-        None => AnimationMode::System,
-        Some(true) => AnimationMode::On,
-        Some(false) => AnimationMode::Off,
-    };
     // An unsupported percentage affects only size. Never clamp to a nearby
     // choice or rewrite an otherwise valid profile just because it was read.
     let widget_scale = WidgetScale::ALL
@@ -152,7 +158,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     Ok(Preferences {
         tray_only: stored.tray_only,
         quiet: stored.quiet,
-        animations,
+        animations: EffectMode::from_override(stored.animations),
+        transparency: EffectMode::from_override(stored.transparency),
         widget_scale,
         locked: stored.locked,
         anchor: Anchor {
@@ -179,22 +186,21 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
 }
 
 pub(crate) fn encode(prefs: &Preferences) -> Option<Vec<u8>> {
-    // Returning to 100% restores the original V1 or V2 representation.
-    let animations = match prefs.animations {
-        AnimationMode::System => None,
-        AnimationMode::On => Some(true),
-        AnimationMode::Off => Some(false),
-    };
+    // Write the oldest format that preserves all explicit choices.
+    let animations = prefs.animations.as_override();
+    let transparency = prefs.transparency.as_override();
     let widget_scale =
         (prefs.widget_scale != WidgetScale::default()).then_some(prefs.widget_scale as i64);
-    let version = match (widget_scale, animations) {
-        (Some(_), _) => V3,
-        (None, Some(_)) => V2,
-        (None, None) => V1,
+    let version = match (transparency, widget_scale, animations) {
+        (Some(_), _, _) => V4,
+        (None, Some(_), _) => V3,
+        (None, None, Some(_)) => V2,
+        (None, None, None) => V1,
     };
     let stored = Settings {
         version,
         animations,
+        transparency,
         widget_scale,
         tray_only: prefs.tray_only,
         quiet: prefs.quiet,
@@ -247,10 +253,10 @@ mod tests {
             "history": vec![3; 32], "history_paused": true, "pending_cleanup": false
         });
         let mut prefs = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
-        assert_eq!(prefs.animations, AnimationMode::System);
+        assert_eq!(prefs.animations, EffectMode::System);
         assert_eq!(prefs.animations, Preferences::default().animations);
 
-        for (mode, enabled) in [(AnimationMode::On, true), (AnimationMode::Off, false)] {
+        for (mode, enabled) in [(EffectMode::On, true), (EffectMode::Off, false)] {
             prefs.animations = mode;
             let bytes = encode(&prefs).unwrap();
             let mut expected = legacy.clone();
@@ -263,7 +269,7 @@ mod tests {
             assert_eq!(decode(&bytes).unwrap(), prefs);
         }
 
-        prefs.animations = AnimationMode::System;
+        prefs.animations = EffectMode::System;
         let restored = encode(&prefs).unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&restored).unwrap(),
@@ -273,7 +279,7 @@ mod tests {
 
     #[test]
     fn widget_scale_round_trips_and_restores_the_original_settings_format() {
-        for animations in [AnimationMode::System, AnimationMode::On, AnimationMode::Off] {
+        for animations in [EffectMode::System, EffectMode::On, EffectMode::Off] {
             let mut prefs = Preferences {
                 animations,
                 locked: true,
@@ -298,6 +304,61 @@ mod tests {
                     assert_eq!(fields["widget_scale"], scale as u8);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn transparency_preserves_every_older_format_and_both_permissions() {
+        use EffectMode::{Off, On, System};
+
+        for animations in [System, On, Off] {
+            for widget_scale in WidgetScale::ALL {
+                let mut prefs = Preferences {
+                    animations,
+                    widget_scale,
+                    history_paused: true,
+                    ..consented()
+                };
+                let original = encode(&prefs).unwrap();
+                assert_eq!(decode(&original).unwrap().transparency, System);
+                for (choice, enabled) in [(On, true), (Off, false)] {
+                    prefs.transparency = choice;
+                    let saved = encode(&prefs).unwrap();
+                    let mut expected: serde_json::Value =
+                        serde_json::from_slice(&original).unwrap();
+                    expected["version"] = json!(4);
+                    expected["transparency"] = json!(enabled);
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),
+                        expected
+                    );
+                    prefs = decode(&saved).unwrap();
+                    assert_eq!(prefs.transparency, choice);
+                }
+                prefs.transparency = System;
+                assert_eq!(encode(&prefs).unwrap(), original);
+            }
+        }
+    }
+
+    #[test]
+    fn only_v4_accepts_a_boolean_transparency_override() {
+        let bytes = encode(&consented()).unwrap();
+        let mut fields: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let read = |fields: &serde_json::Value| decode(&serde_json::to_vec(fields).unwrap());
+        fields["version"] = json!(4);
+        assert_eq!(read(&fields), Err(ReadError::Invalid));
+        for invalid in [json!(null), json!("off"), json!(0)] {
+            fields["transparency"] = invalid;
+            assert_eq!(read(&fields), Err(ReadError::Invalid));
+        }
+        fields["transparency"] = json!(true);
+        for version in [1, 2, 3] {
+            fields["version"] = json!(version);
+            if version == 2 {
+                fields["animations"] = json!(false);
+            }
+            assert_eq!(read(&fields), Err(ReadError::Invalid));
         }
     }
 
@@ -362,7 +423,8 @@ mod tests {
                 let prefs = Preferences {
                     tray_only: true,
                     quiet: true,
-                    animations: AnimationMode::System,
+                    animations: EffectMode::System,
+                    transparency: EffectMode::System,
                     widget_scale: WidgetScale::default(),
                     locked: true,
                     anchor: Anchor {
@@ -418,7 +480,7 @@ mod tests {
             Err(ReadError::Invalid)
         );
         assert_eq!(
-            decode(br#"{"version":4,"new_field":1}"#),
+            decode(br#"{"version":5,"new_field":1}"#),
             Err(ReadError::Newer)
         );
         assert_eq!(
@@ -460,10 +522,10 @@ mod tests {
 
     #[test]
     fn only_a_named_version_can_identify_a_newer_document() {
-        assert_eq!(decode(b"[4]"), Err(ReadError::Invalid));
-        assert_eq!(decode(b"[4,null,null,null]"), Err(ReadError::Invalid));
+        assert_eq!(decode(b"[5]"), Err(ReadError::Invalid));
+        assert_eq!(decode(b"[5,null,null,null]"), Err(ReadError::Invalid));
         assert_eq!(
-            decode(br#"{"version":4,"anchor":[],"account":false}"#),
+            decode(br#"{"version":5,"anchor":[],"account":false}"#),
             Err(ReadError::Newer)
         );
     }

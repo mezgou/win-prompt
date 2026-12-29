@@ -41,7 +41,7 @@ fn moving_clip_keeps_the_larger_surface_until_the_transition_finishes() -> Resul
             motion: &motion,
             focus: None,
         };
-        device.present(&frame, &Theme::resolve(false))?;
+        device.present(&frame, false, EffectMode::System)?;
         let clip = device.clip.Size()?;
         assert_eq!((clip.X as i32, clip.Y as i32), size);
         assert_eq!(device.clip.CornerRadius()?.Y, shape.radius);
@@ -75,7 +75,7 @@ fn release_cached_images_on_device_recreation() -> Result<()> {
                 motion: &Default::default(),
                 focus: None,
             };
-            device.present(&frame, &Theme::resolve(false))?;
+            device.present(&frame, false, EffectMode::System)?;
         }
     }
 
