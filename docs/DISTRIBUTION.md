@@ -35,11 +35,15 @@ Keep `%LOCALAPPDATA%\WinPrompt` private. It holds `settings.json` with saved per
 
 **Update or roll back.** Choose **Exit WinPrompt** in the tray. Keep the previous verified package. Replace the whole package at the same path and restart. Startup and private files stay in place. Prices can change. If an older build rejects newer settings or an index, return to the compatible build without resetting or clearing data. The protected key depends on the original file and directory identities. A profile copy may be unusable.
 
-**Before upgrading from 0.3.1**, check that the original session files you need are still available. Your settings and permissions carry over. If history uses a decoder 2 index, 1.0.0 shows **History unavailable** and sets the old index aside when possible. The isolated copy still expires under the 35-day retention policy.
+**From 1.0.0 to 1.1.0.** Your settings, permissions and history index carry over without a rebuild. **Animations** and **Transparency** follow Windows by default. **Widget scale** starts at **100%**. Change them independently in the WinPrompt menu.
+
+**Before returning to 1.0.0**, set **Transparency → System**, **Widget scale → 100%** and **Animations → System** in 1.1.0. Wait for the settings to save and resolve any warning before exiting. This restores the settings format that 1.0.0 can read. If you already rolled back with an override saved, 1.0.0 leaves the file intact with both data sources off. Reopen 1.1.0 to restore the defaults. Do not reset the file.
+
+**Before upgrading from 0.3.1**, check that the original session files you need are still available. Your settings and permissions carry over. If history uses a decoder 2 index, both 1.0.0 and 1.1.0 show **History unavailable** and set the old index aside when possible. The isolated copy still expires under the 35-day retention policy.
 
 Choose **Rebuild index…** and check the folder. **Clear and rebuild index** replaces the old index and key. Only available records within the retention window can be counted again. Totals can fall because decoder 3 rejects malformed records that older builds could count.
 
-**Rolling back after a rebuild.** A decoder 2 build cannot read the new index. Return to 1.0.0 to resume. If you must count on the older build, choose **Disable and clear local history…** in 1.0.0, confirm **Disable and clear** and wait for cleanup. Then roll back and enable history again. The old counting error can return.
+**Returning to 0.3.1 after a rebuild.** A decoder 2 build cannot read the new index. Return to the compatible build to resume. If you must count on the older build, first restore the three defaults above if using 1.1.0. In 1.0.0 or 1.1.0 choose **Disable and clear local history…**, confirm **Disable and clear** and wait for cleanup. Then roll back and enable history again. The old counting error can return.
 
 **Before moving or uninstalling**, turn off **Start with Windows** in the old copy and verify it is off. A new path cannot take over the old command. If already moved, restore the trusted copy at the original path to disable startup. For a Windows-disabled, blocked, occupied or unreadable entry use **Recheck startup**. A stale entry can remain. Leave it and Windows policy alone.
 
