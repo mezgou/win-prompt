@@ -239,21 +239,34 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn reflections(&self, bounds: Box2) -> Result<ID2D1LinearGradientBrush> {
+    fn reflections(
+        &self,
+        bounds: Box2,
+        radius: f32,
+        glass: bool,
+    ) -> Result<ID2D1LinearGradientBrush> {
+        // Project onto a 45° axis even on a wide capsule. Along that axis
+        // the top-left curve runs from x + y ≈ 0.59r to r at either tangent.
+        // Fade to zero there and mirror a softer glint at the opposite corner.
+        let span = bounds.w + bounds.h;
+        let axis = Box2::new(bounds.x, bounds.y, span * 0.5, span * 0.5);
+        let arc = radius / span;
+        let peak = if glass { 0.16 } else { 0.12 };
         let reflections = [
-            (0.0, 0.10),
-            (0.07, 0.28),
-            (0.19, 0.10),
-            (0.50, 0.06),
-            (0.81, 0.10),
-            (0.93, 0.25),
-            (1.0, 0.10),
+            (0.0, peak),
+            (0.60 * arc, peak),
+            (0.80 * arc, 0.35 * peak),
+            (arc, 0.0),
+            (1.0 - arc, 0.0),
+            (1.0 - 0.80 * arc, 0.28 * peak),
+            (1.0 - 0.60 * arc, 0.80 * peak),
+            (1.0, 0.80 * peak),
         ]
         .map(|(position, alpha)| D2D1_GRADIENT_STOP {
             position,
             color: color(0xffffff, alpha),
         });
-        self.gradient_brush(bounds, &reflections)
+        self.gradient_brush(axis, &reflections)
     }
 
     // Keep device brushes out of retained DirectWrite layouts. Both sides
@@ -323,27 +336,13 @@ impl<'a> Canvas<'a> {
                 self.dc.Clear(Some(&color(theme.base, 1.0)));
                 self.dc
                     .DrawRoundedRectangle(&rim, self.solid(theme.text, 1.0), 2.0, None);
-            } else if glass {
+            } else {
                 if let Material::Live(form) = theme.material {
                     self.live_tint(form, bounds, radius);
                 } else {
                     self.dc.Clear(Some(&color(theme.base, 1.0)));
                 }
-                let edge = self.reflections(bounds)?;
-                self.dc.DrawRoundedRectangle(&rim, &edge, 2.0, None);
-            } else {
-                self.dc.Clear(Some(&color(theme.base, 1.0)));
-                let edge = self.gradient(
-                    bounds,
-                    [
-                        (0.0, 0x232326),
-                        (0.13, 0x49494b),
-                        (0.45, 0x17171a),
-                        (0.75, 0x232326),
-                        (0.9, 0x49494b),
-                        (1.0, 0x232326),
-                    ],
-                )?;
+                let edge = self.reflections(bounds, radius, glass)?;
                 self.dc.DrawRoundedRectangle(&rim, &edge, 2.0, None);
             }
         }

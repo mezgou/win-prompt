@@ -87,6 +87,29 @@ fn effect_submenus_check_independent_choices_even_without_a_renderer() {
 }
 
 #[test]
+fn compact_api_check_mark_changes_without_enabling_either_source() {
+    let mut state = failed(Preferences::default());
+    for enabled in [false, true] {
+        let items = Ui::items(&state);
+        let choices: Vec<_> = items
+            .iter()
+            .flat_map(MenuItem::actions)
+            .filter(|item| item.0 == Command::CompactApi)
+            .copied()
+            .collect();
+        assert_eq!(
+            choices,
+            [(Command::CompactApi, "Show API in Compact", enabled)]
+        );
+        assert_eq!(View::new(&state).compact_api, enabled);
+        assert_eq!(state.prefs.account, None);
+        assert_eq!(state.prefs.history, None);
+        choose(&mut state, Command::CompactApi);
+    }
+    assert_eq!(state.prefs, Preferences::default());
+}
+
+#[test]
 fn widget_scale_submenu_has_one_check_and_can_reset_without_a_renderer() {
     use crate::app::WidgetScale;
 

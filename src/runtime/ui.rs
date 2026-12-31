@@ -19,11 +19,19 @@ use crate::domain::account::Failure;
 use crate::platform::Display;
 use crate::platform::desktop::DesktopObserver;
 use crate::platform::local::Directory;
-use crate::platform::placement::{Drag, Monitor};
+use crate::platform::placement::{ClickArea, Drag, Monitor};
 use crate::platform::session::Session;
 use crate::platform::shell::{MenuItem, Tray};
 use crate::platform::window::{self, DESKTOP, Host, Key, Pointer};
 use crate::render::{Frame, Layout, Motion, Renderer, Text};
+
+// Do not light up the Collapse button or count a release on it as a click
+// when the press actually started on a read-only part of the summary.
+#[derive(Clone, Copy)]
+enum Press {
+    Button(Command),
+    Background(ClickArea),
+}
 
 // Drop order is ownership order. Release hooks, graphics and tray before HWNDs.
 pub(super) struct Ui {
@@ -47,7 +55,7 @@ pub(super) struct Ui {
     next_label: Option<i64>,
     drag: Option<Drag>,
     hover: Option<Command>,
-    pressed: Option<Command>,
+    pressed: Option<Press>,
     keyboard_cues: bool,
     paint: bool,
     scrolled: bool,
@@ -263,6 +271,7 @@ impl Ui {
         let animations = self.state.prefs.animations;
         let transparency = self.state.prefs.transparency;
         let widget_scale = self.state.prefs.widget_scale;
+        let compact_api = self.state.prefs.compact_api;
         let owner = self.state.connection.account.generation();
         let had_usage = self.state.history.latest.is_some();
         let previous = self.state.persistence.warning();
@@ -275,9 +284,11 @@ impl Ui {
         self.refresh_view |= clock.now.unix < self.state.clock.now.unix
             || self.next_label.is_some_and(|at| clock.now.unix >= at);
         let effect = self.state.update_at(event, &self.layout.tabs, clock);
-        if widget_scale != self.state.prefs.widget_scale {
+        if widget_scale != self.state.prefs.widget_scale
+            || compact_api != self.state.prefs.compact_api
+        {
             // A reload can also change the form. Never interpolate geometry
-            // measured at different scales or leave a failed layout hidden.
+            // measured with different settings or leave a failed layout hidden.
             self.motion = Motion::default();
             self.available = (0.0, 0.0);
             self.retry();
@@ -360,8 +371,12 @@ impl Ui {
             // A preference alone need not change the view. Retire every wake
             // and keep the final pointer fill even if motion resumes immediately.
             self.scrolled |= self.motion.moving();
-            self.motion
-                .sample(self.state.clock.now.elapsed, None, self.hover, self.pressed);
+            self.motion.sample(
+                self.state.clock.now.elapsed,
+                None,
+                self.hover,
+                self.pressed_button(),
+            );
             self.paint = true;
         }
     }
@@ -679,6 +694,7 @@ impl Ui {
             Action((Hybrid, "Hybrid", !prefs.tray_only)),
             Action((TrayOnly, "Tray only", prefs.tray_only)),
             Action((Quiet, "Quiet mode", prefs.quiet)),
+            Action((CompactApi, "Show API in Compact", prefs.compact_api)),
             effect_menu("&Animations", prefs.animations, Animations),
             effect_menu("&Transparency", prefs.transparency, Transparency),
             Submenu(
@@ -837,10 +853,23 @@ impl Ui {
         true
     }
 
+    fn pressed_button(&self) -> Option<Command> {
+        match self.pressed {
+            Some(Press::Button(command)) => Some(command),
+            _ => None,
+        }
+    }
+
     fn pointer(&mut self, action: Pointer, point: POINT) {
         let scale = self.scale();
         let local = (point.x - self.bounds.left, point.y - self.bounds.top);
         let hit = self.layout.hit(local, scale).and_then(|t| t.command);
+        let background = matches!(action, Pointer::Down | Pointer::Up)
+            && hit.is_none()
+            && self.view.as_ref().is_some_and(|view| {
+                view.form == Form::Expanded && view.page == crate::app::Page::Summary
+            })
+            && self.layout.contains_pixel(local, scale);
 
         match action {
             Pointer::Down => {
@@ -850,12 +879,25 @@ impl Ui {
                     self.dispatch(Event::Hold(true));
                     self.drag = Some(Drag::begin(point, self.bounds, &self.monitor));
                 }
-                self.pressed = hit;
+                self.pressed = if background {
+                    let area = self
+                        .drag
+                        .as_ref()
+                        .map_or_else(|| ClickArea::new(point, &self.monitor), |drag| drag.click);
+                    Some(Press::Background(area))
+                } else {
+                    hit.map(Press::Button)
+                };
                 self.hover(hit);
                 self.paint = true;
                 self.host.capture(true);
             }
-            Pointer::Move { .. } => {
+            Pointer::Move { left_down } => {
+                if let Some(Press::Background(area)) = self.pressed
+                    && (!left_down || !area.contains(point))
+                {
+                    self.pressed = None;
+                }
                 self.hover(hit);
                 let previous = self.monitor.bounds;
                 if self.update_drag(point) && self.monitor.bounds != previous {
@@ -883,7 +925,13 @@ impl Ui {
                     self.drawing_error();
                     return;
                 }
-                let pressed = self.pressed;
+                let command = match self.pressed {
+                    Some(Press::Button(button)) if hit == Some(button) => Some(button),
+                    Some(Press::Background(area)) if background && area.contains(point) => {
+                        Some(Command::Collapse)
+                    }
+                    _ => None,
+                };
                 self.dispatch(Event::Hold(false));
                 if moved {
                     // Suppression must still be able to cancel the preview.
@@ -897,9 +945,7 @@ impl Ui {
                 self.cancel();
                 if let Some(anchor) = anchor {
                     self.dispatch(Event::Moved(anchor));
-                } else if let Some(command) = hit
-                    && pressed == Some(command)
-                {
+                } else if let Some(command) = command {
                     self.set_keyboard_cues(false);
                     self.dispatch(Event::Command(command));
                 }
@@ -974,11 +1020,12 @@ impl Ui {
                     self.paint = true;
                 }
             }
-            self.pressed = if same {
-                visible_command(&next, self.pressed)
-            } else {
-                None
-            };
+            self.pressed = self.pressed.filter(|press| {
+                same && match *press {
+                    Press::Button(button) => visible_command(&next, Some(button)).is_some(),
+                    Press::Background(_) => !area_changed,
+                }
+            });
 
             let now = elapsed();
             let expanding = view.form == Form::Expanded;
@@ -1073,7 +1120,8 @@ impl Ui {
         let due = self.motion.delay(now) == Some(Duration::ZERO);
         if self.paint || due {
             let interval = self.animation_interval();
-            self.motion.sample(now, interval, self.hover, self.pressed);
+            self.motion
+                .sample(now, interval, self.hover, self.pressed_button());
         }
 
         let shape = self.motion.shape(layout);

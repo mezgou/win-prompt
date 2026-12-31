@@ -77,6 +77,7 @@ impl WidgetScale {
 pub(crate) struct Preferences {
     pub(crate) tray_only: bool,
     pub(crate) quiet: bool,
+    pub(crate) compact_api: bool,
     pub(crate) animations: EffectMode,
     pub(crate) transparency: EffectMode,
     pub(crate) widget_scale: WidgetScale,
@@ -119,6 +120,7 @@ pub(crate) enum Command {
     Hybrid,
     TrayOnly,
     Quiet,
+    CompactApi,
     Animations(EffectMode),
     Transparency(EffectMode),
     Scale(WidgetScale),
@@ -468,6 +470,7 @@ impl AppState {
                     self.prefs.tray_only = command == TrayOnly;
                 }
             }
+            Event::Command(CompactApi) => self.prefs.compact_api = !self.prefs.compact_api,
             Event::Command(Animations(mode)) => self.prefs.animations = mode,
             Event::Command(Transparency(mode)) => self.prefs.transparency = mode,
             Event::Command(Scale(scale)) => self.prefs.widget_scale = scale,

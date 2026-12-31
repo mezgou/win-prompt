@@ -85,10 +85,10 @@ fn groups(view: &View, text: &mut Text) -> Result<Vec<Group>> {
             });
         }
         for (index, limit) in view.limits.iter().enumerate() {
-            let x = if dual {
-                72.0 + 82.0 * index as f32
-            } else {
+            let x = if view.compact_api && !dual {
                 84.0
+            } else {
+                72.0 + 82.0 * index as f32
             };
             let value = limit
                 .remaining
@@ -99,13 +99,15 @@ fn groups(view: &View, text: &mut Text) -> Result<Vec<Group>> {
         }
     }
 
-    let estimate = match &view.usage {
-        Some(usage) if usage.partial => "Partial",
-        Some(usage) => &usage.cost,
-        None => "—",
-    };
-    let api = if dual { 242.0 } else { 192.0 };
-    groups.push(Group::new(text, api, view.period.caption(), estimate)?);
+    if view.compact_api {
+        let estimate = match &view.usage {
+            Some(usage) if usage.partial => "Partial",
+            Some(usage) => &usage.cost,
+            None => "—",
+        };
+        let api = if dual { 242.0 } else { 192.0 };
+        groups.push(Group::new(text, api, view.period.caption(), estimate)?);
+    }
     Ok(groups)
 }
 
@@ -119,9 +121,13 @@ impl Layout {
     ) -> Result<()> {
         let scale = text.scale();
         let mut groups = groups(view, text)?;
-        self.width = work
-            .0
-            .min(if view.limits.len() == 2 { 368.0 } else { 336.0 });
+        let width = match (view.compact_api, view.limits.len() == 2) {
+            (false, false) => 200.0,
+            (false, true) => 272.0,
+            (true, false) => 336.0,
+            (true, true) => 368.0,
+        };
+        self.width = work.0.min(width);
         self.height = (35.0 * scale + 24.0).max(60.0).min(work.1);
 
         let end = groups.iter().fold(0.0_f32, |next, group| {
@@ -217,15 +223,18 @@ impl Layout {
         let height = (2.0 * row + 32.0).min(work.1).min(self.width);
         let pad = (height - 2.0 * row - 8.0) / 2.0;
         if pad >= 8.0 {
-            if (view.sample || view.bucket.is_some()) && groups.len() >= 3 {
-                let before_api = groups.len() - 1;
-                groups[..before_api].rotate_left(1);
+            // Separate the optional estimate before rearranging the quota groups.
+            // A limit must never be shortened to "Details" or treated as a source.
+            let count = groups.len() - usize::from(view.compact_api);
+            let (limits, estimate) = groups.split_at_mut(count);
+            if (view.sample || view.bucket.is_some()) && limits.len() >= 2 {
+                limits.rotate_left(1);
             }
             let required = |row_groups: &[Group]| {
                 let (left, right) = margins(&row_groups[0], height, row, pad);
                 left + span(row_groups) + right
             };
-            if let Some(api) = groups.last_mut()
+            if let Some(api) = estimate.first_mut()
                 && required(std::slice::from_ref(api)) > self.width
             {
                 // An amount wider than the whole row cannot be abbreviated
@@ -233,28 +242,27 @@ impl Layout {
                 api.value = text.measure("Details", Style::Button, None)?;
             }
 
-            // Keep the windows together, then trim only the descriptive
-            // identifier to the actual space beside the period and estimate.
+            // Keep the windows together and trim only the descriptive identifier.
             if let Some((_, name)) = &view.bucket
                 && !view.sample
-                && groups.len() >= 3
+                && limits.len() >= 2
+                && let Some(source) = limits.last_mut()
             {
-                let i = groups.len() - 2;
-                let space = self.width - groups[i + 1].width() - 8.0;
-                let (left, right) = margins(&groups[i], height, row, pad);
+                let space = self.width - estimate.first().map_or(0.0, |api| api.width() + 8.0);
+                let (left, right) = margins(source, height, row, pad);
                 let remaining = space - left - right;
-                if remaining < groups[i].width() {
-                    if groups[i]
+                if remaining < source.width() {
+                    if source
                         .caption
                         .as_ref()
                         .is_some_and(|c| c.width <= remaining)
                     {
-                        groups[i].value = text.measure(name, Style::Source, Some(remaining))?;
+                        source.value = text.measure(name, Style::Source, Some(remaining))?;
                     } else {
-                        groups[i].caption = None;
-                        let (left, right) = margins(&groups[i], height, row, pad);
+                        source.caption = None;
+                        let (left, right) = margins(source, height, row, pad);
                         let width = (space - left - right).max(16.0 * scale);
-                        groups[i].value = text.measure(name, Style::SourceCaption, Some(width))?;
+                        source.value = text.measure(name, Style::SourceCaption, Some(width))?;
                     }
                 }
             }
@@ -274,8 +282,7 @@ impl Layout {
             }
         }
 
-        // A very small work area may only fit the two source names. Keep the
-        // selected period and an explicit path to the complete observations.
+        // A very small work area may only fit an invitation to open the widget.
         let source = if view.sample {
             "Sample"
         } else if view.stale {
@@ -285,7 +292,12 @@ impl Layout {
         } else {
             "Open limits"
         };
-        let open = Group::new(text, 0.0, view.period.caption(), source)?;
+        let caption = if view.compact_api {
+            view.period.caption()
+        } else {
+            "WinPrompt"
+        };
+        let open = Group::new(text, 0.0, caption, source)?;
         if open.width() + 64.0 > self.width {
             return Err(E_BOUNDS.into());
         }

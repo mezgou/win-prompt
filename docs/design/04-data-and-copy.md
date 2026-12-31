@@ -35,7 +35,7 @@ Keep balances, caps and earned resets distinct. A balance can stand alone when n
 
 ## Usage on this PC
 
-Use `Today`, `7 days` and `This month` for the local day, today plus six previous dates and the calendar month to date. Update both measures and the capsule together. Use `API · Today`, `API · 7 days` or `API · Month`. Leave quotas unchanged.
+Use `Today`, `7 days` and `This month` for the local day, today plus six previous dates and the calendar month to date. Update both measures and the tooltip together. When **Show API in Compact** is checked, use `API · Today`, `API · 7 days` or `API · Month`. Leave quotas unchanged.
 
 | Label | Example | Details |
 | --- | --- | --- |

@@ -233,11 +233,15 @@ impl Layout {
         Ok(layout)
     }
 
-    pub(crate) fn hit(&self, point: (i32, i32), scale: f32) -> Option<&Target> {
-        // A captured button-up can arrive beyond the window region.
+    // A captured button-up can arrive beyond the window region. Empty space
+    // inside the outline is clickable on the summary, unlike the cut corners.
+    pub(crate) fn contains_pixel(&self, point: (i32, i32), scale: f32) -> bool {
         let size = pixel_size(self.width, self.height, scale);
-        let outline = Outline::new(size, self.radius * scale);
-        if !outline.contains(point.0, point.1) {
+        Outline::new(size, self.radius * scale).contains(point.0, point.1)
+    }
+
+    pub(crate) fn hit(&self, point: (i32, i32), scale: f32) -> Option<&Target> {
+        if !self.contains_pixel(point, scale) {
             return None;
         }
         self.targets.iter().find(|t| {
@@ -300,11 +304,16 @@ mod tests {
     #[test]
     fn standard_shapes_share_paint_and_hit_geometry() {
         let mut text = Text::new().unwrap();
-        for (kind, width, height) in [
-            (Sample::Standard, 368.0, 400.0),
-            (Sample::Weekly, 336.0, 336.0),
+        for (kind, compact_api, width, height) in [
+            (Sample::Standard, false, 272.0, 400.0),
+            (Sample::Weekly, false, 200.0, 336.0),
+            (Sample::Standard, true, 368.0, 400.0),
+            (Sample::Weekly, true, 336.0, 336.0),
         ] {
             let mut state = sample(kind);
+            if compact_api {
+                state.update(Event::Command(Command::CompactApi), &[]);
+            }
 
             let capsule = Layout::measure(&View::new(&state), &mut text).unwrap();
             assert_eq!((capsule.width, capsule.height), (width, 60.0));

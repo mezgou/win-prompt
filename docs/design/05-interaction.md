@@ -23,8 +23,8 @@ Treat the entire capsule as one button. Hover shows a short tooltip with the cur
 On Expanded, use the [component targets](03-components.md) consistently.
 
 - **Account** opens Account details inline. The entire provider logo is one target. Show the reported plan in a separate row in details. Show a bucket selector under **Limits** when alternatives exist. A selection updates both forms and lasts while the verified account, workspace and bucket remain available.
-- **The diagonal arrows** end the visit and collapse the widget. On a recognized desktop, keep Compact until the next external foreground context change or explicit open. In Tray only or Quiet mode, return to hidden.
-- **Today**, **7 days** and **This month** select a saved reporting period. Update both local statistics and the Compact summary immediately. Leave quota windows and reset times alone.
+- Click **the diagonal arrows**, an unused part of the summary or a read-only quota to collapse. A drag, a cancelled press or a release outside the shape never counts as a click. Inline details keep their own Back action. On a recognized desktop, keep Compact until the next external foreground context change or explicit open. In Tray only or Quiet mode, return to hidden.
+- **Today**, **7 days** and **This month** select a saved reporting period. Update both local statistics, the tooltip and any visible Compact estimate immediately. Leave quota windows and reset times alone.
 - **Tokens · This PC** and **API equivalent** open Usage details with focus on the corresponding section. Keep the selected period. Explain incomplete observations using the [data and copy rules](04-data-and-copy.md).
 
 Opening details from an automatically expanded widget starts an interactive visit. Back restores the summary and focus to the invoking control. Activating another application ends the visit, closes details and restores the current automatic presentation. A browser sign-in can continue after focus leaves. Completion updates the account without bringing the widget forward.
@@ -46,6 +46,7 @@ Primary tray activation opens the summary. Right-clicking the tray icon or eithe
 | Usage | **Enable local history** or **Disable and clear local history…**. Confirm cleanup before removing WinPrompt's local index and key. Preserve Codex files. |
 | Recovery | Offer **Reload settings…** for conflicting or inaccessible settings, **Reset unreadable settings…** for damaged or newer data, **Retry saving settings** for an unchanged destination or **Retry cleanup** for unfinished removal. |
 | Visibility | **Hybrid** and **Tray only** are mutually exclusive. **Quiet mode** is independent. |
+| Compact | **Show API in Compact** adds the API estimate beside the limits. Off by default. Local history, the hover tooltip and Expanded stay independent of this choice. |
 | Animations | **System** follows Windows and is the default. **On** enables widget motion even when Windows animations are off. **Off** makes changes immediate. |
 | Transparency | **System** follows Windows by default. **On** uses [local highlights](01-foundations.md#glass-at-the-perimeter) when live glass is unavailable. **Off** uses opaque Black. |
 | Widget scale | Choose **80%**, **90%**, **100%**, **110%** or **120%**. Select **100%** to restore the default size. |

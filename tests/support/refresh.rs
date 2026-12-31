@@ -411,7 +411,7 @@ fn animation_preferences_interrupt_only_effective_motion() -> Result<()> {
             let size = pixel_size(ui.layout.width, ui.layout.height, ui.scale());
             assert_eq!(ui.bounds, ui.monitor.place(&ui.state.prefs.anchor, size));
             let mut instant = Motion::default();
-            instant.sample(ms(t), None, ui.hover, ui.pressed);
+            instant.sample(ms(t), None, ui.hover, ui.pressed_button());
             let actual = frame(ui);
             let expected = Frame {
                 motion: &instant,

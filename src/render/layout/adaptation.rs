@@ -100,9 +100,61 @@ fn check_navigation(layout: &mut Layout, height: f32) {
 }
 
 #[test]
+fn compact_api_only_changes_the_visible_capsule() {
+    let mut text = Text::new().unwrap();
+    for kind in [Sample::Standard, Sample::Weekly, Sample::Partial] {
+        let mut state = AppState::new(Some(kind), false);
+        let limits = View::new(&state);
+        let short = Layout::measure(&limits, &mut text).unwrap();
+        let usage = limits.usage.as_ref().unwrap();
+        let value = if usage.partial {
+            "Partial"
+        } else {
+            &usage.cost
+        };
+        let amount = text.measure(value, super::Style::Button, None).unwrap();
+        let period = text
+            .measure(limits.period.caption(), super::Style::Caption, None)
+            .unwrap();
+        let contains = |layout: &Layout, label: &super::Label| {
+            layout
+                .elements
+                .iter()
+                .any(|e| matches!(&e.paint, Paint::Text(t, _) if t.layout == label.layout))
+        };
+        assert!(!contains(&short, &amount) && !contains(&short, &period));
+        assert!(
+            short
+                .elements
+                .iter()
+                .any(|e| matches!(e.paint, Paint::Symbol(Symbol::Blossom)))
+        );
+        assert_eq!(
+            short
+                .elements
+                .iter()
+                .filter(|e| matches!(e.paint, Paint::Ring(_)))
+                .count(),
+            limits.limits.len()
+        );
+        check_bounds(&short);
+
+        state.update(Event::Command(Command::CompactApi), &[]);
+        let full = View::new(&state);
+        let wide = Layout::measure(&full, &mut text).unwrap();
+        assert!(contains(&wide, &amount) && contains(&wide, &period));
+        assert!(wide.width > short.width);
+        assert_eq!(limits.description(), full.description());
+        assert_eq!(limits.tray_summary(), full.tray_summary());
+        check_bounds(&wide);
+    }
+}
+
+#[test]
 fn scaled_capsules_preserve_both_rings_and_the_open_action() {
     let mut text = Text::new().unwrap();
     let mut view = View::new(&AppState::new(Some(Sample::Full), false));
+    view.compact_api = true;
     for fallback in [false, true] {
         if fallback {
             text.use_fallback();
@@ -143,6 +195,7 @@ fn narrow_capsules_trim_only_the_source_and_keep_the_complete_selection() {
     view.sample = false;
     let name = "Northwest Engineering · Limited preview · 資料";
     view.bucket = Some((1, name.into()));
+    view.compact_api = true;
     let cost = &view.usage.as_ref().unwrap().cost;
     for fallback in [false, true] {
         if fallback {
@@ -169,6 +222,26 @@ fn narrow_capsules_trim_only_the_source_and_keep_the_complete_selection() {
             }
         }
     }
+}
+
+#[test]
+fn limits_only_reflow_keeps_the_second_ring_and_the_selected_bucket() {
+    let mut text = Text::new().unwrap();
+    let mut view = View::new(&AppState::new(Some(Sample::Full), false));
+    view.sample = false;
+    let name = "Northwest Engineering · Limited preview · 資料";
+    view.bucket = Some((1, name.into()));
+    let layout = Layout::measure_in(&view, &mut text, (320.0, 188.0), 2.25, false).unwrap();
+    assert_eq!(
+        layout
+            .elements
+            .iter()
+            .filter(|e| matches!(e.paint, Paint::Ring(_)))
+            .count(),
+        2
+    );
+    assert!(layout.targets[0].name.contains(name));
+    check_bounds(&layout);
 }
 
 #[test]

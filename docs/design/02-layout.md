@@ -6,11 +6,11 @@ The measurements describe the visible outer shape at 100% Windows text size and 
 
 | Active evidence | Expanded | Compact | Main content |
 | --- | --- | --- | --- |
-| Two timed windows | 376 × 400 | 368 × 60 | Two equal rows and two rings |
-| One timed window | 376 × 336 | 336 × 60 | One larger row and one ring |
-| Only a finite spending cap | 376 × 336 | 336 × 60 | One percentage with source units in details |
-| Only a balance or unlimited state | 376 × 336 | 336 × 60 | Amount or status and unit, no invented track |
-| No usable quota, sign-in or setup | 376 × 336 minimum | 336 × 60 | Action or status, plus independent local usage |
+| Two timed windows | 376 × 400 | 272 × 60 | Two equal rows and two rings |
+| One timed window | 376 × 336 | 200 × 60 | One larger row and one ring |
+| Only a finite spending cap | 376 × 336 | 200 × 60 | One percentage with source units in details |
+| Only a balance or unlimited state | 376 × 336 | 200 × 60 | Amount or status and unit, no invented track |
+| No usable quota, sign-in or setup | 376 × 336 minimum | 200 × 60 | Action or status, plus independent local usage |
 
 The one-window form gains a larger number, a thicker bar and more room around the reset text. Its height decreases by 64 DIP. It does not leave an empty second row. If the count is temporarily unknown during a same-account refresh, preserve the last measured form. Discard previous values on an identity change.
 
@@ -67,12 +67,13 @@ The entire capsule is a single button. Visual groups have no independent click o
 | Element | Two windows, x | One window, x |
 | --- | --- | --- |
 | Visible mark | 20 | 20 |
-| First ring and text | 72 and 100 | 84 and 112 |
+| First ring and text | 72 and 100 | 72 and 100 |
 | Second ring and text | 154 and 182 | Omitted |
-| Period and API equivalent | 242 | 192 |
-| Open icon | 332 | 300 |
+| Open icon | 236 | 164 |
 
-Keep at least 8 DIP between groups. Reserve the trailing icon and read numbers before allocating spare space. Opening from a bottom-right anchor moves the left edge by 8 DIP for two windows or 40 DIP for one. It moves the top edge up 340 or 276 DIP respectively. The bottom-right corner stays fixed.
+With **Show API in Compact**, use 368 × 60 for two windows or 336 × 60 for one. Keep both rings in place in the two-window layout. In the single-window layout move the ring and text to x = 84 and 112. Start the API group at x = 242 or 192 respectively.
+
+Keep at least 8 DIP between groups and place the open icon 36 DIP from the right edge. Reserve the trailing icon and read numbers before allocating spare space. Expansion keeps the saved corner fixed at either width.
 
 On first placement, use the primary monitor's work area and a bottom-right anchor 24 DIP from both edges. Prefer the user's saved anchor thereafter. Start snapping within 12 DIP of a work-area edge, leaving a 12 DIP inset. Release the snap beyond 20 DIP to avoid jitter. Use Windows' own drag threshold before evaluating snapping.
 
@@ -87,7 +88,7 @@ Keep the saved corner, offsets and snap distances in monitor DIP. Use the final 
 1. Measure the actual typeface, text scale, digits and labels in the available layout space.
 2. Measure `100%` in the current typeface. Shift the labels as a group first. If they still do not fit, move supporting text below the value. If a single limit's larger figure cannot fit even on its own line, use the standard two-window figure style at the full Windows text size. Never reduce a user-requested text enlargement to force the original dimensions.
 3. Put long plan or bucket names on their own line before clipping. If a name must be shortened, truncate only descriptive text and expose the full version through detail and accessibility. Preserve signs, units, decimal digits and time qualifiers.
-4. Increase width within the available work area, then grow vertically. Stack footer values when necessary. Let the period group use equal full-width rows at large scale. For Compact, drop the decorative mark, widen the capsule, then allow an extra line. Keep limits, estimate context and the open action reachable.
+4. Increase width within the available work area, then grow vertically. Stack footer values when necessary. Let the period group use equal full-width rows at large scale. For Compact, drop the decorative mark, widen the capsule, then allow an extra line. Keep limits, the optional estimate and the open action reachable.
 5. Constrain the final surface to the work area. In exceptional layouts keep Back or the header reachable and scroll the body with wheel, touch and keyboard. Ensure focus scrolls into view. Never leave targets outside the interactive shape.
 
 ---

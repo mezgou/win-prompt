@@ -382,6 +382,114 @@ fn drag_release_and_capture_loss() -> Result<()> {
 }
 
 #[test]
+#[ignore = "uses a private Windows desktop, native widget and mouse capture"]
+fn summary_background_requires_a_completed_click() -> Result<()> {
+    desktop::create(|_| {
+        let _dispatcher = Dispatcher::new()?;
+        let mut ui = Ui::new(Some(Sample::Weekly), false)?;
+        ui.display.animations = false;
+        ui.dispatch(Event::Command(Command::Open));
+        ui.present()?;
+
+        let click = |ui: &mut Ui, point| -> Result<()> {
+            send_at(ui, WM_LBUTTONDOWN, point)?;
+            send_at(ui, WM_LBUTTONUP, point)
+        };
+        let origin = (ui.bounds.left, ui.bounds.top);
+        let target = |command| {
+            let item = ui
+                .layout
+                .targets
+                .iter()
+                .find(|t| t.command == command)
+                .unwrap();
+            ui.layout
+                .visible(item.bounds)
+                .unwrap()
+                .pixels(ui.scale(), origin)
+        };
+        let meter = center(target(None));
+        let account = center(target(Some(Command::Account)));
+        let arrow = target(Some(Command::Collapse));
+        let handle = center(ui.layout.drag.pixels(ui.scale(), origin));
+        let edge = POINT {
+            x: ui.bounds.left,
+            y: meter.y,
+        };
+
+        // Moving and returning, capture loss and a release one pixel outside
+        // the widget must all consume the press without triggering Collapse.
+        send_at(&mut ui, WM_LBUTTONDOWN, meter)?;
+        assert!(ui.pressed_button().is_none());
+        send_at(
+            &mut ui,
+            WM_MOUSEMOVE,
+            POINT {
+                x: meter.x - 64,
+                ..meter
+            },
+        )?;
+        send_at(&mut ui, WM_LBUTTONUP, meter)?;
+        assert_eq!(ui.state.presentation().form, Form::Expanded);
+        send_at(&mut ui, WM_LBUTTONDOWN, meter)?;
+        ui.host.capture(false);
+        send_at(&mut ui, WM_LBUTTONUP, meter)?;
+        assert_eq!(ui.state.presentation().form, Form::Expanded);
+        send_at(&mut ui, WM_LBUTTONDOWN, edge)?;
+        send_at(
+            &mut ui,
+            WM_LBUTTONUP,
+            POINT {
+                x: edge.x - 1,
+                ..edge
+            },
+        )?;
+        assert_eq!(ui.state.presentation().form, Form::Expanded);
+
+        // The drag handle also accepts a click. Once locked it must still
+        // distinguish the arrow from the adjacent background.
+        click(&mut ui, handle)?;
+        assert_eq!(ui.state.presentation().form, Form::Compact);
+        ui.dispatch(Event::Command(Command::Lock));
+        ui.dispatch(Event::Command(Command::Open));
+        ui.present()?;
+        let inside = POINT {
+            x: arrow.left,
+            ..center(arrow)
+        };
+        let adjacent = POINT {
+            x: arrow.left - 1,
+            ..inside
+        };
+        for (down, up) in [(inside, adjacent), (adjacent, inside)] {
+            send_at(&mut ui, WM_LBUTTONDOWN, down)?;
+            send_at(&mut ui, WM_LBUTTONUP, up)?;
+            assert_eq!(ui.state.presentation().form, Form::Expanded);
+        }
+
+        click(&mut ui, account)?;
+        assert_eq!(ui.state.page, Page::Account);
+        let detail = POINT {
+            x: ui.bounds.left + 4,
+            ..center(ui.bounds)
+        };
+        click(&mut ui, detail)?;
+        assert_eq!(ui.state.page, Page::Account);
+        ui.dispatch(Event::Command(Command::Back));
+        ui.present()?;
+        click(&mut ui, meter)?;
+        assert_eq!(ui.state.presentation().form, Form::Compact);
+
+        ui.dispatch(Event::Command(Command::TrayOnly));
+        ui.dispatch(Event::Command(Command::Open));
+        ui.present()?;
+        click(&mut ui, edge)?;
+        assert_eq!(ui.state.presentation().form, Form::Hidden);
+        Ok(())
+    })
+}
+
+#[test]
 #[ignore = "uses a private Windows desktop, native widget and disposable settings"]
 fn widget_scale_resizes_details_and_survives_restart() -> Result<()> {
     desktop::create(|_| {

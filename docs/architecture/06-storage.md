@@ -19,22 +19,25 @@ No prompt text, outputs, tool arguments, email addresses, account IDs, response 
 
 Store a schema version and a validated allowlist of fields. Include hybrid or tray-only mode, quiet preference, selected period, position lock, monitor anchor and offsets, optional startup registration, Codex connection permission and local history consent. Persist user decisions only. Derive transient focus, visibility and loading state at runtime. Query actual startup registration at launch before reporting its state.
 
-V1 through V4 are JSON objects. Require an object for the anchor, an object or null for a supplied account, a string for the period and fixed-length byte arrays for the opaque identities. Reject duplicate or unknown fields, positional structures and object-form periods. Preserve the optional pause field. A malformed or newer file starts with data sources off and stays untouched until explicit recovery.
+V1 through V5 are JSON objects. Require an object for the anchor, an object or null for a supplied account, a string for the period and fixed-length byte arrays for the opaque identities. Reject duplicate or unknown fields, positional structures and object-form periods. Preserve the optional pause field. A malformed or newer file starts with data sources off and stays untouched until explicit recovery.
 
 Save [Animations and Transparency](../design/05-interaction.md#tray-and-context-menu) independently. Omit each field for **System**. Store **On** as `true` and **Off** as `false`. A new profile defaults to System for both. V1 through V3 always use System for transparency. Never store Windows settings, effect availability or the material shown during high contrast.
 
 Write the oldest format that preserves the user's choices. Save placement, other preferences and independent permissions in the same checked replacement.
 
-| Format | `animations` | `widget_scale` | `transparency` |
-| --- | --- | --- | --- |
-| V1 | Absent | Absent | Absent |
-| V2 | Required boolean | Absent | Absent |
-| V3 | Optional boolean | Optional integer | Absent |
-| V4 | Optional boolean | Optional integer | Required boolean |
+| Format | `animations` | `widget_scale` | `transparency` | `compact_api` |
+| --- | --- | --- | --- | --- |
+| V1 | Absent | Absent | Absent | Absent |
+| V2 | Required boolean | Absent | Absent | Absent |
+| V3 | Optional boolean | Optional integer | Absent | Absent |
+| V4 | Optional boolean | Optional integer | Required boolean | Absent |
+| V5 | Optional boolean | Optional integer | Optional boolean | Required `true` |
+
+Only **Show API in Compact** uses V5. Hiding the estimate restores the oldest compatible format. This display choice never changes history access, pricing, the selected period or the account connection.
 
 Save a nondefault [widget scale](../design/02-layout.md#widget-scale) as 80, 90, 110 or 120. An absent or unsupported integer percentage uses **100%** without rewriting the file on load. Reject an explicit null or wrong type for any override.
 
-Older readers leave newer files intact with data sources off. Before rolling back, select **Transparency → System** to restore V1–V3. For V1 or V2 also select **Widget scale → 100%**. WinPrompt 1.0 requires V1, so also select **Animations → System**. Let the save finish and resolve any warning before exiting. If already on an older build, reopen a compatible build to do this. Resetting unreadable settings would discard those choices.
+Older readers leave newer files intact with data sources off. Before rolling back to 1.1.0, uncheck **Show API in Compact** to restore V1–V4. Select **Transparency → System** for V1–V3. For V1 or V2 also select **Widget scale → 100%**. WinPrompt 1.0 requires V1, so also select **Animations → System**. Let the save finish and resolve any warning before exiting. If already on an older build, reopen a compatible build to do this. Resetting unreadable settings would discard those choices.
 
 Coalesce movement until drag completion and submit consent changes immediately. Report failures. A failed reset cannot grant access or enable startup changes. Retry only the reviewed defaults, then persist subsequent edits separately. A temporary read failure offers a fresh review after access returns.
 

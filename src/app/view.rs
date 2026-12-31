@@ -122,6 +122,7 @@ pub(crate) struct View {
     pub(crate) plan: Option<String>,
     pub(crate) limits: Vec<Limit>,
     pub(crate) balance: Option<String>,
+    pub(crate) compact_api: bool,
     pub(crate) period: Period,
     pub(crate) usage: Option<Usage>,
     pub(crate) page: Page,
@@ -145,6 +146,7 @@ impl View {
             plan: None,
             limits: Vec::new(),
             balance: None,
+            compact_api: state.prefs.compact_api,
             period,
             usage: None,
             page: state.page,
@@ -188,6 +190,7 @@ impl View {
             && self.plan == other.plan
             && self.limits == other.limits
             && self.balance == other.balance
+            && self.compact_api == other.compact_api
             && self.period == other.period
             && self.usage == other.usage
     }

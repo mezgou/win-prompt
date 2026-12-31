@@ -872,11 +872,13 @@ fn a_sharing_conflict_on_an_unchanged_file_keeps_save_retry_available() {
         let hold = directory.settings().unwrap();
 
         state.update(Event::Command(Command::Quiet), &[]);
+        state.update(Event::Command(Command::CompactApi), &[]);
         state.update(Event::Command(Command::Animations(EffectMode::Off)), &[]);
         state.update(Event::Command(Command::Transparency(EffectMode::On)), &[]);
         state.update(Event::Command(Command::Scale(WidgetScale::Percent90)), &[]);
         round_trip(&mut state, &mut workers);
         assert_eq!(state.persistence.problem, Some(Problem::Write));
+        assert!(state.prefs.compact_api);
         assert_eq!(state.prefs.animations, EffectMode::Off);
         assert_eq!(state.prefs.transparency, EffectMode::On);
         assert_eq!(state.prefs.widget_scale, WidgetScale::Percent90);
@@ -889,6 +891,7 @@ fn a_sharing_conflict_on_an_unchanged_file_keeps_save_retry_available() {
         assert_eq!(state.persistence.problem, None);
         let saved = Preferences {
             quiet: true,
+            compact_api: true,
             animations: EffectMode::Off,
             transparency: EffectMode::On,
             widget_scale: WidgetScale::Percent90,

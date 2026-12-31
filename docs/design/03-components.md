@@ -34,9 +34,9 @@ If only some tokens can be priced, change the right caption to `API · Partial` 
 
 ## Capsule and tray
 
-The capsule reads left to right as service identity, available quota windows, selected-period API equivalent and an outward arrow. The whole surface invokes Open WinPrompt. Each 20 DIP ring starts at twelve o'clock and proceeds clockwise for the remaining fraction. Use a 2.4 DIP stroke. Avoid a falsely closed ring near 100% by trimming cap overdraw. Keep the percentage as text even on a full ring.
+The capsule reads left to right as service identity, available quota windows and an outward arrow. **Show API in Compact** adds the selected period and cost estimate before the arrow. The whole surface invokes Open WinPrompt. Each 20 DIP ring starts at twelve o'clock and proceeds clockwise for the remaining fraction. Use a 2.4 DIP stroke. Avoid a falsely closed ring near 100% by trimming cap overdraw. Keep the percentage as text even on a full ring.
 
-Show the same period and account selection as Expanded. If the current source is ambiguous, add a short source identifier or use a wider measured capsule. Preserve the full selection in the tooltip. When verified values become stale, replace the affected group with `Limits` and `Stale`. The independently available estimate stays in place.
+Show the same period and account selection as Expanded. If the current source is ambiguous, add a short source identifier or use a wider measured capsule. Preserve the full selection in the tooltip. When verified values become stale, replace the affected group with `Limits` and `Stale`. The optional estimate stays in place when independently available.
 
 The tray always uses the [WinPrompt icon](08-identity.md). Keep the 16 px mark clear. Where a separate activity ring fits without covering the panes, use it for the smallest fresh comparable finite percentage in the selected bucket. The tooltip names its window and includes the other available limits. Use the solid WinPrompt mark while connecting, when disconnected and for balance-only or unavailable data. An unknown value must never look like an empty ring. Update the bitmap only when its visible pixels change. Keep the menu available on rendering failure.
 

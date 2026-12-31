@@ -184,18 +184,16 @@ impl Snap {
     }
 }
 
-pub(crate) struct Drag {
+// A swipe must not become a click on release, even on a surface that
+// cannot move (outside the drag handle or with position locked).
+#[derive(Clone, Copy)]
+pub(crate) struct ClickArea {
     origin: POINT,
-    offset: (f32, f32),
     threshold: (u32, u32),
-    horizontal: Snap,
-    vertical: Snap,
-    pub(crate) point: Option<POINT>,
-    anchor: Anchor,
 }
 
-impl Drag {
-    pub(crate) fn begin(point: POINT, bounds: RECT, monitor: &Monitor) -> Self {
+impl ClickArea {
+    pub(crate) fn new(origin: POINT, monitor: &Monitor) -> Self {
         // SAFETY: Both metrics are value queries using the current monitor's DPI.
         let threshold = unsafe {
             (
@@ -207,15 +205,34 @@ impl Drag {
                     .max(1),
             )
         };
+        Self { origin, threshold }
+    }
+
+    pub(crate) fn contains(self, point: POINT) -> bool {
+        point.x.abs_diff(self.origin.x) < self.threshold.0
+            && point.y.abs_diff(self.origin.y) < self.threshold.1
+    }
+}
+
+pub(crate) struct Drag {
+    pub(crate) click: ClickArea,
+    offset: (f32, f32),
+    horizontal: Snap,
+    vertical: Snap,
+    pub(crate) point: Option<POINT>,
+    anchor: Anchor,
+}
+
+impl Drag {
+    pub(crate) fn begin(point: POINT, bounds: RECT, monitor: &Monitor) -> Self {
         let offset = (
             (point.x - bounds.left) as f32 / monitor.scale(),
             (point.y - bounds.top) as f32 / monitor.scale(),
         );
 
         Self {
-            origin: point,
+            click: ClickArea::new(point, monitor),
             offset,
-            threshold,
             horizontal: Snap::default(),
             vertical: Snap::default(),
             point: None,
@@ -224,10 +241,7 @@ impl Drag {
     }
 
     pub(crate) fn update(&mut self, point: POINT) -> bool {
-        if self.point.is_none()
-            && point.x.abs_diff(self.origin.x) < self.threshold.0
-            && point.y.abs_diff(self.origin.y) < self.threshold.1
-        {
+        if self.point.is_none() && self.click.contains(point) {
             return false;
         }
 
@@ -315,7 +329,7 @@ mod tests {
         };
         for (dx, dy) in [(-4, 0), (0, 6)] {
             let mut drag = Drag::begin(origin, bounds, &screen);
-            drag.threshold = (4, 6);
+            drag.click.threshold = (4, 6);
             assert!(!drag.update(POINT {
                 x: origin.x - 3,
                 y: origin.y + 5

@@ -12,8 +12,8 @@ Use the [local preview](preview.html) for proportions, wording and visible state
 | Full limits | Both forms show `100%`. Check the last digit, the full rings and a gap of at least 10 DIP between the percent sign and the adjacent label. |
 | Account | Hover or focus the logo to identify the plan. Open it for the separate `Plan` row. Only Collapse appears on the right. |
 | Low limits | Amber at 17%, soft red at 4%. Numerals stay white. No animated alarm. |
-| Partial pricing, Today | `1.24M` tokens remain valid. Qualify `≈ $9.15` as partial and explain that 900,000 tokens were priced. Compact says `Partial`. |
-| Offline, verified prior observation | Last successful time replaces the reset countdown. No warning color on stale readings. The independently known device estimate still appears. |
+| Partial pricing, Today | `1.24M` tokens remain valid. Qualify `≈ $9.15` as partial and explain that 900,000 tokens were priced. Compact says `Partial` only with **Show API in Compact** checked. |
+| Offline, verified prior observation | Last successful time replaces the reset countdown. No warning color on stale readings. The independently known device estimate stays in Expanded and in Compact when enabled. |
 
 ![Two low-quota examples on a dark desktop, with 7 days on the left and Today on the right](figures/low-limits.png)
 
@@ -21,7 +21,7 @@ Use the [local preview](preview.html) for proportions, wording and visible state
 
 Place the same observation at the same position on a white desktop, a black desktop, a colorful wallpaper and a moving editor. Switch one variable at a time. Start with Black as the visual baseline.
 
-- **Opaque.** Check at normal viewing distance. The silhouette stays clean and the dark interior has no broad diagonal sheen. The selected segment, the Collapse disc and the thin progress fills remain distinct from the body.
+- **Opaque.** Check at normal viewing distance. Only the upper-left and lower-right arcs catch light. Check for a clear edge without a continuous white stroke or a broad diagonal sheen. The selected segment, the Collapse disc and the thin progress fills remain distinct from the body.
 - **With transparency.** Compare the smoked track, thumb and Collapse disc on black, white and a saturated split. Their centers should follow nearby color. Keep the reading surface black and glyphs neutral. Check at least 4.5:1 for small text and 3:1 for arrows and keyboard focus against the material directly beneath them.
 - **Motion.** Keep the pointer over 7 days and change from This month to Today with the keyboard. Check the lettering as the curved reflection passes underneath. Interrupt the thumb and form transitions twice. Look for detached highlights, stale controls, text stretch, square corners, focus changes or a jump of the saved anchor. The surface must settle completely.
 - **Perimeter.** Inspect the entire arc and its joins at 1:1, then magnify. Compare the offscreen drawing, Composition clip and installed window region in physical pixels at 100% and fractional scales. Check both forms at rest and at the ends of transitions. Test the first covered pixel and its outside neighbor with a second process underneath.

@@ -13,7 +13,7 @@ Values below are sRGB design targets at rest. Apply alpha to an individual layer
 | Role | Opaque | With live glass | Use |
 | --- | --- | --- | --- |
 | `surface.base` | `#000000` | `#000000` over blurred backdrop | Primary body and opaque fallback |
-| `surface.edge` | `#17171A` to `#49494B` | Varying white reflection | 1 DIP perimeter |
+| `surface.edge` | White at up to 12% over black | White at up to 16% | Two fading corner arcs, 1 DIP wide |
 | `text.primary` | `#F7F8FB` | Same | Values and selected labels |
 | `text.unit` | `#DCDEE5` | Same | Percent and approximation marks |
 | `text.secondary` | `#B8BBC5` | Same | Reset times and captions |
@@ -30,7 +30,7 @@ Color is supplementary. Keep numerals white and retain the actual percentage at 
 ## Black, the baseline
 
 1. **Elevation.** One broad shadow and one contact shadow follow the visible outline. Expanded starts with `#111727` at 28% opacity, offset 12 DIP down and blurred by 24 DIP. Add a 10% contact shadow at 2 DIP down with a 4 DIP blur. Reduce the broad shadow to 20%, 8 DIP down and 16 DIP blur on Compact. Shadows never enlarge the input region.
-2. **Body.** Use solid black all the way across the reading area. No grey pools, grain, wallpaper tint or corner spotlight. When the desktop is also black, define the silhouette with a quiet neutral rim.
+2. **Body.** Use solid black all the way across the reading area. No grey pools, grain, wallpaper tint or corner spotlight. Two short, faint arcs mark the silhouette on black. Leave the straight edges unpainted.
 3. **Interactive layer.** Give the Collapse disc and the selected period a small highlight along their upper edge and a darker lower edge. Use a translucent, recessed selector base. Keep quota labels and totals optically flat.
 4. **Foreground.** Only filled progress, the active control and keyboard focus receive local emphasis. Keep the white highlight at a progress endpoint narrow. Never outline individual statistics or repeat the perimeter treatment inside the card.
 
@@ -44,10 +44,10 @@ Take two ideas from Apple's [materials guidance](https://developer.apple.com/des
 | --- | --- | --- |
 | Background | One clipped backdrop with roughly 17 DIP of blur | Reduce to about 13 DIP |
 | Black tint | About 99% across the center, 95% just inside the edges and 86–88% at the rim | 98% in the center, 95% by 12% of the height and 83–85% at the rim |
-| Reflections | Two short opposing arcs, strongest near upper left and lower right | Shorten the arcs and keep highlights within 2 DIP of the edge |
+| Reflections | A short arc at upper left and a softer one at lower right | Keep both arcs on the curved ends even as the capsule width changes |
 | Controls | One smoked selector with a brighter thumb and a matching Collapse disc | A clean edge around the whole capsule, no separate glass around each ring |
 
-Let a little wallpaper color pass through the perimeter. The middle must still read as black on white, colored and dark backgrounds. Never tint the text or let individual editor glyphs show through. When a control is pressed, compress the highlight into the edge. On release restore it during the normal interaction transition. During a resize, attach highlights to the changing outline so the silhouette feels continuous. No idle sweep or pointer-following light.
+Fade each reflection to zero where the curve meets a straight edge. Let a little blurred wallpaper color pass through the perimeter. The middle must still read as black on white, colored and dark backgrounds. Never tint the text or let individual editor glyphs show through. When a control is pressed, compress the highlight into the edge. On release restore it during the normal interaction transition. During a resize, attach highlights to the changing outline so the silhouette feels continuous. No idle sweep or pointer-following light.
 
 Within the controls, replace the black body tint locally. Let about 12% of the same blurred backdrop through the center of the track and 13–14% through the thumb and disc. Keep the two opposing reflections thin. A narrow inner shadow and a softer center give both raised controls depth on black. The thumb carries its reflections when the selection changes direction. Keep inactive segments free of outlines. Draw the keyboard cue separately.
 
@@ -55,7 +55,7 @@ Within the controls, replace the black body tint locally. Let about 12% of the s
 
 With **System** or **On**, use live glass only when Windows permits it and the clipped blur is ready. While the blur loads or is unavailable, **System** uses opaque Black. **On** draws the same curved reflections, inner shading, raised thumb and Collapse disc as translucent layers over solid black. This local treatment keeps the whole surface opaque. Wallpaper color cannot show through it, and it needs no desktop sampling.
 
-High contrast always uses system colors. Recover the chosen treatment in place when conditions change. Keep [motion](06-motion-and-accessibility.md#interruption-and-idle-behavior) independent and preserve click accuracy and [idle power](../architecture/07-verification.md).
+High contrast keeps a continuous outline in system colors. Keyboard focus has its own outline in every mode. Recover the chosen treatment in place when conditions change. Keep [motion](06-motion-and-accessibility.md#interruption-and-idle-behavior) independent and preserve click accuracy and [idle power](../architecture/07-verification.md).
 
 ## Type and rhythm
 

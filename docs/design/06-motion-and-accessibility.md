@@ -6,7 +6,7 @@ Keep the widget anchored while its contents change. Automatic transitions must p
 
 Grow inward from the saved monitor corner and work-area offsets. For a bottom-right anchor, the right and bottom edges stay still. Clamp only as needed to keep controls reachable.
 
-With two quota windows, Compact at 368 × 60 DIP expands to 376 × 400 DIP. With one, the endpoints are 336 × 60 and 376 × 336 DIP. The corner radius changes from 30 to 36 DIP. Use the measured [layout](02-layout.md) when content or text scale changes. Never stretch text.
+With two quota windows, Compact at 272 × 60 DIP expands to 376 × 400 DIP. With one, the endpoints are 200 × 60 and 376 × 336 DIP. Showing the API estimate widens Compact to 368 or 336 DIP respectively. The corner radius changes from 30 to 36 DIP. Use the measured [layout](02-layout.md) when content or text scale changes. Never stretch text.
 
 Use cubic Bézier curves for geometry and linear fades for opacity. Deceleration uses `(0.2, 0, 0, 1)`. The shorter return uses `(0.4, 0, 0.2, 1)`.
 

@@ -12,6 +12,7 @@ const V1: u32 = 1;
 const V2: u32 = 2;
 const V3: u32 = 3;
 const V4: u32 = 4;
+const V5: u32 = 5;
 
 #[derive(Deserialize)]
 struct Header<'a> {
@@ -58,6 +59,12 @@ struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     widget_scale: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "read_override",
+        skip_serializing_if = "Option::is_none"
+    )]
+    compact_api: Option<bool>,
     tray_only: bool,
     quiet: bool,
     locked: bool,
@@ -127,7 +134,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     }
 
     let header: Header<'_> = serde_json::from_slice(bytes).map_err(|_| ReadError::Invalid)?;
-    if header.version > V4 {
+    if header.version > V5 {
         return Err(ReadError::Newer);
     }
 
@@ -139,11 +146,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     let compatible = matches!(
         (
             stored.version,
+            stored.compact_api,
             stored.transparency,
             stored.widget_scale,
             stored.animations
         ),
-        (V1, None, None, None) | (V2, None, None, Some(_)) | (V3, None, _, _) | (V4, Some(_), _, _)
+        (V1, None, None, None, None)
+            | (V2, None, None, None, Some(_))
+            | (V3, None, None, _, _)
+            | (V4, None, Some(_), _, _)
+            | (V5, Some(true), _, _, _)
     );
     if !stored.valid() || !compatible {
         return Err(ReadError::Invalid);
@@ -158,6 +170,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Preferences, ReadError> {
     Ok(Preferences {
         tray_only: stored.tray_only,
         quiet: stored.quiet,
+        compact_api: stored.compact_api.unwrap_or_default(),
         animations: EffectMode::from_override(stored.animations),
         transparency: EffectMode::from_override(stored.transparency),
         widget_scale,
@@ -191,17 +204,19 @@ pub(crate) fn encode(prefs: &Preferences) -> Option<Vec<u8>> {
     let transparency = prefs.transparency.as_override();
     let widget_scale =
         (prefs.widget_scale != WidgetScale::default()).then_some(prefs.widget_scale as i64);
-    let version = match (transparency, widget_scale, animations) {
-        (Some(_), _, _) => V4,
-        (None, Some(_), _) => V3,
-        (None, None, Some(_)) => V2,
-        (None, None, None) => V1,
+    let version = match (prefs.compact_api, transparency, widget_scale, animations) {
+        (true, _, _, _) => V5,
+        (_, Some(_), _, _) => V4,
+        (_, _, Some(_), _) => V3,
+        (_, _, _, Some(_)) => V2,
+        _ => V1,
     };
     let stored = Settings {
         version,
         animations,
         transparency,
         widget_scale,
+        compact_api: prefs.compact_api.then_some(true),
         tray_only: prefs.tray_only,
         quiet: prefs.quiet,
         locked: prefs.locked,
@@ -342,7 +357,59 @@ mod tests {
     }
 
     #[test]
-    fn only_v4_accepts_a_boolean_transparency_override() {
+    fn compact_api_is_opt_in_and_disabling_restores_the_original_file_format() {
+        let mut prefs = Preferences {
+            history_paused: true,
+            ..consented()
+        };
+        for version in V1..=V4 {
+            match version {
+                V2 => prefs.animations = EffectMode::Off,
+                V3 => prefs.widget_scale = WidgetScale::Percent80,
+                V4 => prefs.transparency = EffectMode::On,
+                _ => {}
+            }
+            let original = encode(&prefs).unwrap();
+            let mut fields: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            assert_eq!(fields["version"], version);
+            assert!(fields.get("compact_api").is_none());
+            assert!(!decode(&original).unwrap().compact_api);
+
+            fields["compact_api"] = json!(true);
+            assert_eq!(
+                decode(&serde_json::to_vec(&fields).unwrap()),
+                Err(ReadError::Invalid)
+            );
+            prefs.compact_api = true;
+            fields["version"] = json!(V5);
+            let saved = encode(&prefs).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),
+                fields
+            );
+            prefs = decode(&saved).unwrap();
+            assert!(prefs.compact_api);
+
+            prefs.compact_api = false;
+            assert_eq!(encode(&prefs).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn v5_requires_explicit_compact_api_opt_in() {
+        let bytes = encode(&consented()).unwrap();
+        let mut fields: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let read = |fields: &serde_json::Value| decode(&serde_json::to_vec(fields).unwrap());
+        fields["version"] = json!(V5);
+        assert_eq!(read(&fields), Err(ReadError::Invalid));
+        for invalid in [json!(false), json!(null), json!("true"), json!(1)] {
+            fields["compact_api"] = invalid;
+            assert_eq!(read(&fields), Err(ReadError::Invalid));
+        }
+    }
+
+    #[test]
+    fn v4_requires_a_boolean_transparency_override_that_older_formats_reject() {
         let bytes = encode(&consented()).unwrap();
         let mut fields: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let read = |fields: &serde_json::Value| decode(&serde_json::to_vec(fields).unwrap());
@@ -423,6 +490,7 @@ mod tests {
                 let prefs = Preferences {
                     tray_only: true,
                     quiet: true,
+                    compact_api: false,
                     animations: EffectMode::System,
                     transparency: EffectMode::System,
                     widget_scale: WidgetScale::default(),
@@ -480,7 +548,7 @@ mod tests {
             Err(ReadError::Invalid)
         );
         assert_eq!(
-            decode(br#"{"version":5,"new_field":1}"#),
+            decode(br#"{"version":6,"new_field":1}"#),
             Err(ReadError::Newer)
         );
         assert_eq!(
@@ -522,10 +590,10 @@ mod tests {
 
     #[test]
     fn only_a_named_version_can_identify_a_newer_document() {
-        assert_eq!(decode(b"[5]"), Err(ReadError::Invalid));
-        assert_eq!(decode(b"[5,null,null,null]"), Err(ReadError::Invalid));
+        assert_eq!(decode(b"[6]"), Err(ReadError::Invalid));
+        assert_eq!(decode(b"[6,null,null,null]"), Err(ReadError::Invalid));
         assert_eq!(
-            decode(br#"{"version":5,"anchor":[],"account":false}"#),
+            decode(br#"{"version":6,"anchor":[],"account":false}"#),
             Err(ReadError::Newer)
         );
     }

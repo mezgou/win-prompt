@@ -6,13 +6,13 @@
 
 ![Black WinPrompt cards with two limits and one limit, each with its matching compact capsule](figures/overview.png)
 
-These are independent examples with synthetic values. The native widget shows one form at a time. The number of rows follows the windows Codex reports. Open Account details to see the sample plan. The plan name never selects a layout.
+The reference image shows **Show API in Compact** enabled. These are independent examples with synthetic values. The native widget shows one form at a time. The number of rows follows the windows Codex reports. Open Account details to see the sample plan. The plan name never selects a layout.
 
 ## What the user sees
 
 | Context | Presentation | First question answered |
 | --- | --- | --- |
-| Working in an application | Compact, passive and above ordinary windows | How much allowance remains and what is the API equivalent for my chosen period? |
+| Working in an application | Compact, passive and above ordinary windows | How much allowance remains? |
 | Returning to the desktop | Expanded, anchored at the same corner | When do the limits reset and how many tokens did I use here? |
 | Opening the widget explicitly | Interactive Expanded view with inline details | Which allowance is this, which activity was counted and how complete is the estimate? |
 | Tray only or quiet mode | Tray icon with an explicit open action | Can I check usage without keeping an overlay visible? |
@@ -23,8 +23,8 @@ Open `preview.html` locally in a browser. Keep the repository layout intact so i
 
 1. Start with **Standard**. Compare the single and double layouts at the same scale. The smaller card gives its one percentage more room.
 2. Select **Wallpaper**. This changes the desktop behind both examples. The browser adds edge reflections automatically when it supports backdrop blur and reports no preference for reduced transparency.
-3. Switch periods on one card. The local statistics and linked capsule update together. The limit rows stay put. Select the ChatGPT logo for **Account details** or a statistic for **Usage details**.
-4. Select **Low limits**, **Full limits**, **Partial pricing** or **Offline**. Check the result in both forms. The inward arrows leave a single capsule. Open it again and use **Reset preview** to restore the side-by-side reference.
+3. Switch periods on one card. Local statistics update immediately. Check **Show API in Compact** to see the estimate in each capsule. The limit rows stay put. Select the ChatGPT logo for **Account details** or a statistic for **Usage details**.
+4. Select **Low limits**, **Full limits**, **Partial pricing** or **Offline**. Check the result in both forms. Click the inward arrows or a quota to collapse the card. Open it again and use **Reset preview** to restore the side-by-side reference.
 
 The preview illustrates dimensions, emphasis and representative states. The [native interaction contract](05-interaction.md) defines actual foreground behavior, tray, focus, consent and keyboard handling. The page cannot validate Windows composition, desktop detection, screen-reader support or energy cost. Its glass treatment illustrates the intended depth. Real edge refraction remains a native experiment.
 

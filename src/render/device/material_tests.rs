@@ -18,13 +18,14 @@ fn synthetic_tint_retains_black_body_and_opaque_fallback() -> Result<()> {
     let (_gpu, device) = graphics()?;
     let mut layout = Layout::default();
     for (form, width, height, radius) in [
+        (Glass::Compact, 200.0, 60.0, 30.0),
         (Glass::Compact, 368.0, 60.0, 30.0),
         (Glass::Expanded, 376.0, 400.0, 36.0),
     ] {
         layout.width = width;
         layout.height = height;
         layout.radius = radius;
-        for scale in [1.0, 1.25, 1.5, 2.0] {
+        for scale in [0.8, 1.0, 1.25, 1.5, 2.0] {
             let frame = Frame {
                 layout: &layout,
                 size: (
@@ -65,19 +66,44 @@ fn sample_alpha(device: &ID2D1Device, frame: &Frame<'_>, theme: &Theme) -> Resul
         .motion
         .shape(frame.layout)
         .outline(frame.size, frame.scale);
+    let radius = outline.radius;
+    let height = outline.height as usize;
+    let cap = if theme.material == Material::Opaque {
+        32
+    } else {
+        42
+    };
+    // First pixel entirely inside the inner edge of the 1 DIP arc on its diagonal.
+    let inside =
+        (radius - (radius - frame.scale) * std::f32::consts::FRAC_1_SQRT_2).ceil() as usize;
     let rows = [0, (7.0 * frame.scale) as usize, frame.size.1 as usize / 2];
     let mut sample = [None; 3];
     tests::read_pixels(device, frame, theme, |y, row| {
-        // The outermost covered pixel needs ink all the way around the
-        // corners. Composition will attenuate it once more by the clip.
-        if !theme.contrast {
-            let x = outline.inset(y as i32) as usize;
-            for edge in [x, row.len() - 1 - x] {
-                assert!(row[edge][2] >= 8, "missing reflection at ({edge}, {y})");
+        if theme.contrast {
+            if y == 0 && frame.scale >= 1.0 {
+                let [b, g, r, _] = row[row.len() / 2];
+                assert_eq!(u32::from_be_bytes([0, r, g, b]), theme.text);
             }
-            // Both forms have a straight top. Compact has no straight sides.
-            if y == frame.scale.ceil() as usize {
-                assert_eq!(row[row.len() / 2][2], 0, "rim exceeds 1 DIP");
+        } else {
+            // Both highlights must reach the first covered pixel along their
+            // curves, then disappear by the tangent regardless of aspect ratio.
+            let x = outline.inset(y as i32) as usize;
+            for (edge, from_end) in [(x, y), (row.len() - 1 - x, height - 1 - y)] {
+                let light = row[edge][2];
+                assert!(light <= cap, "bright rim at ({edge}, {y})");
+                if (0.125 * radius..=0.5 * radius).contains(&(from_end as f32)) {
+                    assert!(light >= 8, "missing reflection at ({edge}, {y})");
+                } else if from_end as f32 >= radius {
+                    assert_eq!(light, 0, "side stroke at ({edge}, {y})");
+                }
+            }
+            if y == 0 || y == height - 1 {
+                let start = radius.ceil() as usize;
+                let flat = &row[start..row.len() - start];
+                assert!(flat.iter().all(|p| p[..3] == [0; 3]), "straight rim");
+            }
+            if y == inside {
+                assert_eq!(row[inside][2], 0, "rim exceeds 1 DIP");
             }
         }
         if let Some(index) = rows.iter().position(|&target| target == y) {

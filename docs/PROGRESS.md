@@ -2,15 +2,17 @@
 
 [Published releases](https://github.com/mezgou/win-prompt/releases) · [Open milestones](https://github.com/mezgou/win-prompt/milestones) · [Task selection](COMMITS.md#choose-one-task)
 
-## 1.1.0 · Candidate for owner review
+## 1.1.1 · Patch candidate
 
-[Milestone](https://github.com/mezgou/win-prompt/milestone/2) · [Candidate review](https://github.com/mezgou/win-prompt/issues/33) · [Final engineering audit](https://github.com/mezgou/win-prompt/pull/55) · [Upgrade and rollback](DISTRIBUTION.md#update-move-or-remove)
+Compact shows limits by default. **Show API in Compact** restores the estimate. Click a quota or the summary background to collapse. Two faint corner reflections replace the continuous stroke outside high contrast.
 
-WinPrompt adds independent Animations, Widget scale and Transparency settings. The widget keeps its position during refreshes, paces transitions to the display and animates quota fills within the same reset window. Keyboard focus, glass controls and the outline have changed. Local history adjusts write batches during import and expiry.
+Uncheck **Show API in Compact** and wait for the save before [returning to 1.1.0](DISTRIBUTION.md#update-move-or-remove). Permissions, the history index and prices carry over.
 
-Existing permissions, schema 1, decoder 3 and prices carry over from 1.0.0. Before rolling back, save both effects at System and scale at 100% to restore V1 settings.
+Verification is limited to the changed areas. The [full release checklist](ROADMAP.md#stable-release-checklist) remains open, including live accounts, clean installation, physical accessibility and display changes. Long idle and hourly traces remain deferred.
 
-The [seven release criteria](ROADMAP.md#stable-release-checklist) await owner review. The owner plans to test [live account ownership and recovery](https://github.com/mezgou/win-prompt/issues/31) and [clean Windows installation and rollback](https://github.com/mezgou/win-prompt/issues/32) manually. Both remain unverified. Native appearance, physical accessibility and display changes still need review. Long idle and hourly traces remain deferred.
+## 1.1.0 · Published 30 December 2026
+
+[Portable Windows 11 x64 release](https://github.com/mezgou/win-prompt/releases/tag/v1.1.0) · [Tested tree and accepted limitations](https://github.com/mezgou/win-prompt/pull/56)
 
 ## 1.0.0 · Published 29 December 2026
 
